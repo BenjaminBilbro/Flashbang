@@ -6,8 +6,8 @@
 #include "shared.h"
 #include <algorithm>
 
-// engine -> front end: hello, events, stats, mem, step, seq, config, tokens, heap, tensor
-// front end -> engine: submit, cancel, set, heap, tensor
+// engine -> front end: hello, events, stats, mem, step, seq, config, tokens, heap, tensor, picture
+// front end -> engine: submit, cancel, set, heap, tensor, image
 // F_STEP: a step's segments at plan time; F_SEQ: a sequence admitted / reset / finished (JSON)
 // F_CONFIG: the settings (rt/config.h JSON); F_SET: {"key": "value", ...}
 enum Frame : uint16_t {
@@ -24,6 +24,8 @@ enum Frame : uint16_t {
     F_SET = 13,
     F_HEAP = 16,     // request -> categorized heap snapshot (JSON)
     F_TENSOR = 17,   // tensor name -> sampled distribution (JSON)
+    F_IMAGE = 18,    // a request for an image (rt/imager.h)
+    F_PICTURE = 19,  // how far it is, and its pictures
 };
 
 inline string frame(uint16_t type, const void* p, size_t n) {
@@ -91,6 +93,10 @@ struct Net {
         });
 
         return true;
+    }
+
+    size_t room() {   // bytes free in the replies' ring
+        return connected ? shared->reply_room() : SIZE_MAX;
     }
 
     // a frame to the front end, if it is there (owner: only while that client is)

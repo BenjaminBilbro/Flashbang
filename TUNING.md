@@ -21,6 +21,7 @@ rt\flashbang.exe --mode test --golden <goldens> --incr 1     prefill, then one d
 rt\flashbang.exe --mode test --golden <goldens> --batch 5    all cases at once over the waves (the batched path)
 rt\flashbang.exe --mode test --golden <long goldens> --incr 1        past 2051 tokens: QSA's sparse selection
 rt\flashbang.exe --mode vision --image <file>      an image's embeddings to <file>.f32 (int32 width, height, RGB)
+rt\flashbang.exe --mode image --image-model <package> --image <file>      a request's picture to <file>.ppm (below)
 tool\checks.bat                                    unit checks (C++, CUDA, JS); cd fe && cargo test --release
 ```
 
@@ -46,6 +47,11 @@ tool\checks.bat                                    unit checks (C++, CUDA, JS); 
   both can flip near-ties, so keep snapshots out of A/B runs (bench does not save them) or use `--state-format f32`.
   How many copied, DFlash2 and dense models' drafts a step verifies follows measured step times, and the step's size its
   rounding: compare hashes with `--copy-drafts 0`, the dense models' with `--mtp 0` too.
+- **Image models**: the file of `--mode image` is text, the width, height, steps, previews, seed and the prompt's token
+  ids; `<file>.noise` (f32 latents `[h / 16][w / 16][128]`) replaces the seed's noise, so the picture compares with
+  Diffusers' from the same noise and weights (FLUX 3 Klein Q4: PSNR 27 - 28 dB). It runs twice and prints the second
+  run's time in the text encoder, the transformer and the decoder, and the longest piece, which is how long a kernel of
+  the language model may wait. The same request gives the same picture, to the bit, whatever else runs.
 - **Accuracy experiments**: formats are settings, e.g. `--mode test --kv-format e4m3` or `--state-format f16`.
 - **API**: with a live front end, `python tool/check_chat.py` (OpenAI SDK: sampling, stops, usage, reasoning, a
   streamed tool loop). `python tool/check_session.py --model qfn --out <new folder> --expect-reuse` starts a front

@@ -1361,6 +1361,114 @@
         "sha256": "30b85b6b9659f2e78aa259f8faf5d920a68dee7c9ced3fa6dba1f19f2bc4fca1",
         "size": 1070
       }
+    },
+    "flux3k-q4": {
+      "model": "flux3k",
+      "quant": "Q4",
+      "name": "FLUX-3-Image-Klein-Q4",
+      "image": [
+        {
+          "url": "https://huggingface.co/unsloth/flux-3-image-klein-GGUF/resolve/12ef13ce920d53f45fe805093910c899668b9e76/flux-3-image-klein-UD-Q4_K_XL.gguf",
+          "name": "flux-3-image-klein-UD-Q4_K_XL.gguf",
+          "sha256": "0a057e07550a5b2169e344d686171a7dd3c7d82c7d8d1d1605d8d881c16e9fa7",
+          "size": 3929944992
+        }
+      ],
+      "encoder": [
+        {
+          "url": "https://huggingface.co/unsloth/Qwen3-VL-4B-Instruct-GGUF/resolve/00c00da0690c4b14b5539b02c4ea5d7c9102b35e/Qwen3-VL-4B-Instruct-UD-Q4_K_XL.gguf",
+          "name": "Qwen3-VL-4B-Instruct-UD-Q4_K_XL.gguf",
+          "sha256": "a5563711a524defc06d67438a497ce4ba9a0fb126f28456a9f207e2ad104eb75",
+          "size": 2546342176
+        }
+      ],
+      "vae": [
+        {
+          "url": "https://huggingface.co/Comfy-Org/flux2-klein/resolve/5b3abca5c0dc1ecd4eaf3340868d09063fc1c965/split_files/vae/flux2-vae.safetensors",
+          "name": "flux2-vae.safetensors",
+          "sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
+          "size": 336211292
+        }
+      ],
+      "assets": [
+        {
+          "url": "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/resolve/ebb281ec70b05090aa6165b016eac8ec08e71b17/tokenizer.json",
+          "name": "tokenizer.json",
+          "sha256": "a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7",
+          "size": 7032403
+        },
+        {
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+          "name": "LICENSE-APACHE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "size": 11358
+        },
+        {
+          "name": "NOTICE",
+          "text": "This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.\n\nUnsloth AI modified this FLUX Model: the transformer weights were quantized to GGUF.\n\nFlashbang packed those weights as they are, with the text encoder (Qwen3-VL-4B-Instruct, quantized to GGUF by Unsloth AI) and the image autoencoder (FLUX.2's VAE), both under the Apache License 2.0 (LICENSE-APACHE), into one archive.\n"
+        }
+      ],
+      "gguf_template": true,
+      "license": {
+        "url": "https://huggingface.co/unsloth/flux-3-image-klein-GGUF/resolve/12ef13ce920d53f45fe805093910c899668b9e76/LICENSE.md",
+        "name": "LICENSE",
+        "sha256": "100a3a5af8f1a2943dca0d127671bcaa93ad894a63330825219f1a0a44451f22",
+        "size": 19593
+      }
+    },
+    "flux3k-q8": {
+      "model": "flux3k",
+      "quant": "Q8",
+      "name": "FLUX-3-Image-Klein-Q8",
+      "image": [
+        {
+          "url": "https://huggingface.co/unsloth/flux-3-image-klein-GGUF/resolve/12ef13ce920d53f45fe805093910c899668b9e76/flux-3-image-klein-Q8_0.gguf",
+          "name": "flux-3-image-klein-Q8_0.gguf",
+          "sha256": "af562de40a975439a0f55340221bf48c951e2fc5ad0e11df0bdd73c8091eefcf",
+          "size": 6092755872
+        }
+      ],
+      "encoder": [
+        {
+          "url": "https://huggingface.co/unsloth/Qwen3-VL-4B-Instruct-GGUF/resolve/00c00da0690c4b14b5539b02c4ea5d7c9102b35e/Qwen3-VL-4B-Instruct-Q8_0.gguf",
+          "name": "Qwen3-VL-4B-Instruct-Q8_0.gguf",
+          "sha256": "e30b41d2f2cc48149dfbba1b3fb2c023c7e6bf2def75833d4d43820df75efeb3",
+          "size": 4280406816
+        }
+      ],
+      "vae": [
+        {
+          "url": "https://huggingface.co/Comfy-Org/flux2-klein/resolve/5b3abca5c0dc1ecd4eaf3340868d09063fc1c965/split_files/vae/flux2-vae.safetensors",
+          "name": "flux2-vae.safetensors",
+          "sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
+          "size": 336211292
+        }
+      ],
+      "assets": [
+        {
+          "url": "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/resolve/ebb281ec70b05090aa6165b016eac8ec08e71b17/tokenizer.json",
+          "name": "tokenizer.json",
+          "sha256": "a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7",
+          "size": 7032403
+        },
+        {
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+          "name": "LICENSE-APACHE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "size": 11358
+        },
+        {
+          "name": "NOTICE",
+          "text": "This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.\n\nUnsloth AI modified this FLUX Model: the transformer weights were quantized to GGUF.\n\nFlashbang packed those weights as they are, with the text encoder (Qwen3-VL-4B-Instruct, quantized to GGUF by Unsloth AI) and the image autoencoder (FLUX.2's VAE), both under the Apache License 2.0 (LICENSE-APACHE), into one archive.\n"
+        }
+      ],
+      "gguf_template": true,
+      "license": {
+        "url": "https://huggingface.co/unsloth/flux-3-image-klein-GGUF/resolve/12ef13ce920d53f45fe805093910c899668b9e76/LICENSE.md",
+        "name": "LICENSE",
+        "sha256": "100a3a5af8f1a2943dca0d127671bcaa93ad894a63330825219f1a0a44451f22",
+        "size": 19593
+      }
     }
   },
   "qfn_mtp": {

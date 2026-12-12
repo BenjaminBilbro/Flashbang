@@ -327,7 +327,9 @@ export function timeline(cv, tip, onLayout) {
       showTip(tip, x, y, fmtDur(dur), lines, cv.parentElement);
       return;
     }
-    const lines = [`${label(hit)} · ${r.name}`, `wave ${waveName(hit.wave)} · step ${hit.step}`];
+    const image = ["image text", "denoise", "image decode"].includes(k);
+    const lines = [`${label(hit)} · ${r.name}`, image ? (r.group === "image" ? (hit.aux ? `its denoising step ${hit.aux}` : "its prompt read") : `step ${hit.step}`)
+      : `wave ${waveName(hit.wave)} · step ${hit.step}`];
     if (r.group.startsWith("GPU") && hit.aux && k !== "layer") lines.push(`${fmtBytes(hit.aux)} · ${(hit.aux / (dur * 1e6)).toFixed(1)} GB/s`);
     if (r.group === "CPU") lines.push(`work item ${hit.aux}`);
     const si = (frozen ? frozen.steps : st.steps).get(hit.step);

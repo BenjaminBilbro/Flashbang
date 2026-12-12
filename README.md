@@ -16,6 +16,7 @@ On Windows, the server is an app that runs in the system tray. The dashboard and
 - Concurrency limited only by DRAM
 - Speculative decoding, multiple steps
 - Vision support
+- Image generation, beside the language model or alone
 - Long context (up to 1M) for supported models
 - SIMD kernel variants for multiple intruction sets
 - All common block compression formats
@@ -26,7 +27,7 @@ On Windows, the server is an app that runs in the system tray. The dashboard and
 ## Limitations
 
 - Only specific packaged models are supported (list below)
-- Only one model can be loaded/served per instance of Flashbang
+- Only one language model and one image model can be loaded/served per instance of Flashbang
 - Not widely tested, there are sure to be bugs
 
 ## Models
@@ -40,8 +41,15 @@ The following models are supported. Weights are on Hugging Face, with a range of
 - **Qwen 3.8 27B** and **Qwen 3.5 9B** are dense models that run on GPU only.
 - **Inkling 2 Mini**, a 26B looping mixture-of-experts model, also runs on GPU only.
 
-Every package also holds a community abliteration of its model (most refusals removed): a switch in the model's settings, off
-by default, that takes effect at once.
+Every one of these packages also holds a community abliteration of its model (most refusals removed): a switch in the
+model's settings, off by default, that takes effect at once.
+
+One image model is supported, loaded beside any of them or alone:
+
+- **FLUX 3 Image Klein**, text to image, about 5 GiB of VRAM (Q4) on one GPU. Its packages are not on Hugging Face yet:
+  `python tool/model_zip.py flux3k-q4 --out <models folder>` builds one from the published weights (see
+  `tool/model_zip.py --help`). Its license allows non-commercial use, and commercial use only to those it calls
+  Qualifying Users.
 
 ## Performance
 
@@ -81,6 +89,12 @@ For Windows (an NVIDIA RTX 30 series GPU or newer, driver 575 or newer):
 2. Flashbang starts in the system tray. Double-click the icon to open the status window, then click **Model** to open
    the dashboard's Model page.
 3. Once the model is loaded, point your client at `http://127.0.0.1:11434/v1`. No API key is needed. The model name 'current' always resolves to whichever model is loaded.
+
+With an image model loaded too, ask for a picture on the Chat page ("draw me a cat"): the language model writes the
+prompt and calls the image model. Clients use `/v1/images/generations`. The order the two are loaded in does not matter:
+loading the second starts the engine again and divides the memory between them.
+
+To have the same models loaded whenever Flashbang starts, turn on **Load models at start** on the Settings page.
 
 Settings, logs and downloaded models are stored in `%LOCALAPPDATA%\Flashbang`.
 

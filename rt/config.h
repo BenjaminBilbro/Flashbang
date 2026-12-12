@@ -146,7 +146,7 @@ struct Config {
             "longest nap of a GPU lane (0: never nap, a spinning core; Windows: under 500 sleeps ~28 us)");
         add("model", "Qwen-3.8-Flash-Next-Q3.flashbang.zip", "restart", "Model and server", "str", "",
             "the .flashbang.zip model package (one of model/models.h; a file name alone is looked for in FLASHBANG_MODEL_PATH, "
-            "else .cache/flashbang/models in the home folder); a loose manifest.txt also works");
+            "else .cache/flashbang/models in the home folder); a loose manifest.txt also works; none: image_model alone");
         add("abliterated", "0", "live", "Model and server", "bool", "",
             "take the refusal directions in the package (a community abliteration's) out of what the model's layers write, as it runs: it "
             "then answers most of what the stock model declines, with no built-in guardrails; replies on the way go on with the change");
@@ -210,6 +210,14 @@ struct Config {
             "Flash Next: expert-stats-<id>.bin)");
         add("promote", "1", "live", "Model and server", "bool", "",
             "CPU policy: swap hot experts into the GPU cache alongside the steps (off: the same residency every run, for A/B tests)");
+        add("image_model", "", "restart", "Image generation", "str", "",
+            "the image model's package, loaded beside the language model or alone (one of model/models.h's; empty: none), found as model is");
+        add("image_gpu", "-1", "restart", "Image generation", "int", "",
+            "the GPU the image model runs on; it need not be one of gpus (-1: the one of them with the most SMs)");
+        add("image_share", "25", "live", "Image generation", "int", "",
+            "percent of its GPU's time an image gets while the language model runs there (1 to 100); alone it gets all of it");
+        add("image_max_mp", "1.6", "restart", "Image generation", "str", "",
+            "the largest image, in megapixels of 1024 x 1024 (0.25 to 4): its workspace takes about 800 MiB of VRAM a megapixel");
         add("expert_policy", "cpu", "restart", "Caches", "choice", "cpu,upload,hybrid",
             "QFN experts the GPU cache misses: computed on the CPU, uploaded to the GPU on demand, or uploaded only for steps with a "
             "long prompt segment (hybrid)");

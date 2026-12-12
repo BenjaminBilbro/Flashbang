@@ -21,6 +21,8 @@ pub struct Model {
     pub id: String,   // short name: --model, the tray menu
     pub name: String, // display name
     pub stem: String, // its packages' names: <stem>-<quant>.flashbang.zip in the models folder
+    #[serde(default)]
+    pub image: bool, // it makes images, beside a language model or alone
 }
 
 pub const QUANTS: [&str; 5] = ["Q2", "Q3", "Q4", "Q6", "Q8"];
@@ -92,16 +94,34 @@ pub fn models() -> &'static [Model] {
     MODELS.get().map(|m| m.as_slice()).unwrap_or(&[])
 }
 
+// what the engine is to run: packages loaded beside the other kind's, the language model (or the image model) unloaded, or
+// the same again
+pub enum Change {
+    Load(Vec<String>),
+    Unload { image: bool },
+    Restart,
+}
+
+// the packages of a run: a language model's, an image model's
+type Pair = (Option<String>, Option<String>);
+
+// the packages that ran last, for the auto_load setting
+pub fn last() -> Vec<String> {
+    let keys: Vec<String> = crate::paths::setting("last").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    keys.into_iter().filter(|k| package(k).is_some_and(|p| p.path.is_file())).collect()
+}
+
 pub struct Engine {
     pub closed: bool,
     pub root: PathBuf,
     pub config: PathBuf,
     pub executable: PathBuf,
     pub args: Vec<String>,
-    pub model: Option<String>, // the package selected: running, loading, or stopped with an error
+    pub model: Option<String>, // the packages selected: running, loading, or stopped with an error
+    pub image: Option<String>, // (the image model's)
     pub error: String,
     pending: Vec<String>, // settings changed while no engine ran: the next start applies them
-    ran: Option<(String, BTreeMap<String, String>)>, // the settings in force when a model last ran
+    ran: Option<(Pair, BTreeMap<String, String>)>, // the settings in force when these packages last ran
     log_at: u64,          // where the engine's output starts in engine.log
     up: bool,             // it got ready (else it stopped while starting: its last line is why)
     child: Option<Child>,
@@ -123,6 +143,7 @@ impl Engine {
             executable,
             args,
             model: None,
+            image: None,
             error: String::new(),
             pending: Vec::new(),
             ran: None,
@@ -149,12 +170,23 @@ impl Engine {
         args
     }
 
+    fn pair(&self) -> Pair {
+        (self.model.clone(), self.image.clone())
+    }
+
+    // the engine's arguments that name the packages
+    fn model_args(&self) -> [String; 4] {
+        let path = |key: &Option<String>| key.as_deref().and_then(package).map(|p| p.path.to_string_lossy().into_owned());
+        let image = path(&self.image).unwrap_or_default();
+        let none = if image.is_empty() { "" } else { "none" };
+        ["--model".into(), path(&self.model).unwrap_or(none.into()), "--image-model".into(), image]
+    }
+
     // While no engine runs, the engine executable's settings mode reads the file (and saves changes to it): the
     // Settings page keeps working, and the next start applies what changed
     pub async fn offline(&mut self, changes: Option<&Value>) -> anyhow::Result<()> {
         let mut command = std::process::Command::new(&self.executable);
-        let model = self.model.as_deref().and_then(package).map(|p| p.path.to_string_lossy().into_owned());
-        command.args(self.settings_args()).args(["--model", &model.unwrap_or_default(), "--mode", "settings"]);
+        command.args(self.settings_args()).args(self.model_args()).args(["--mode", "settings"]);
         if let Some(changes) = changes {
             command.args(["--set", &changes.to_string()]);
             if let Some(keys) = changes.as_object() {
@@ -185,12 +217,12 @@ impl Engine {
         Ok(())
     }
 
-    // the settings the stopped engine's model last ran with, where they differ from the file's now
+    // the settings the stopped engine's packages last ran with, where they differ from the file's now
     fn undo(&self) -> BTreeMap<String, String> {
-        let (Some((model, ran)), Some(config)) = (&self.ran, self.config_frame()) else {
+        let (Some((pair, ran)), Some(config)) = (&self.ran, self.config_frame()) else {
             return BTreeMap::new();
         };
-        if self.running() || self.model.as_ref() != Some(model) {
+        if self.running() || self.pair() != *pair {
             return BTreeMap::new();
         }
         config["items"]
@@ -258,19 +290,18 @@ impl Engine {
         } else {
             "unloaded"
         };
-        let label = self
-            .model
-            .as_deref()
-            .and_then(package)
-            .map(|p| p.name())
-            .unwrap_or_default();
+        let label = [&self.model, &self.image]
+            .into_iter()
+            .filter_map(|key| key.as_deref().and_then(package).map(|p| p.name()))
+            .collect::<Vec<_>>()
+            .join(" + ");
         let list = packages()
             .iter()
-            .map(|p| json!({"id":p.key, "model":p.model.id, "quant":p.quant, "name":p.name(), "available":p.path.is_file()}))
+            .map(|p| json!({"id":p.key, "model":p.model.id, "quant":p.quant, "name":p.name(), "image":p.model.image, "available":p.path.is_file()}))
             .collect::<Vec<_>>();
         // stopped with an error: the settings it last ran with that differ now (what Undo puts back)
         let undo = if status == "error" { self.undo() } else { BTreeMap::new() };
-        json!({"model":self.model, "label":label, "status":status, "phase":phase, "pid":self.child.as_ref().map(|c| c.pid),
+        json!({"model":self.model, "image":self.image, "label":label, "status":status, "phase":phase, "pid":self.child.as_ref().map(|c| c.pid),
                "error":self.error, "undo":undo, "models":list})
     }
 
@@ -282,30 +313,32 @@ impl Engine {
     pub fn stop(&mut self) {
         self.backend.detach();
         self.child.take();
-        self.model = None;
+        (self.model, self.image) = (None, None);
         self.publish();
     }
 
-    pub async fn select(&mut self, model: Option<String>, restart: bool) -> Result<()> {
+    pub async fn select(&mut self, change: Change) -> Result<()> {
         if self.closed {
             return Ok(());
         }
-        let (package, model) = match model.as_deref() {
-            Some(key) => {
-                let p = package(key).ok_or_else(|| {
-                    ApiError::bad(format!("Unknown model or no installed package of it: {key}"), "model")
-                })?;
-                if !p.path.is_file() {
-                    return Err(ApiError::bad(
-                        format!("Model package missing: {}", p.path.display()),
-                        "model",
-                    ));
+        let (mut model, mut image) = self.pair();
+        let restart = matches!(change, Change::Restart);
+        match change {
+            Change::Load(keys) => {
+                for key in keys {
+                    let p = package(&key)
+                        .ok_or_else(|| ApiError::bad(format!("Unknown model or no installed package of it: {key}"), "model"))?;
+                    if !p.path.is_file() {
+                        return Err(ApiError::bad(format!("Model package missing: {}", p.path.display()), "model"));
+                    }
+                    *(if p.model.image { &mut image } else { &mut model }) = Some(p.key);
                 }
-                (Some(p.path), Some(p.key))
             }
-            None => (None, None),
-        };
-        if self.model == model && self.child.is_some() && !restart {
+            Change::Unload { image: true } => image = None,
+            Change::Unload { image: false } => model = None,
+            Change::Restart => {}
+        }
+        if self.pair() == (model.clone(), image.clone()) && self.child.is_some() && !restart {
             return Ok(());
         }
         if restart {
@@ -337,13 +370,20 @@ impl Engine {
                     .collect();
             }
         }
+        let was = self.pair();
         self.stop();
         self.error.clear();
-        let Some(package) = package else {
+        (self.model, self.image) = (model.clone(), image.clone()); // kept after an error: Restart tries them again
+        if was.0.is_some() && model.is_none() || was.1.is_some() && image.is_none() {
+            self.keep(); // unloaded by hand: not loaded at the next start
+        }
+        let path = |key: &Option<String>| key.as_deref().and_then(package).map(|p| p.path);
+        let (package, image_package) = (path(&model), path(&image));
+        if package.is_none() && image_package.is_none() {
             let _ = self.offline(None).await; // the Settings page without a model: the shared values
             self.publish();
             return Ok(());
-        };
+        }
         // the expert routing statistics (the engine keeps them next to the package: QFN's expert-stats.bin, DSF's
         // expert-stats-dsf.bin): an installed app's seed the first time, so its expert cache starts from known hot experts
         let name = match model.as_deref().and_then(|k| k.split('-').next()) {
@@ -351,31 +391,27 @@ impl Engine {
             Some("dsf") => Some("expert-stats-dsf.bin"),
             _ => None,
         };
-        if let Some(name) = name {
+        if let (Some(name), Some(package)) = (name, &package) {
             let (seed, stats) = (crate::paths::install().join(name), package.with_file_name(name));
             if seed.is_file() && !stats.exists() {
                 let _ = std::fs::copy(&seed, &stats);
             }
         }
-        let asset_path = package.clone();
-        let tokens = tokio::task::spawn_blocking(move || Tokens::load(&asset_path))
-            .await
-            .map_err(|e| ApiError::unavailable(e.to_string()))?
-            .map_err(|e| {
-                ApiError::unavailable(format!("Cannot load frontend model assets: {e}"))
-            })?;
+        let assets = [package.clone(), image_package.clone()];
+        let loaded = tokio::task::spawn_blocking(move || {
+            assets.map(|path| path.map(|p| Tokens::load(&p).map(Arc::new)).transpose())
+        })
+        .await
+        .map_err(|e| ApiError::unavailable(e.to_string()))?;
+        let [tokens, image_tokens] =
+            loaded.map(|t| t.map_err(|e| ApiError::unavailable(format!("Cannot load frontend model assets: {e}"))));
+        let (tokens, image_tokens) = (tokens?, image_tokens?);
         let start = || -> anyhow::Result<(Child, SharedMemory, u64)> {
             let memory = SharedMemory::create()?;
             let mut command = vec![self.executable.to_string_lossy().into_owned()];
             command.extend(self.settings_args());
-            command.extend([
-                "--mode".into(),
-                "serve".into(),
-                "--model".into(),
-                package.to_string_lossy().into_owned(),
-                "--ipc".into(),
-                memory.name.clone(),
-            ]);
+            command.extend(self.model_args());
+            command.extend(["--mode".into(), "serve".into(), "--ipc".into(), memory.name.clone()]);
             let path = crate::paths::log("engine.log");
             let mut log = OpenOptions::new().create(true).append(true).open(path)?;
             writeln!(log, "\nStarting {command:?}")?;
@@ -386,21 +422,16 @@ impl Engine {
         match start() {
             Ok((child, memory, at)) => {
                 self.child = Some(child);
-                self.model = model;
                 self.log_at = at;
                 self.up = false;
                 self.pending.clear();
-                let name = package
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .trim_end_matches(".flashbang.zip")
-                    .to_owned();
-                let id = self.model.as_deref().and_then(|k| k.split('-').next()).unwrap_or("").to_owned();
-                self.backend.attach(memory, Arc::new(tokens), name, id);
+                let name = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().trim_end_matches(".flashbang.zip").to_owned();
+                let id = model.as_deref().and_then(|k| k.split('-').next()).unwrap_or("").to_owned();
+                let own = tokens.or(image_tokens.clone()).unwrap();
+                let image = image_package.as_ref().map(&name).zip(image_tokens);
+                self.backend.attach(memory, own, package.as_ref().map(&name).unwrap_or_default(), id, image);
             }
             Err(error) => {
-                self.model = model; // kept: Restart tries it again
                 self.error = error.to_string();
                 let _ = self.offline(None).await;
                 self.publish();
@@ -437,11 +468,11 @@ impl Engine {
             };
             let _ = self.offline(None).await;
         } else if self.ready() {
-            if !self.up
-                && let Some(model) = &self.model
-                && !loaded_before().contains(model)
-            {
-                let _ = crate::paths::set("loaded", json!([loaded_before(), vec![model.clone()]].concat()));
+            if !self.up {
+                let mut known = loaded_before();
+                known.extend([&self.model, &self.image].into_iter().flatten().filter(|k| !loaded_before().contains(k)).cloned());
+                let _ = crate::paths::set("loaded", json!(known));
+                self.keep();
             }
             self.up = true;
             self.remember();
@@ -449,13 +480,20 @@ impl Engine {
         self.publish();
     }
 
-    // the settings in force while the model runs: a restart setting changed since it started keeps its old value
+    // the packages for the next start, when auto_load is on
+    fn keep(&self) {
+        let keys: Vec<&String> = [&self.model, &self.image].into_iter().flatten().collect();
+        let _ = crate::paths::set("last", json!(keys));
+    }
+
+    // the settings in force while the engine runs: a restart setting changed since it started keeps its old value
     fn remember(&mut self) {
-        let (Some(model), Some(config)) = (self.model.clone(), self.config_frame()) else {
+        let Some(config) = self.config_frame() else {
             return;
         };
-        if self.ran.as_ref().is_none_or(|(m, _)| *m != model) {
-            self.ran = Some((model, BTreeMap::new()));
+        let pair = self.pair();
+        if self.ran.as_ref().is_none_or(|(p, _)| *p != pair) {
+            self.ran = Some((pair, BTreeMap::new()));
         }
         let ran = &mut self.ran.as_mut().unwrap().1;
         let restart: Vec<&str> = config["restart"].as_array().into_iter().flatten().filter_map(|k| k.as_str()).collect();

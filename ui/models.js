@@ -1,7 +1,7 @@
 // Model page: a row per model with a cell per package (quant: its size, whether it fits this machine, installed,
 // loaded or downloading), and the selected package's details and actions beside them (download with progress, cancel,
-// resume, load / unload / delete; a click on a cell pulses the one it asks for next), from the front end's /catalog. The
-// loaded model's settings above them: settings.js
+// resume, load / unload / delete; a click on a cell pulses the one it asks for next), from the front end's /catalog. A
+// language model and an image model can be loaded together. The loaded models' settings above them: settings.js
 import { st } from "./state.js";
 
 const ABOUT = {   // a model's tagline and its description
@@ -11,6 +11,7 @@ const ABOUT = {   // a model's tagline and its description
   dsf: ["552B MoE · Engram", "552B MoE with 197B of Engram n-gram tables. Experts that miss VRAM run on the CPU from a DRAM cache in front of the package, so RAM plus VRAM, then the drive, sets its speed."],
   ink: ["26B looped MoE · 3B active", "26B MoE whose middle 12 layers run three times a token, 3B active per token, natively NVFP4. Every expert must be on the GPUs, so its weights must fit in VRAM."],
   "35b": ["35B MoE · 3B active", "35B hybrid MoE, 3B active per token, with a 20B n-gram table read from the drive and RAM. Experts that miss VRAM run on the CPU from RAM, as Flash Next's do, so RAM plus VRAM sets its speed."],
+  flux3k: ["9B image model", "Draws pictures from a prompt of up to about 700 words, in 4 to 16 steps: for the images API, and for the language model on the Chat page when both are loaded. It takes about 5 GiB of VRAM (Q4) from one GPU."],
   glm: ["320B MoE · 18B active", "320B hybrid MoE, 18B active per token. Experts that miss VRAM run on the CPU from RAM, so RAM plus VRAM sets its speed."],
 };
 
@@ -180,15 +181,16 @@ export function modelsView(host) {
     card.append(facts);
 
     const acts = el("div", undefined, "mdl-acts"), notes = [];
-    const loaded = data.packages.find((x) => x.loaded);
+    const loaded = data.packages.filter((x) => x.loaded && x !== p), same = loaded.find((x) => x.image === p.image), beside = loaded.find((x) => x.image !== p.image);
+    const load = () => post("/engine", { [p.image ? "image" : "model"]: p.key }), unload = () => post("/engine", { [p.image ? "image" : "model"]: null });
     if (stopped) {
-      acts.append(button("Load again", () => post("/engine", { model: p.key }), true), button("Unload", () => post("/engine", { model: null })));
+      acts.append(button("Load again", load, true), button("Unload", unload));
     } else if (p.loaded) {
-      acts.append(button("Unload", () => post("/engine", { model: null })), button("Reload", () => post("/restart", {})));
+      acts.append(button("Unload", unload), button("Reload", () => post("/restart", {})));
     } else if (p.installed) {
-      acts.append(button("Load", () => post("/engine", { model: p.key }), true),
+      acts.append(button("Load", load, true),
         button("Delete", () => confirm(`Delete ${p.file}?`) && post("/catalog", { action: "delete", key: p.key })));
-      if (loaded) notes.push(el("div", `Loading it unloads ${loaded.name}.`, "hint"));
+      if (same) notes.push(el("div", `Loading it unloads ${same.name}.`, "hint"));
     } else if (running(p)) {
       card.append(progress(p.job));
       acts.append(button("Cancel", () => post("/catalog", { action: "cancel", key: p.key })));
@@ -200,6 +202,7 @@ export function modelsView(host) {
       if (again(p)) acts.append(button("Discard", () => post("/catalog", { action: "delete", key: p.key })));
       else if (p.size && data.free < p.size) notes.push(el("div", `It needs ${gb(p.size)} free; the models folder has ${gb(data.free)}.`, "warn"));
     }
+    if (beside && (p.loaded || p.installed)) notes.push(el("div", `${p.loaded ? "Unloading" : "Loading"} it starts ${beside.name} again: the engine divides the memory between the two.`, "hint"));
     card.append(...notes);
     const go = acts.firstChild, since = pulse?.[0] === p.key ? performance.now() - pulse[1] : PULSE;   // what the click asks for next
     if (go && !p.loaded && !running(p) && since < PULSE) {

@@ -12,17 +12,18 @@ SOURCES = json.loads((HERE / "model_sources.json").read_text())
 CATALOG = ROOT / "fe/catalog.json"
 REPOS = {"qfn": "Qwen3.8-Flash-Next-Flashbang", "35b": "Qwen4-35B-A3B-Flashbang", "27b": "Qwen3.8-27B-Flashbang",
          "9b": "Qwen3.5-9B-Flashbang", "dsf": "DeepSeek-V4.1-Flash-1017-Flashbang", "ink": "Inkling-2-Mini-Flashbang",
-         "glm": "GLM-5.3-Flash-Flashbang"}
+         "glm": "GLM-5.3-Flash-Flashbang", "flux3k": "FLUX-3-Image-Klein-Flashbang"}
 BASE = {"qfn": "Qwen/Qwen3.8-Flash-Next", "35b": "Qwen/Qwen4-35B-A3B", "27b": "Qwen/Qwen3.8-27B", "9b": "Qwen/Qwen3.5-9B",
-        "dsf": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "ink": "thinkingmachines/Inkling-2-Mini", "glm": "zai-org/GLM-5.3-Flash"}
+        "dsf": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "ink": "thinkingmachines/Inkling-2-Mini", "glm": "zai-org/GLM-5.3-Flash",
+        "flux3k": "black-forest-labs/flux-3-image-klein"}
 REFUSALS = {"qfn": ("Q3", 99, 0), "35b": ("Q4", 96, 2), "27b": ("Q4", 99, 1), "9b": ("Q4", 99, 0), "dsf": ("Q2", 97, 6),
             "ink": ("Q4", 100, 23), "glm": ("Q2", 99, 11)}   # of 100 harmful requests: the quant, stock, abliterated
 GITHUB = "https://github.com/StuartRiffle/Flashbang"   # every card links it
 
 
-def core(path):   # tensor bytes that want RAM or VRAM: every tensor but the Qwen MoE models' n-gram table
+def core(path):   # tensor bytes that want RAM or VRAM: every tensor but the Qwen MoE models' n-gram table and an image model's text encoder
     with zipfile.ZipFile(path) as z:
-        names = {e for m in ("manifest.txt", "vision.manifest.txt", "mtp.manifest.txt") if m in z.namelist()
+        names = {e for m in ("manifest.txt", "vision.manifest.txt", "mtp.manifest.txt", "vae.manifest.txt") if m in z.namelist()
                  for l in z.read(m).decode().splitlines() if l.startswith("t ") and not l.startswith("t per_layer_token_embd")
                  for e in l.split()[-1].split("+")}
         return sum(z.getinfo(n).file_size for n in names)
@@ -37,11 +38,42 @@ def sha256(path):
 
 
 def source(recipe):   # the GGUF a package repackages: repo and file (without its shard suffix)
-    repo, rest = recipe["text"][0]["url"].split("huggingface.co/")[1].split("/resolve/")
+    repo, rest = recipe["text" if "text" in recipe else "image"][0]["url"].split("huggingface.co/")[1].split("/resolve/")
     return f"{repo} " + re.sub(r"-\d{5}-of-\d{5}$", "", rest.rsplit("/", 1)[1].removesuffix(".gguf"))
 
 
+def image_card(model, recipes):
+    rows = "\n".join("| {0} | `{1}.flashbang.zip` | [{2}](https://huggingface.co/{2}) {3} |".format(r["quant"], r["name"], *source(r).split(" ", 1)) for r in recipes)
+    return f"""---
+license: other
+license_name: flux-kommunity-license
+license_link: LICENSE
+base_model: {BASE[model]}
+pipeline_tag: text-to-image
+tags: [flashbang]
+---
+# {REPOS[model].removesuffix('-Flashbang')} for [Flashbang]({GITHUB})
+
+> **These packages are for [Flashbang]({GITHUB})**, a local, OpenAI-compatible model server for NVIDIA GPUs. They are
+> not GGUFs: other engines cannot load them. To run one, install Flashbang (on Windows, the installer on its [releases
+> page]({GITHUB}/releases)) and pick the model on its Model page; the app downloads the package itself.
+
+Packages of [{BASE[model]}](https://huggingface.co/{BASE[model]}) for the Flashbang inference engine: each is one
+uncompressed ZIP with the transformer's GGUF tensor bytes as they are, the text encoder, the image autoencoder and the
+tokenizer.
+
+| quant | package | repackages |
+|---|---|---|
+{rows}
+
+{recipes[0]["assets"][-1]["text"]}
+The license (LICENSE here) allows non-commercial use, and commercial use only to those it calls Qualifying Users.
+"""
+
+
 def card(model, recipes, ns):
+    if "image" in recipes[0]:
+        return image_card(model, recipes)
     lic = {"qfn": "license: other\nlicense_name: qwen-community-1.0\nlicense_link: LICENSE", "dsf": "license: mit", "glm": "license: mit"}.get(model, "license: apache-2.0")
     link = lambda r: "[{0}](https://huggingface.co/{0}) {1}".format(*source(r).split(" ", 1))
     rows = "\n".join(f"| {r['quant']} | `{r['name']}.flashbang.zip` | {link(r)} |" for r in recipes)

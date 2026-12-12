@@ -117,6 +117,10 @@ struct Shared {
         return true;
     }
 
+    size_t reply_room() {
+        return reply_bytes - (word(reply_write).load(std::memory_order_relaxed) - word(reply_read).load(std::memory_order_acquire));
+    }
+
     bool reply(uint16_t type, const void* p, size_t n) {
         const uint64_t w = word(reply_write).load(std::memory_order_relaxed);
         const uint64_t r = word(reply_read).load(std::memory_order_acquire);

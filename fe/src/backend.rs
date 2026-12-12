@@ -22,13 +22,28 @@ pub enum Token {
     Failed(String),
 }
 
+// how an image request goes: a step done, its unfinished picture, its picture (RGB bytes)
+#[derive(Debug)]
+pub enum Shot {
+    Step(u32),
+    Preview(Vec<u8>),
+    Done(Vec<u8>),
+    Failed(String),
+}
+
 pub struct Session {
     pub memory: SharedMemory,
-    pub tokens: Arc<Tokens>,
-    pub model: String, // the package's name
-    pub id: String,    // its model's id (qfn)
+    pub tokens: Arc<Tokens>, // the language model's (an image model alone: its own)
+    pub model: String,       // the package's name (empty: no language model)
+    pub id: String,          // its model's id (qfn)
+    pub image: Option<(String, Arc<Tokens>)>, // the image model's package name and tokenizer
     pub sets: AtomicU64, // setting changes sent
     stopped: AtomicBool,
+}
+
+struct Canvas {
+    sender: mpsc::UnboundedSender<Shot>,
+    rgb: Vec<u8>, // the parts of a picture so far
 }
 
 struct Browser {
@@ -55,6 +70,7 @@ pub struct State {
     ended: BTreeMap<u32, u32>,
     sent_waiting: Vec<Value>,
     requests: HashMap<u32, mpsc::UnboundedSender<Token>>,
+    canvases: HashMap<u32, Canvas>,
     browsers: HashMap<u32, Browser>,
     pub recording: Option<Recording>,
     pub missed: u64,
@@ -90,6 +106,43 @@ pub struct Think {
     pub close: Vec<u32>,
 }
 
+impl State {
+    // a part of an answer about an image (rt/imager.h): id, state, steps done, steps, width, height, the picture's bytes,
+    // the part's offset, then its bytes
+    fn picture(&mut self, body: &[u8]) {
+        let Some((head, part)) = body.split_at_checked(32) else {
+            return;
+        };
+        let word = |i: usize| u32::from_le_bytes(head[4 * i..4 * i + 4].try_into().unwrap());
+        let (id, total) = (word(0), word(6) as usize);
+        let Some(canvas) = self.canvases.get_mut(&id) else {
+            return;
+        };
+        canvas.rgb.extend_from_slice(part);
+        if canvas.rgb.len() < total {
+            return;
+        }
+        let rgb = std::mem::take(&mut canvas.rgb);
+        let shot = match word(1) {
+            0 => Shot::Step(word(2)),
+            1 => Shot::Preview(rgb),
+            2 => Shot::Done(rgb),
+            3 => Shot::Failed("The image was cancelled".into()),
+            _ => Shot::Failed("The engine refused the image request".into()),
+        };
+        let last = matches!(shot, Shot::Done(_) | Shot::Failed(_));
+        let _ = canvas.sender.send(shot);
+        if last {
+            self.canvases.remove(&id);
+        }
+    }
+
+    // the images being made and waiting
+    pub fn drawing(&self) -> usize {
+        self.canvases.len()
+    }
+}
+
 #[derive(Default)]
 pub struct Backend {
     pub state: Mutex<State>,
@@ -102,7 +155,17 @@ impl Backend {
         self.state.lock().unwrap()
     }
 
+    // the engine and its language model
     pub fn ready(&self) -> Result<(Arc<Session>, Value)> {
+        let (session, meta) = self.up()?;
+        if session.model.is_empty() {
+            return Err(ApiError::unavailable("No language model is loaded"));
+        }
+        Ok((session, meta))
+    }
+
+    // the engine, whichever models it runs
+    pub fn up(&self) -> Result<(Arc<Session>, Value)> {
         let state = self.lock();
         let session = state
             .session
@@ -120,12 +183,14 @@ impl Backend {
         tokens: Arc<Tokens>,
         model: String,
         id: String,
+        image: Option<(String, Arc<Tokens>)>,
     ) -> Arc<Session> {
         let session = Arc::new(Session {
             memory,
             tokens,
             model,
             id,
+            image,
             sets: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
         });
@@ -178,6 +243,9 @@ impl Backend {
             for (_, sender) in state.requests.drain() {
                 let _ = sender.send(Token::Failed(message.into()));
             }
+            for (_, canvas) in state.canvases.drain() {
+                let _ = canvas.sender.send(Shot::Failed(message.into()));
+            }
             state.meta = None;
         }
     }
@@ -192,6 +260,9 @@ impl Backend {
             let _ = sender.send(Token::Failed(
                 "Backend disconnected during generation".into(),
             ));
+        }
+        for (_, canvas) in state.canvases.drain() {
+            let _ = canvas.sender.send(Shot::Failed("Backend disconnected during generation".into()));
         }
         state.meta = None;
         state.frames.retain(|kind, _| *kind == ipc::SYS);
@@ -210,6 +281,10 @@ impl Backend {
             .as_ref()
             .is_none_or(|s| !Arc::ptr_eq(s, session))
         {
+            return;
+        }
+        if record.kind == ipc::PICTURE {
+            state.picture(&record.body);
             return;
         }
         if record.kind == ipc::TOKENS {
@@ -575,6 +650,59 @@ impl Backend {
     }
 }
 
+// a request for an image: its size, its steps, and unfinished pictures on the way
+pub struct Draw<'a> {
+    pub ids: &'a [u32],
+    pub width: u32,
+    pub height: u32,
+    pub steps: u32,
+    pub previews: u32,
+    pub seed: u64,
+}
+
+impl Backend {
+    pub fn draw(self: &Arc<Self>, session: &Arc<Session>, draw: Draw<'_>) -> Result<Drawing> {
+        let mut state = self.lock();
+        if state.session.as_ref().is_none_or(|s| !Arc::ptr_eq(s, session)) {
+            return Err(ApiError::unavailable("Backend changed during prompt preparation"));
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let words = [id, draw.width, draw.height, draw.steps, draw.previews, draw.seed as u32, (draw.seed >> 32) as u32];
+        let body: Vec<u8> = words.iter().chain(draw.ids).flat_map(|w| w.to_le_bytes()).collect();
+        let (sender, receiver) = mpsc::unbounded_channel();
+        state.canvases.insert(id, Canvas { sender, rgb: Vec::new() });
+        if let Err(error) = session.memory.send(ipc::IMAGE, &body) {
+            state.canvases.remove(&id);
+            return Err(ApiError::unavailable(error.to_string()));
+        }
+        Ok(Drawing { id, receiver, backend: self.clone(), session: session.clone() })
+    }
+}
+
+// an image in the making; dropped, it is cancelled
+pub struct Drawing {
+    id: u32,
+    receiver: mpsc::UnboundedReceiver<Shot>,
+    backend: Arc<Backend>,
+    session: Arc<Session>,
+}
+impl Drawing {
+    pub async fn next(&mut self) -> Result<Shot> {
+        match self.receiver.recv().await {
+            Some(Shot::Failed(message)) => Err(ApiError::unavailable(message)),
+            Some(shot) => Ok(shot),
+            None => Err(ApiError::unavailable("Backend disconnected during generation")),
+        }
+    }
+}
+impl Drop for Drawing {
+    fn drop(&mut self) {
+        if self.backend.lock().canvases.remove(&self.id).is_some() {
+            let _ = self.session.memory.send(ipc::CANCEL, &self.id.to_le_bytes());
+        }
+    }
+}
+
 pub struct Generation {
     pub id: u32,
     pub receiver: mpsc::UnboundedReceiver<Token>,
@@ -624,6 +752,7 @@ mod tests {
             tokens: Arc::new(Tokens::load(&model).unwrap()),
             model: "qfn".into(),
             id: "qfn".into(),
+            image: None,
             sets: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
         });

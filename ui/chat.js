@@ -2,9 +2,11 @@
 // see that a model works. Images (with the vision encoder on) and UTF-8 text files attach by the button, by pasting or
 // by dropping them; a text file goes into its message as a fenced block. The meter is the conversation's share of the
 // context, as the front end counts it (/chat/tokens: the template's prompt, images included), plus the reply's tokens
-// while it streams. With chat history on (Settings, Server; off by default) every chat is saved as a JSON file with
-// its attachments inside (/chats), and the list beside it resumes or deletes them; off, a chat lasts as long as the
-// page.
+// while it streams. With an image model loaded the model has a tool, generate_image: the page draws what it calls for
+// (/v1/images/generations), shows it under the message, and lets the model go on. An image model alone draws each message
+// as it is written. With chat history on (Settings, Storage; off by default) every chat is saved as a JSON file with its
+// attachments and pictures inside (/chats), and the list beside it resumes or deletes them; off, a chat lasts as long as
+// the page.
 import { st, fmtBytes } from "./state.js";
 import { markdown, build } from "./markdown.js";
 
@@ -19,6 +21,18 @@ const IMAGES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp
 const IMAGE_URL = /^data:image\/(png|jpeg|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/;
 const MAX_IMAGE = 20 << 20, MAX_TEXT = 1 << 20;
 const EFFORTS = [["", "Default"], ["none", "None"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]];
+const ROUNDS = 4;   // of pictures and what the model says to them, a reply
+const SHAPES = { square: 1, landscape: 3 / 2, portrait: 2 / 3, wide: 16 / 9, tall: 9 / 16 };   // width over height
+const TOOLS = [{ type: "function", function: {
+  name: "generate_image",
+  description: "Draws a picture with an image model and shows it to the user. Use it whenever the user asks for a picture, drawing or photo, or for a change to " +
+    "one you made: the image model sees only this prompt, not the conversation or earlier pictures.",
+  parameters: { type: "object", required: ["prompt"], properties: {
+    prompt: { type: "string", description: "The whole picture in one detailed English paragraph: the subject and what it does, the setting, composition, light, colors and " +
+      "style, as the user wants them and otherwise as you see fit. Text to appear in it goes in quotes." },
+    shape: { type: "string", enum: Object.keys(SHAPES), description: "square unless another suits the picture" },
+  } },
+} }];
 const ICON = {   // 16 x 16 strokes, like the navigation's
   plus: '<path d="M8 3v10M3 8h10"/>',
   trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>',
@@ -30,6 +44,7 @@ const ICON = {   // 16 x 16 strokes, like the navigation's
   stop: '<rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/>',
   file: '<path d="M4 1.5h5l3.5 3.5v9.5h-8.5z"/><path d="M9 1.5V5h3.5"/>',
   close: '<path d="M4 4l8 8M12 4l-8 8"/>',
+  save: '<path d="M8 2.5v8M4.5 7L8 10.5 11.5 7M3 13.5h10"/>',
   sliders: '<path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/>',
 };
 const svg = (name) => `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`;
@@ -48,6 +63,27 @@ async function call(url, init) {
   const r = await fetch(url, init), j = await r.json().catch(() => ({}));
   if (!r.ok) throw Error(j.error?.message || `${r.status} ${r.statusText}`);
   return j;
+}
+
+// a streamed request's events
+async function* events(url, body, signal) {
+  const r = await fetch(url, { ...json({ ...body, stream: true }), signal });
+  if (!r.ok) throw Error((await r.json().catch(() => ({}))).error?.message || `${r.status} ${r.statusText}`);
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buf += value;
+    for (let cut; (cut = buf.indexOf("\n\n")) >= 0;) {
+      const data = buf.slice(0, cut).split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("\n");
+      buf = buf.slice(cut + 2);
+      if (!data || data === "[DONE]") continue;
+      const j = JSON.parse(data);
+      if (j.error) throw Error(j.error.message || "The reply failed");
+      yield j;
+    }
+  }
 }
 
 const newId = () => new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-") + "-" + Math.random().toString(36).slice(2, 7);
@@ -70,14 +106,29 @@ function fileBlock(a) {
   return `${a.name}:\n${fence}\n${a.text}${a.text.endsWith("\n") ? "" : "\n"}${fence}`;
 }
 
-// a chat from a file, keeping only what the page makes: user and assistant text, raster images, text files
+// a picture's size: 1 megapixel, or the most the image model is set to, its sides multiples of 16
+function sizeOf(shape) {
+  const area = Math.min(1 << 20, st.hello?.image?.max_pixels || 1 << 20), side = (v) => Math.floor(v / 16) * 16;
+  return [side(Math.sqrt(area * SHAPES[shape])), side(Math.sqrt(area / SHAPES[shape]))];
+}
+
+function toDraw(prompt, shape, id = newId()) {
+  if (!Object.hasOwn(SHAPES, shape)) shape = "square";
+  const [width, height] = sizeOf(shape);
+  return { id, prompt, shape, width, height };
+}
+
+// a chat from a file, keeping only what the page makes: user and assistant text, raster images, text files, pictures
 function normalize(j) {
   const str = (v) => (typeof v === "string" ? v : ""), num = (v) => (typeof v === "number" && isFinite(v) ? v : 0);
   const att = (a) => (a?.kind === "image" && IMAGE_URL.test(a.data) ? { kind: "image", name: str(a.name), type: str(a.type), size: num(a.size), data: a.data }
     : a?.kind === "text" && typeof a.text === "string" ? { kind: "text", name: str(a.name), type: str(a.type), size: num(a.size), text: a.text } : null);
+  const pic = (p) => ({ id: str(p?.id) || newId(), prompt: str(p?.prompt), shape: Object.hasOwn(SHAPES, p?.shape) ? p.shape : "square", width: num(p?.width), height: num(p?.height),
+    seed: num(p?.seed), seconds: num(p?.seconds), model: str(p?.model), ...(IMAGE_URL.test(p?.data) ? { data: p.data } : { error: str(p?.error) || "not drawn" }) });
   const messages = (Array.isArray(j.messages) ? j.messages : []).filter((m) => m?.role === "user" || m?.role === "assistant").map((m) => {
     const out = { role: m.role, content: str(m.content), time: num(m.time) };
     if (m.role === "user") out.attachments = (Array.isArray(m.attachments) ? m.attachments : []).map(att).filter(Boolean);
+    if (m.role === "assistant" && Array.isArray(m.pictures) && m.pictures.length) out.pictures = m.pictures.map(pic);
     for (const k of ["reasoning", "error", "model", "finish"]) if (str(m[k])) out[k] = m[k];
     if (m.usage) out.usage = { prompt: num(m.usage.prompt), completion: num(m.usage.completion), reasoning: num(m.usage.reasoning) };
     if (m.stats) out.stats = { first: num(m.stats.first), seconds: num(m.stats.seconds), thinking: num(m.stats.thinking) };
@@ -91,14 +142,16 @@ export function chatView(host) {
   const fresh = (from) => ({ version: 1, id: newId(), title: "", created: Date.now(), updated: Date.now(),
     system: from?.system ?? "", reasoning: from?.reasoning ?? "", temperature: from?.temperature ?? null, messages: [] });
   let chat = fresh(), stored = false;   // stored: the chat has a file (an emptied one is saved too)
-  let drafts = [], busy = null;          // busy: { controller, m } while a reply streams
+  let drafts = [], busy = null;          // busy: { controller, m, shot } while a reply streams; shot: { p, done, view } the picture being drawn
   let history = { enabled: false, dir: "", chats: [] };
   let used = null, context = 0, countError = "", counting = 0, generated = 0;
   let note = null, noteTimer = 0, shownEngine = "", saving = Promise.resolve(), countTimer = 0;
-  const views = new WeakMap();   // message -> its elements while shown
+  const views = new WeakMap(), figures = new WeakMap();   // message, picture -> its elements while shown
 
   const engine = () => st.sys?.engine || {};
   const ready = () => engine().status === "ready";
+  const talks = () => ready() && !!engine().model, draws = () => ready() && !!engine().image;   // a language model, an image model
+  const nameOf = (key) => engine().models?.find((p) => p.id === key)?.name || key || "";
 
   // ---- the page: saved chats | header, options, conversation, composer
   const side = el("div", "card chat-side"), sideHead = el("div", "card-h");
@@ -248,13 +301,22 @@ export function chatView(host) {
     input.focus();
   };
 
-  // ---- the request: the system prompt, then user text (files first) with images before it, and replies' text
+  // ---- the request: the system prompt, then user text (files first) with images before it, and replies' text, the
+  // pictures in them as tool calls (without an image model as text: the model would go on writing calls)
   function apiMessages() {
     const out = [];
     if (chat.system.trim()) out.push({ role: "system", content: chat.system });
     for (const m of chat.messages) {
       if (m.role === "assistant") {
-        if (m.content) out.push({ role: "assistant", content: m.content });
+        if (m.pictures && !draws()) {
+          const line = (p) => `[${p.data ? "You drew a picture here, which the user saw" : "You tried to draw a picture here"}, with an image model that is not loaded any more: ${p.prompt}]`;
+          out.push({ role: "assistant", content: [m.content, ...m.pictures.map(line)].filter(Boolean).join("\n\n") });
+        } else if (m.pictures) {
+          const calls = m.pictures.map((p) => ({ id: p.id, type: "function", function: { name: TOOLS[0].function.name, arguments: JSON.stringify({ prompt: p.prompt, shape: p.shape }) } }));
+          out.push({ role: "assistant", content: m.content, ...(m.reasoning ? { reasoning_content: m.reasoning } : {}), tool_calls: calls });
+          for (const p of m.pictures) out.push({ role: "tool", tool_call_id: p.id,
+            content: p.data ? `Drawn, ${p.width}x${p.height}: the user sees the picture above your next message.` : `Not drawn: ${p.error || "stopped"}` });
+        } else if (m.content) out.push({ role: "assistant", content: m.content });
         continue;
       }
       const atts = m.attachments || [];
@@ -269,14 +331,17 @@ export function chatView(host) {
     const r = { model: "current", messages };
     if (chat.reasoning) r.reasoning_effort = chat.reasoning;
     if (chat.temperature !== null) r.temperature = chat.temperature;
+    if (draws()) r.tools = TOOLS;
     return r;
   }
 
+  const sendable = () => ready() && !!(input.value.trim() || (talks() && drafts.length));
+
+  // a reply is a message a round: while the model calls for pictures they are drawn and it goes on
   async function send(again) {
-    if (busy || !ready()) return;
+    if (busy || !ready() || (!again && !sendable())) return;
     if (!again) {
       const text = input.value.trim();
-      if (!text && !drafts.length) return;
       chat.messages.push({ role: "user", content: text, attachments: drafts, time: Date.now() });
       input.value = "";
       drafts = [];
@@ -284,55 +349,24 @@ export function chatView(host) {
       fit();
     }
     note = null;
-    const messages = apiMessages(), m = { role: "assistant", content: "", reasoning: "", time: Date.now() };
-    chat.messages.push(m);
-    const controller = new AbortController(), t0 = performance.now();
-    busy = { controller, m };
-    generated = 0;
-    redraw(true);
-    composer();
-    save();
-    recount();
-    let first = 0, thought = 0, usage = null;
-    try {
-      const r = await fetch("/v1/chat/completions", { ...json({ ...request(messages), stream: true, stream_options: { include_usage: true } }), signal: controller.signal });
-      if (!r.ok) throw Error((await r.json().catch(() => ({}))).error?.message || `${r.status} ${r.statusText}`);
-      const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buf = "";
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += value;
-        for (let cut; (cut = buf.indexOf("\n\n")) >= 0;) {
-          const data = buf.slice(0, cut).split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("\n");
-          buf = buf.slice(cut + 2);
-          if (!data || data === "[DONE]") continue;
-          const j = JSON.parse(data);
-          if (j.error) throw Error(j.error.message || "The reply failed");
-          if (j.usage) usage = j.usage;
-          const c = j.choices?.[0], d = c?.delta || {};
-          if (d.reasoning_content || d.content) {
-            first ||= performance.now();
-            generated++;
-          }
-          if (d.reasoning_content) m.reasoning += d.reasoning_content;
-          if (d.content) {
-            if (m.reasoning && !thought) thought = performance.now();
-            m.content += d.content;
-          }
-          if (c?.finish_reason) m.finish = c.finish_reason;
-          paint(m);
-        }
+    const controller = new AbortController(), alone = !talks();
+    for (let round = 0, more = true; more && round < ROUNDS; round++) {
+      const messages = apiMessages(), m = { role: "assistant", content: "", time: Date.now() };
+      if (alone) m.pictures = [toDraw(chat.messages.findLast((x) => x.role === "user")?.content || "")];
+      chat.messages.push(m);
+      busy = { controller, m };
+      generated = 0;
+      redraw(true);
+      composer();
+      save();
+      recount();
+      if (!alone) await answer(m, messages, controller.signal);
+      for (const p of m.pictures || []) {
+        if (controller.signal.aborted) p.error = "stopped";
+        else await draw(m, p, controller.signal);
       }
-    } catch (e) {
-      if (e.name === "AbortError") m.finish = "stopped";
-      else m.error = e.message;
+      more = !alone && !!m.pictures && !controller.signal.aborted;
     }
-    const end = performance.now();
-    m.model = engine().label || engine().model || "";
-    if (usage) m.usage = { prompt: usage.prompt_tokens, completion: usage.completion_tokens, reasoning: usage.completion_tokens_details?.reasoning_tokens || 0 };
-    if (first) m.stats = { first: (first - t0) / 1000, seconds: (end - first) / 1000, thinking: m.reasoning ? ((thought || end) - first) / 1000 : 0 };
-    if (!m.reasoning) delete m.reasoning;
     busy = null;
     generated = 0;
     redraw();
@@ -341,9 +375,66 @@ export function chatView(host) {
     recount();
   }
 
+  // the model's next message, and the pictures it calls for
+  async function answer(m, messages, signal) {
+    const t0 = performance.now(), calls = [];
+    let first = 0, thought = 0, usage = null;
+    m.reasoning = "";
+    try {
+      for await (const j of events("/v1/chat/completions", { ...request(messages), stream_options: { include_usage: true } }, signal)) {
+        if (j.usage) usage = j.usage;
+        const c = j.choices?.[0], d = c?.delta || {};
+        if (d.reasoning_content || d.content || d.tool_calls) {
+          first ||= performance.now();
+          generated++;
+        }
+        if (d.reasoning_content) m.reasoning += d.reasoning_content;
+        else if (m.reasoning && (d.content || d.tool_calls)) thought ||= performance.now();
+        if (d.content) m.content += d.content;
+        for (const t of d.tool_calls || []) {
+          const call = (calls[t.index] ||= { id: t.id || newId(), args: "" });
+          call.args += t.function?.arguments || "";
+        }
+        if (c?.finish_reason) m.finish = c.finish_reason;
+        paint(m);
+      }
+      if (calls.length) m.pictures = calls.map(({ id, args }) => {
+        let a = {};
+        try { a = JSON.parse(args); } catch { /* no prompt: refused */ }
+        return toDraw(String(a?.prompt ?? ""), a?.shape, id);
+      });
+    } catch (e) {
+      if (e.name === "AbortError") m.finish = "stopped";
+      else m.error = e.message;
+    }
+    const end = performance.now();
+    m.model = nameOf(engine().model);
+    if (usage) m.usage = { prompt: usage.prompt_tokens, completion: usage.completion_tokens, reasoning: usage.completion_tokens_details?.reasoning_tokens || 0 };
+    if (first) m.stats = { first: (first - t0) / 1000, seconds: (end - first) / 1000, thinking: m.reasoning ? ((thought || end) - first) / 1000 : 0 };
+    if (!m.reasoning) delete m.reasoning;
+  }
+
+  // a picture of message m, its steps and a few views of it on the way
+  async function draw(m, p, signal) {
+    const t0 = performance.now(), shot = (busy.shot = { p, done: 0, view: "" });
+    p.model = nameOf(engine().image);
+    paint(m);
+    try {
+      for await (const j of events("/v1/images/generations", { prompt: p.prompt, size: `${p.width}x${p.height}`, output_format: "jpeg", output_compression: 95, partial_images: 3, progress: true }, signal)) {
+        if (j.step) shot.done = j.step / j.steps;
+        if (j.b64_json) shot.view = `data:image/jpeg;base64,${j.b64_json}`;
+        if (j.type === "image_generation.completed") Object.assign(p, { data: shot.view, seed: j.seed, seconds: (performance.now() - t0) / 1000 });
+        paint(m);
+      }
+      if (!p.data) throw Error("the engine stopped");
+    } catch (e) { p.error = e.name === "AbortError" ? "stopped" : e.message; }
+    busy.shot = null;
+  }
+
+  // the reply again: its last message and the rounds of pictures before it
   function regenerate(m) {
     if (busy) return;
-    if (m.role === "assistant") chat.messages.splice(chat.messages.indexOf(m), 1);
+    if (m.role === "assistant") do chat.messages.pop(); while (chat.messages.at(-1)?.pictures);
     send(true);
   }
 
@@ -371,9 +462,9 @@ export function chatView(host) {
   // ---- the context meter
   async function recount() {
     const seq = ++counting, messages = apiMessages();
-    if (!ready()) {
+    if (!talks()) {
       used = null;
-      countError = "No model loaded";
+      countError = "No language model loaded";
     } else if (!messages.some((m) => m.role !== "system")) {   // (a template may refuse a prompt without a user turn)
       used = 0;
       countError = "";
@@ -408,7 +499,7 @@ export function chatView(host) {
     const e = engine();
     title.textContent = titleOf(chat) || "New chat";
     title.title = title.textContent;
-    model.textContent = e.status === "ready" ? e.label : e.status === "loading" ? `loading ${e.label}…` : e.status === "error" ? "engine stopped" : "no model loaded";
+    model.textContent = e.status === "ready" ? nameOf(e.model || e.image) : e.status === "loading" ? `loading ${e.label}…` : e.status === "error" ? "engine stopped" : "no model loaded";
     model.className = `pill ${ready() ? "live" : "down"}`;
     meter();
   }
@@ -448,7 +539,8 @@ export function chatView(host) {
     sendBtn.title = busy ? "Stop the reply (Esc)" : "Send (Enter)";
     sendBtn.setAttribute("aria-label", busy ? "Stop" : "Send");
     sendBtn.classList.toggle("stop", !!busy);
-    sendBtn.disabled = !busy && (!ready() || (!input.value.trim() && !drafts.length));
+    sendBtn.disabled = !busy && !sendable();
+    input.placeholder = draws() && !talks() ? "Describe a picture" : "Message the model";
     header();
     showStatus();
   }
@@ -554,8 +646,8 @@ export function chatView(host) {
       return chip;
     }));
     const v = st.hello?.vision;
-    if (ready() && v === 0 && drafts.some((a) => a.kind === "image"))
-      draftsBox.append(el("div", "chat-warn", "This model runs without its vision encoder: turn on Images on the Settings page (Vision) to send images."));
+    if (talks() && v === 0 && drafts.some((a) => a.kind === "image"))
+      draftsBox.append(el("div", "chat-warn", "This model runs without its vision encoder: turn on Image input on the Model page to send images."));
   }
 
   files.onchange = () => { attach([...files.files]); files.value = ""; };
@@ -598,9 +690,10 @@ export function chatView(host) {
   function redraw(end) {
     const top = log.scrollTop, stick = end || atEnd();
     if (!chat.messages.length) {
-      const box = el("div", "chat-empty");
-      box.append(el("b", "", ready() ? `Chat with ${engine().label}` : "Nothing to chat with yet"));
+      const box = el("div", "chat-empty"), e = engine();
+      box.append(el("b", "", talks() ? `Chat with ${nameOf(e.model)}` : draws() ? `Draw with ${nameOf(e.image)}` : "Nothing to chat with yet"));
       if (!ready()) box.append(...notReady());
+      else if (draws()) box.append(talks() ? `It can draw: ask for a picture, ${nameOf(e.image)} makes it.` : "Each message is drawn as it is written; a language model loaded beside it would write the prompts.");
       log.replaceChildren(box);
     } else log.replaceChildren(...chat.messages.map(view));
     log.scrollTop = stick ? log.scrollHeight : top;
@@ -617,7 +710,8 @@ export function chatView(host) {
       v.think.append(v.sum, v.thought);
       v.md = el("div", "md");
       v.err = el("div", "cm-err");
-      v.body.append(v.think, v.md, v.err);
+      v.pics = el("div", "cm-pics");
+      v.body.append(v.think, v.md, v.pics, v.err);
     } else {
       v.md = el("div", "cm-text");
       v.body.append(v.md);
@@ -637,9 +731,10 @@ export function chatView(host) {
     } else {
       v.think.hidden = !m.reasoning;
       if (m.reasoning) {
-        v.sum.textContent = live && !m.content ? "Thinking…" : m.stats?.thinking ? `Thought for ${m.stats.thinking.toFixed(1)} s` : "Thoughts";
+        const thinking = live && !m.content && !m.pictures;
+        v.sum.textContent = thinking ? "Thinking…" : m.stats?.thinking ? `Thought for ${m.stats.thinking.toFixed(1)} s` : "Thoughts";
         v.thought.textContent = m.reasoning;
-        if (!v.touched) v.think.open = live && !m.content;
+        if (!v.touched) v.think.open = thinking;
         if (live) v.thought.scrollTop = v.thought.scrollHeight;
       }
       v.md.replaceChildren(...markdown(m.content).map(build));
@@ -649,11 +744,49 @@ export function chatView(host) {
         pre.replaceWith(wrap);
         wrap.append(bar, pre);
       }
-      if (live && !m.content && !m.reasoning) v.md.append(el("span", "cm-wait"));
+      if (live && !m.content && !m.reasoning && !m.pictures) v.md.append(el("span", "cm-wait"));
+      v.md.hidden = !v.md.childNodes.length;
+      const figs = (m.pictures || []).map(picture);
+      if (figs.some((f, i) => v.pics.childNodes[i] !== f)) v.pics.replaceChildren(...figs);
+      v.pics.hidden = !figs.length;
       v.err.hidden = !m.error;
       v.err.textContent = m.error || "";
     }
     v.meta.replaceChildren(info(m), actions(m));
+  }
+
+  // a picture with its prompt: an empty frame or the latest view while it is drawn
+  function picture(p) {
+    let f = figures.get(p);
+    if (!f) {
+      f = { box: el("figure", "cm-pic"), frame: el("button", "cm-img"), img: el("img"), bar: el("div", "cm-bar"), fill: el("i"), cap: el("figcaption"), info: el("span", "cm-info"), src: "" };
+      f.bar.append(f.fill);
+      f.frame.append(f.img, f.bar);
+      f.frame.style.aspectRatio = `${p.width || 1} / ${p.height || 1}`;
+      const text = el("div", "cm-prompt", p.prompt), foot = el("div", "cm-foot"), file = () => `picture-${p.seed}.jpg`;
+      text.title = p.prompt;
+      f.frame.onclick = () => p.data && zoom({ kind: "image", name: file(), size: p.data.length * 3 / 4, data: p.data });
+      f.save = iconBtn("save", "Save the picture", () => {
+        const a = el("a");
+        a.href = p.data;
+        a.download = file();
+        a.click();
+      });
+      foot.append(f.info, f.save);
+      f.cap.append(text, foot);
+      f.box.append(f.frame, f.cap);
+      figures.set(p, f);
+    }
+    const shot = busy?.shot?.p === p ? busy.shot : null, src = p.data || shot?.view || "";
+    if (f.src !== src) f.img.src = f.src = src;
+    f.img.alt = p.prompt;
+    f.img.hidden = !src;
+    f.frame.hidden = !src && !!p.error;
+    f.frame.disabled = f.save.hidden = !p.data;
+    f.bar.hidden = !shot || !!p.data;
+    f.fill.style.width = `${100 * (shot?.done || 0)}%`;
+    f.info.textContent = p.data ? [p.model, `${p.width} × ${p.height}`, `${p.seconds.toFixed(1)} s`, `seed ${p.seed}`].filter(Boolean).join(" · ") : p.error ? `not drawn: ${p.error}` : shot ? "drawing…" : "waiting…";
+    return f.box;
   }
 
   let painting = 0;
@@ -670,7 +803,7 @@ export function chatView(host) {
 
   function info(m) {
     const span = el("span", "cm-info"), parts = [];
-    if (busy?.m === m) parts.push(generated ? `${generated} tokens…` : "waiting for the first token…");
+    if (busy?.m === m && !m.pictures) parts.push(generated ? `${generated} tokens…` : "waiting for the first token…");
     else if (m.role === "assistant") {
       const u = m.usage, s = m.stats;
       if (m.model) parts.push(m.model);
@@ -734,7 +867,7 @@ export function chatView(host) {
       if (window.matchMedia("(min-width: 761px)").matches) input.focus({ preventScroll: true });
     },
     render() {   // 4 times a second while shown: follows the engine
-      const e = engine(), key = JSON.stringify([e.status, e.label, st.hello?.ctx, st.hello?.vision]);
+      const e = engine(), key = JSON.stringify([e.status, e.label, e.model, e.image, st.hello?.ctx, st.hello?.vision]);
       if (key === shownEngine) return;
       shownEngine = key;
       if (!chat.messages.length) redraw();

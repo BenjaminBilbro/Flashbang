@@ -56,10 +56,14 @@ enum Kind : uint8_t {
     K_MTP,
     K_KVOUT,   // KV snapshots and parks: copies out of VRAM, file writes
     K_KVIN,    // copies into VRAM, file reads
+    K_ITEXT,   // an image: its prompt through the text encoder, the denoising steps, the decoder
+    K_DENOISE,
+    K_DECODE,
     K_COUNT
 };
 inline const char* kKindNames[K_COUNT] = { "embed",   "ngram", "engram", "gdn",  "qsa",  "route",  "experts",
-                                           "combine", "head",  "copy",   "load", "plan", "step", "vision", "mtp", "kv store", "kv load" };
+                                           "combine", "head",  "copy",   "load", "plan", "step", "vision", "mtp", "kv store", "kv load",
+                                           "image text", "denoise", "image decode" };
 
 // what a copy job moves (telemetry: a span's flags >> 8; the UI labels copies with these)
 enum Copy : uint8_t {

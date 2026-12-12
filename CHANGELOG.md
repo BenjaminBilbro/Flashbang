@@ -6,6 +6,20 @@ settings, packages or the engine protocol.
 
 ## [Unreleased]
 
+### Added
+
+- **Image generation**: FLUX 3 Image Klein (Q4, Q8) runs in the engine, beside a language model or alone, with
+  OpenAI's `/v1/images/generations` (streamed previews, `quality` as 4, 8 or 16 steps, png, jpeg, webp; also `steps`,
+  `seed` and progress events). It shares a GPU with the language model in pieces of about a millisecond on the same
+  stream, at `image_share` percent of the time while replies run (25 by default), or has a GPU of its own (`image_gpu`).
+  On an RTX 4090 a 1024 x 1024 picture takes 5.0 s alone; beside one stream of the 35B Q4 on the 4090 and a 3090 it
+  takes 18 s and the stream runs at 164 instead of 172 tok/s. The Q4 takes 4.7 GiB of VRAM and 1.9 GiB of RAM, off what
+  the language model gets. Its packages are built locally for now (`tool/model_zip.py flux3k-q4`).
+- The Chat page gives the language model a tool to draw with while an image model is loaded; an image model alone draws
+  each message. Saved chats keep the pictures.
+- **Load models at start** (Settings, `auto_load`; off by default): starts with the language model and the image model
+  that were loaded when Flashbang last ran.
+
 ## [0.12.0] - 2026-12-11
 
 ### Added

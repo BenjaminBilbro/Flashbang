@@ -10,13 +10,14 @@ const node = (tag, text, cls) => {
 };
 const bytes = (n) => n < 1024 ? `${n} B` : fmtBytes(n);
 const colors = ["#5898dc", "#b988d6", "#42b1a2", "#bf9b4b", "#cb788b", "#6b9cb5", "#9ca46b", "#967cba", "#b18465", "#7f8b9e"];
-const short = { "Model weights": "Weights", "Expert cache": "Experts", "KV and attention cache": "KV cache", "Sequence state": "State", "Workspaces": "Work", "Vision": "Vision",
+const short = { "Model weights": "Weights", "Expert cache": "Experts", "KV and attention cache": "KV cache", "Sequence state": "State", "Workspaces": "Work", "Vision": "Vision", "Image model": "Images",
   "Expert DRAM cache": "Experts", "N-gram DRAM cache": "N-grams", "Snapshot DRAM cache": "Snapshots", "Preloaded experts": "Experts", "Preloaded n-grams": "N-grams",
   "Transfer buffers": "Buffers", "Runtime and heap": "Runtime", "Frontend": "Frontend", "OS": "OS" };   // in-bar labels
 const osFill = "repeating-linear-gradient(135deg, #8b95a7 0 4px, #6b7588 4px 8px)";   // hatched: not the engine's to use
 const categories = ["Model weights", "Expert cache", "KV and attention cache", "Sequence state", "Workspaces", "Vision", "Expert DRAM cache", "N-gram DRAM cache", "Snapshot DRAM cache",
-  "Preloaded experts", "Preloaded n-grams", "Transfer buffers", "Graphs and driver", "Other reserved memory", "Runtime and heap", "Frontend"];
+  "Preloaded experts", "Preloaded n-grams", "Transfer buffers", "Graphs and driver", "Other reserved memory", "Runtime and heap", "Frontend", "Image model"];
 function category(space, label) {
+  if (/\bimage\b/.test(space)) return "Image model";
   if (/cache/i.test(space) && /DRAM|snapshot/i.test(space)) return /expert/i.test(space) ? "Expert DRAM cache" : /n-gram/i.test(space) ? "N-gram DRAM cache" : "Snapshot DRAM cache";
   if (/n-gram preload/i.test(space)) return "Preloaded n-grams";
   if (/graph|driver/i.test(space)) return "Graphs and driver";

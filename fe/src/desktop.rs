@@ -93,7 +93,7 @@ mod unix {
             ensure!(false, "The tray is currently Windows-only");
             Ok(Self)
         }
-        pub fn update(&self, _: Option<&str>, _: &str, _: &str, _: Option<[f32; 3]>) {}
+        pub fn update(&self, _: Vec<String>, _: &str, _: &str, _: Option<[f32; 3]>) {}
         pub fn progress(&self, _: Option<(String, f32, String)>, _: String) {}
         pub fn show(&self) {}
         pub fn dashboard_ready(&self) {}

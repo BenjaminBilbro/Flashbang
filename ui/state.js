@@ -15,6 +15,7 @@ export const FAMILIES = [
   { id: "edge", name: "embed / n-gram / vision", kinds: ["embed", "ngram", "engram", "vision"], color: "--k-edge", ink: "#0b0b0b" },
   { id: "head", name: "head", kinds: ["head"], color: "--k-head", ink: "#0b0b0b" },
   { id: "mtp", name: "MTP drafts", kinds: ["mtp"], color: "--k-mtp", ink: "#ffffff" },
+  { id: "image", name: "images", kinds: ["image text", "denoise", "image decode"], color: "--k-image", ink: "#0b0b0b" },   // the image model's
   { id: "copy", name: "copy", kinds: ["copy"], color: "--k-copy", ink: "#ffffff" },
   { id: "glue", name: "route / combine", kinds: ["route", "combine"], color: "--k-glue", ink: "#0b0b0b" },
   { id: "step", name: "plan / step / load", kinds: ["plan", "step", "load"], color: "--k-step", ink: "#ffffff" },

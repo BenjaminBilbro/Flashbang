@@ -412,7 +412,7 @@ async fn fetch(client: &reqwest::Client, cdn: &Cdn, file: &File, start: u64, end
 }
 
 // the catalog with each package's state here, for the dashboard's Model page and the status window
-pub fn status(downloads: &Downloads, loaded: Option<&str>) -> Value {
+pub fn status(downloads: &Downloads, loaded: &[Option<String>]) -> Value {
     let dir = crate::paths::models();
     let (ram, vram) = machine();
     let rec = recommend().map(|e| e.key.clone());
@@ -423,8 +423,8 @@ pub fn status(downloads: &Downloads, loaded: Option<&str>) -> Value {
             let job = downloads.job(&p.key);
             let installed = p.path.is_file();
             let partial = std::fs::metadata(dir.join(format!("{}.part", p.path.file_name().unwrap().to_string_lossy()))).is_ok();
-            json!({"key":p.key, "model":p.model.id, "model_name":p.model.name, "quant":p.quant, "name":p.name(),
-                "file":p.path.file_name().map(|f| f.to_string_lossy().into_owned()), "installed":installed, "loaded":loaded == Some(p.key.as_str()),
+            json!({"key":p.key, "model":p.model.id, "model_name":p.model.name, "quant":p.quant, "name":p.name(), "image":p.model.image,
+                "file":p.path.file_name().map(|f| f.to_string_lossy().into_owned()), "installed":installed, "loaded":loaded.iter().flatten().any(|k| *k == p.key),
                 "size":e.map(|e| e.size), "core":e.map(|e| e.core), "source":e.map(|e| e.source.clone()),
                 "published":e.is_some_and(|e| !e.url.is_empty()), "fits":e.map(fits), "moe":moe(&p.key), "recommended":rec.as_deref() == Some(p.key.as_str()),
                 "partial":partial && job.is_none(),

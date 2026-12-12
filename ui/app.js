@@ -33,7 +33,7 @@ const models = modelsView($("models-view"));
 const speed = speedTest();
 const chat = chatView($("chat-view"));
 const sets = settings();
-const legend = () => $("legend").replaceChildren(...FAMILIES.map((f) => {   // again after a hello: the model names a family
+const legend = () => $("legend").replaceChildren(...FAMILIES.filter((f) => f.id !== "image" || st.hello?.image).map((f) => {   // again after a hello: the model names a family
   const s = el("span"), i = el("i");
   i.style.background = `var(${f.color})`;
   s.append(i, f.name);
@@ -52,6 +52,7 @@ function onFrame(buf, offset) {
     setHello(json());
     st.helloOf = st.sys?.engine?.model;
     legend();
+    sp.legend();
     mem.reset();
     model.reset();
     hist.length = 0;
@@ -443,6 +444,12 @@ function tables() {
 function kvSummary() {
   const h = st.hello;
   if (!h) return;
+  const alone = !h.slots;   // an image model without a language model: no KV cache
+  $("pt").closest(".card").hidden = alone;
+  if (alone) {
+    $("navfoot").textContent = `${h.mode} · images on GPU${h.memory?.devices?.[0]?.gpu ?? 0}`;
+    return;
+  }
   const parked = [...st.seqs.values()].filter((q) => q.phase === "parked").length;
   const kept = km.kept();
   $("pt-sub").textContent = `${km.used()} of ${h.kv_pages} pages in use${kept ? `, ${kept} kept` : ""} · ${h.kv_page_tokens} tokens, ${fmtBytes(h.kv_page_tokens * h.kv_token_bytes)} a page` +

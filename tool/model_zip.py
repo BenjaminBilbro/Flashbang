@@ -1,7 +1,7 @@
 import argparse, hashlib, json, math, os, shutil, struct, subprocess, sys, tempfile, urllib.request, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from export_gguf import digest_range, inspect_file
+from export_gguf import digest_range, inspect_file, tensor_path
 import abliteration, histograms
 
 HERE = Path(__file__).resolve().parent
@@ -11,6 +11,22 @@ CHUNK = 8 << 20
 # a tensor over PART bytes goes in entries of whole rows of at most PART (archive scanners, the Hub's among them, flag
 # members over 10 GB as unsafe), <entry>.0, <entry>.1 .., its manifest line naming them <entry>.0+<entry>.1+..
 PART = 4 << 30
+
+
+MAIN = ("text", "image")   # the groups whose manifest is the package's manifest.txt: a language model's, an image model's
+
+
+def inspect(path):   # inspect_file, or the same of a safetensors file's f32 tensors
+    if path.suffix != ".safetensors":
+        return inspect_file(path)
+    stat = path.stat()
+    with path.open("rb") as f:
+        n = struct.unpack("<Q", f.read(8))[0]
+        header = json.loads(f.read(n))
+    tensors = [dict(name=k, file=tensor_path(k, "fp32"), extension="fp32", shape=t["shape"][::-1],
+                    size_bytes=t["data_offsets"][1] - t["data_offsets"][0], source_offset=8 + n + t["data_offsets"][0])
+               for k, t in header.items() if k != "__metadata__" and t["dtype"] == "F32"]
+    return dict(metadata={}), tensors, (stat.st_size, stat.st_mtime_ns)
 
 
 def matches(path, source):
@@ -123,7 +139,7 @@ def add_group(z, paths, group, hashes, prefix="", borrowed=(), hp={}):
     names = set()
     template = None
     for index, path in enumerate(paths):
-        source, tensors, stamp = inspect_file(path)
+        source, tensors, stamp = inspect(path)
         meta = source["metadata"]
         if group == "text" and path not in borrowed and meta.get("split.count", {}).get("value", 1) != len(paths):
             raise ValueError("incomplete GGUF shard set")
@@ -151,7 +167,7 @@ def add_group(z, paths, group, hashes, prefix="", borrowed=(), hp={}):
     dense = any(n.endswith(".ffn_down.weight") for n in names) and not any(n.endswith("_exps.weight") for n in names)   # (GLM's first layers: dense)
     if group == "text" and dense and not any("nextn.eh_proj.weight" in n for n in names):
         raise ValueError("dense GGUF is missing its MTP layer")
-    manifest = "manifest.txt" if group == "text" else group + ".manifest.txt"
+    manifest = "manifest.txt" if group in MAIN else group + ".manifest.txt"
     z.writestr(manifest, "\n".join(lines) + "\n")
     return template
 
@@ -333,7 +349,7 @@ def build(key, args):
     work.mkdir(parents=True, exist_ok=True)
     groups = {}
     borrowed = set()
-    for group in ("text", "mtp", "dflash", "vision"):
+    for group in ("text", "image", "encoder", "vae", "mtp", "dflash", "vision"):
         if group not in recipe:
             continue
         built = group in ("mtp", "dflash")
@@ -348,9 +364,9 @@ def build(key, args):
             groups[group].append(path)
             if "replaces" in source:
                 borrowed.add(path)
-    # the front end's assets: the shared ones, or the recipe's own (an asset with "content" is that JSON, written as it is)
+    # the front end's assets: the shared ones, or the recipe's own (one with "content" is that JSON, with "text" that text)
     asset_list = recipe.get("assets", SOURCES["assets"])
-    assets = {s["name"]: (json.dumps(s["content"], indent=2) + "\n").encode() if "content" in s else
+    assets = {s["name"]: (json.dumps(s["content"], indent=2) + "\n").encode() if "content" in s else s["text"].encode() if "text" in s else
               download(s, args.out / ".downloads" / "assets" / (recipe["model"] if "assets" in recipe else "") / s["name"])
               for s in asset_list}
     assets["LICENSE"] = download(recipe["license"], args.out / ".downloads" / "assets" / recipe["model"] / "LICENSE")   # the model's
@@ -365,7 +381,7 @@ def build(key, args):
             for group, paths in groups.items():
                 template = add_group(z, paths, group, hashes, recipe[group].get("prefix", "") if group == "mtp" else "", borrowed,
                                      recipe.get("hp", {}) if group == "text" else {})
-                if group == "text" and recipe.get("gguf_template"):
+                if group in ("text", "encoder") and recipe.get("gguf_template"):
                     if not template:
                         raise ValueError("GGUF has no chat template")
                     z.writestr("chat_template.jinja", template)
@@ -377,7 +393,7 @@ def build(key, args):
             z.writestr("sources.json", provenance(recipe))
             z.writestr("sha256sums.json", json.dumps(hashes, indent=2) + "\n")
         histograms.add(temp)
-        verify(temp, ["manifest.txt", *(g + ".manifest.txt" for g in groups if g != "text"), "chat_template.jinja", *assets])
+        verify(temp, ["manifest.txt", *(g + ".manifest.txt" for g in groups if g not in MAIN), "chat_template.jinja", *assets])
         temp.rename(out)
     finally:
         temp.unlink(missing_ok=True)
@@ -390,7 +406,7 @@ def build(key, args):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Build one stored ZIP per model, including MTP, DFlash2, vision, an abliteration's edits and frontend assets.")
+    ap = argparse.ArgumentParser(description="Build one stored ZIP per model, including MTP, DFlash2, vision (an image model: its text encoder and VAE), an abliteration's edits and frontend assets.")
     models = sorted({r["model"] for r in SOURCES["models"].values()})
     ap.add_argument("model", choices=[*SOURCES["models"], *models, "all"], help="a recipe (<model>-<quant>, e.g. 35b-q4), a model (its quants) or all")
     ap.add_argument("--out", type=Path, default=MODELS, help=f"where the packages go (default {MODELS})")

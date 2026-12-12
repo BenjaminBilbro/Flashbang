@@ -206,6 +206,24 @@
       "sha256": "c61983c3a8add1d8f185da06172f9dec235bc625b8cd049c7bab60e4d34266e4",
       "core": 186953608568,
       "source": "ggml-org/GLM-5.3-Flash-GGUF GLM-5.3-Flash-Q4_K"
+    },
+    {
+      "key": "flux3k-q4",
+      "file": "FLUX-3-Image-Klein-Q4.flashbang.zip",
+      "url": "",
+      "size": 6825450885,
+      "sha256": "ee13003470c2009d190914f0840c55dd079cc4a0cd0f7d8fcd5d4556a91aa9ec",
+      "core": 4266103948,
+      "source": "unsloth/flux-3-image-klein-GGUF flux-3-image-klein-UD-Q4_K_XL"
+    },
+    {
+      "key": "flux3k-q8",
+      "file": "FLUX-3-Image-Klein-Q8.flashbang.zip",
+      "url": "",
+      "size": 10722406166,
+      "sha256": "7e1cb6e5cf501c2026df652e53e9e538dbfd7d0e02c484be9b8adba61ff275d8",
+      "core": 6428914828,
+      "source": "unsloth/flux-3-image-klein-GGUF flux-3-image-klein-Q8_0"
     }
   ]
 }
