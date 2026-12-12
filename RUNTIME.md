@@ -535,7 +535,7 @@ mixer L+1 ...
   `prefill_kernels` compute jobs of prompt work (steps with prompt tokens) are in flight, so a decoding step's kernel
   waits behind that many of a prompt's kernels rather than its queued layers. With `drafts_first` (auto: GLM) the last GPU
   starts no later step's layers between a step's head and its DFlash2 pass, while the step samples: queued there they would
-  all run before the pass, and the wave's next step, which needs its drafts, would leave GPU0 idle. An image model's
+  all run before the pass, and the wave's next step, which needs its drafts, would leave the first GPU idle. An image model's
   pieces are not in that order: one goes first when it is due, else not at all (2.8). Every job records an end event;
   polls them for completion; yields for `poll_spin_us` with nothing done, then naps up to `poll_max_us`. Event times
   are mapped to the host clock through a reference event. A GeForce card under WDDM has one copy engine for both
@@ -663,6 +663,8 @@ layer).
 The GPUs (`gpus`, by number in nvidia-smi's order) are chosen before CUDA starts, which then sees only those, the
 `head_gpu` last: without a list every one from compute capability 8.6 on with at least a third of the largest one's
 memory, read through NVML (`rt/gpus.h`); a `CUDA_VISIBLE_DEVICES` in the environment is the list the numbers count in.
+The engine's devices are in that order, the pipeline's; settings, logs, lane names and the UI have the GPUs' numbers
+(`gpu_no`, `rt/core.h`), and the timeline's rows stay in the pipeline's order.
 
 Sizing at startup: free VRAM per GPU, less `reserve_mib`, capped by `vram_limit_mib` and `expert_mib`; dense
 weights, workspaces and state first; the expert cache gets the rest. `reserve_mib` is by default what the CUDA graphs of
@@ -986,13 +988,12 @@ tokens.
   time): timeline of every lane, the experts' marks and the KV store's copies and files, load strip (right-click: the
   pinned category, the span), KV page table (the first 1024 pages, widened while higher ones are in use or kept;
   "full width" hides it and the load strip), streams (token bands or 80x25 consoles), Memory page (bars; redrawn once a
-  second, and when a memory report arrives), Model (the loaded models' settings, section 10; a row per model with a
-  cell per package: size colored by fit, installed, loaded (lit) or a download's progress; the selected package's details and
-  actions: download, cancel, resume, load, unload, reload, delete, the one a click on a cell asks for next pulsing;
-  updates), Tensors (tensor viewer), Chat (below),
-  Settings (the machine's and the server's, section 10). While settings wait for a restart, or the engine stopped, the
-  header has Restart engine on every page. During startup the
-  conductor keeps the telemetry going while a helper thread runs the long phases (`expert_preload_all`'s reads, a
+  second, and when a memory report arrives), Model (the loaded models' settings, section 10; the language models
+  and the image models, a row per model with a cell per package: size colored by fit, installed, loaded (lit) or a
+  download's progress; the selected package's details and actions: download, cancel, resume, load, unload, reload,
+  delete, the one a click on a cell asks for next pulsing; updates), Tensors (tensor viewer), Chat (below), Settings
+  (the machine's and the server's, section 10). While settings wait for a restart, or the engine stopped, the header
+  has Restart engine on every page. During startup the conductor keeps the telemetry going while a helper thread runs the long phases (`expert_preload_all`'s reads, a
   span per expert on the IO rows; building the stages), so the timeline moves. Telemetry arrives batched over
   `/ws?batch=1`; a browser that connects gets the latest machine metrics, hello, memory report, stats and settings,
   in that order (the metrics are sampled only while a browser watches, so they can be the oldest).

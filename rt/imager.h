@@ -51,7 +51,7 @@ inline int test(Model& m, const ImageInfo* info, const string& file) {
 
     Spaces sp;
     const size_t vram = m.bytes(), ram = m.host_bytes();
-    printf("%s: %zu MiB of VRAM on GPU%d, %zu MiB of pinned RAM\n", info->name, vram >> 20, m.dev, ram >> 20);
+    printf("%s: %zu MiB of VRAM on GPU%d, %zu MiB of pinned RAM\n", info->name, vram >> 20, gpu_no(m.dev), ram >> 20);
     uint64_t t0 = now_ns();
     m.place(sp.add("image", m.dev, vram), sp.add("image host", -1, ram));
     cu_init();
@@ -132,7 +132,6 @@ struct Imager {
     GpuLane* lane;
     Lane* host;   // plans the first phase: its noise and tables take tens of ms
     Net& net;
-    int row;      // its telemetry row: a span per phase
 
     deque<shared_ptr<Task>> q;   // the first is being made
     Step* step = nullptr;        // its step in flight
@@ -174,7 +173,6 @@ struct Imager {
         step->id = next_id++;
         step->wave = -1;
         step->t0 = now_ns();
-        span(t, step->t0, 2);
         if (!t.phase && !planned) {
             t.t0 = step->t0;
             add_job(step, host, K_ITEXT, -1)->cpu = [this, &t](Job&, int) { pieces = m.plan(t); };
@@ -213,15 +211,9 @@ struct Imager {
         submit(step);
     }
 
-    // the step's span, to te (flags: 1 over, 2 opening)
-    void span(const Task& t, uint64_t te, uint16_t flags) {
-        g_tel.emit({ step->t0, te, step->id, (uint32_t)t.phase, (uint16_t)row, (uint8_t)(t.phase ? K_DENOISE : K_ITEXT), 0, -1, flags });
-    }
-
     // its step is over, at te
     void done(uint64_t te) {
         Task& t = *q.front();
-        span(t, te, 1);
         step = nullptr;
         planned = !t.phase && !planned;
         if (planned)

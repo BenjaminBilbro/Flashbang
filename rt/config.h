@@ -67,13 +67,12 @@ struct Config {
             "the GPUs to use, by number in nvidia-smi's order, e.g. 0,1 (empty: every one that runs the kernels, compute capability "
             "8.6 or later, and has at least a third of the largest one's memory)");
         add("head_gpu", "-1", "restart", "Hardware", "int", "",
-            "the GPU of the last stage (the last layers, the lm head and the MTP layer); the pipeline visits the other GPUs first, so "
-            "split and the GPU numbers in logs and the timeline follow that order, while per-GPU lists and vision_gpu stay by GPU (-1: "
-            "the last GPU)");
+            "the GPU of the last stage (the last layers, the lm head and the MTP layer); the pipeline visits the other GPUs first, "
+            "the order split and the timeline's rows follow, while per-GPU lists stay by GPU number (-1: the last GPU)");
         add("split", "0", "restart", "Hardware", "list", "",
-            "the first layer of each GPU after GPU0, e.g. 24 for two GPUs, 12,24,36 for four (0: in proportion to a startup GEMV "
-            "benchmark, the last GPU's share less the output head, a layer without experts as 0.6 of one; DSF at the layers where a "
-            "stage may start)");
+            "the first layer of each GPU after the first (head_gpu last), e.g. 24 for two GPUs, 12,24,36 for four (0: in "
+            "proportion to a startup GEMV benchmark, the last GPU's share less the output head, a layer without experts as 0.6 of one; "
+            "DSF at the layers where a stage may start)");
         add("vram_limit_mib", "", "drain", "Hardware", "list", "",
             "VRAM arena budget per GPU, MiB (0 or empty: available VRAM); experts shrink to fit, graphs and driver allocations use extra "
             "headroom");

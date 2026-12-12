@@ -37,6 +37,11 @@ inline uint64_t now_ns() {
 #endif
 }
 
+// the GPUs' numbers (nvidia-smi's) by CUDA device, whose order is the pipeline's (head_gpu last): what people read has these
+inline vector<int> g_gpus;
+inline int gpu_no(int d) { return d < (int)g_gpus.size() ? g_gpus[d] : d; }
+inline string gpu_name(int d) { return "GPU" + to_string(gpu_no(d)); }
+
 // what a job does (telemetry and the UI show it)
 enum Kind : uint8_t {
     K_EMBED,

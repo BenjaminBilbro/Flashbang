@@ -1,7 +1,8 @@
-// Model page: a row per model with a cell per package (quant: its size, whether it fits this machine, installed,
-// loaded or downloading), and the selected package's details and actions beside them (download with progress, cancel,
-// resume, load / unload / delete; a click on a cell pulses the one it asks for next), from the front end's /catalog. A
-// language model and an image model can be loaded together. The loaded models' settings above them: settings.js
+// Model page: the language models and the image models, a row per model with a cell per package (quant: its size,
+// whether it fits this machine, installed, loaded or downloading), and the selected package's details and actions
+// beside them (download with progress, cancel, resume, load / unload / delete; a click on a cell pulses the one it
+// asks for next), from the front end's /catalog. A language model and an image model can be loaded together. The
+// loaded models' settings above them: settings.js
 import { st } from "./state.js";
 
 const ABOUT = {   // a model's tagline and its description
@@ -125,20 +126,13 @@ export function modelsView(host) {
     return c;
   }
 
-  function models(list, quants) {
-    const card = el("div", undefined, "card"), h = el("div", undefined, "card-h");
-    const rec = data.packages.find((p) => p.recommended);
-    h.append(el("h2", "Models"), el("span", `this PC: ${gib(data.ram)} RAM · ${gib(data.vram)} VRAM`, "sub"));
-    card.append(h, el("div", rec ? `Recommended to start with: ${rec.name}, the largest Qwen3.8 Flash Next package that runs at full speed here.`
-      : "No package of Qwen3.8 Flash Next is in the catalog.", "mdl-lead"));
-    if (data.update) {   // a newer release: its installer replaces the program and starts it again
-      const u = el("div", `Flashbang ${data.update} is available (this is ${data.version}). Updating restarts the app; models and settings stay.`, "mdl-update");
-      u.append(button("Update", () => post("/update", {}), true));
-      card.append(u);
-    }
-    if (message) card.append(el("div", message, "mdl-err"));
-    const rows = el("div", undefined, "mdl-models");
-    rows.style.setProperty("--quants", quants.length);
+  // the quants a list of models ([id, packages]) comes in
+  const quantsOf = (list) => [...new Set(data.packages.map((p) => p.quant))].filter((q) => list.some(([, packages]) => packages.some((p) => p.quant === q && shown(p))));
+
+  // a row per model, with room for as many cells as the longest list's
+  function table(list, columns) {
+    const rows = el("div", undefined, "mdl-models"), quants = quantsOf(list);
+    rows.style.setProperty("--quants", columns);
     for (const [id, packages] of list) {
       const row = el("div", undefined, "mdl-model"), name = el("div", undefined, "mdl-name"), cells = el("div", undefined, "mdl-cells");
       name.append(el("b", packages[0].model_name), el("span", ABOUT[id]?.[0] || ""));
@@ -150,6 +144,21 @@ export function modelsView(host) {
       row.append(name, cells);
       rows.append(row);
     }
+    return rows;
+  }
+
+  function language(list, columns) {
+    const card = el("div", undefined, "card"), h = el("div", undefined, "card-h");
+    const rec = data.packages.find((p) => p.recommended);
+    h.append(el("h2", "Language model"), el("span", `this PC: ${gib(data.ram)} RAM · ${gib(data.vram)} VRAM`, "sub"));
+    card.append(h, el("div", rec ? `Recommended to start with: ${rec.name}, the largest Qwen3.8 Flash Next package that runs at full speed here.`
+      : "No package of Qwen3.8 Flash Next is in the catalog.", "mdl-lead"));
+    if (data.update) {   // a newer release: its installer replaces the program and starts it again
+      const u = el("div", `Flashbang ${data.update} is available (this is ${data.version}). Updating restarts the app; models and settings stay.`, "mdl-update");
+      u.append(button("Update", () => post("/update", {}), true));
+      card.append(u);
+    }
+    if (message) card.append(el("div", message, "mdl-err"));
     const legend = el("div", undefined, "mdl-legend");
     for (const [mark, text] of [[el("span", "GB", "mdl-sz ok"), "runs at full speed here"], [el("span", "GB", "mdl-sz no"), "slower here, or too large"],
       [el("span", "★", "mdl-star"), "recommended"], [el("span", undefined, "mdl-swatch have"), "installed"], [el("span", undefined, "mdl-swatch"), "on the Hub"]]) {
@@ -157,7 +166,14 @@ export function modelsView(host) {
       s.append(mark, text);
       legend.append(s);
     }
-    card.append(rows, legend);
+    card.append(table(list, columns), legend);
+    return card;
+  }
+
+  function images(list, columns) {
+    const card = el("div", undefined, "card"), h = el("div", undefined, "card-h");
+    h.append(el("h2", "Image generation"));
+    card.append(h, el("div", "Runs beside the language model, which can then draw in the chat, or alone.", "mdl-lead"), table(list, columns));
     return card;
   }
 
@@ -225,15 +241,18 @@ export function modelsView(host) {
     const key = JSON.stringify([data, sel, pulse, message, st.sys?.engine?.status, st.sys?.engine?.error]);
     if (held || key === drawn) return;
     drawn = key;
-    const groups = new Map(), quants = [...new Set(data.packages.map((p) => p.quant))].filter((q) => visible.some((p) => p.quant === q));
+    const groups = new Map();
     for (const p of data.packages) {
       if (!groups.has(p.model)) groups.set(p.model, []);
       groups.get(p.model).push(p);
     }
-    const list = [...groups].filter(([, packages]) => packages.some(shown));
+    const list = [...groups].filter(([, packages]) => packages.some(shown)), draws = list.filter(([, packages]) => packages[0].image), talks = list.filter((x) => !draws.includes(x));
     const focus = host.contains(document.activeElement) ? document.activeElement.id : "";
-    const layout = el("div", undefined, "mdl-layout"), p = visible.find((x) => x.key === sel);
-    layout.append(models(list, quants));
+    const layout = el("div", undefined, "mdl-layout"), lists = el("div", undefined, "mdl-lists"), p = visible.find((x) => x.key === sel);
+    const columns = Math.max(quantsOf(talks).length, quantsOf(draws).length);
+    lists.append(language(talks, columns));
+    if (draws.length) lists.append(images(draws, columns));
+    layout.append(lists);
     if (p) layout.append(detail(p));
     host.replaceChildren(layout);
     if (focus) document.getElementById(focus)?.focus({ preventScroll: true });

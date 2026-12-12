@@ -23,7 +23,7 @@ struct GraphMemory {
 
     void stop() {
         blocked = true;
-        fprintf(stderr, "GPU%d: graph cache is blocked; unavailable shapes use direct launches until graphs are cleared\n", space->device);
+        fprintf(stderr, "GPU%d: graph cache is blocked; unavailable shapes use direct launches until graphs are cleared\n", gpu_no(space->device));
     }
 };
 

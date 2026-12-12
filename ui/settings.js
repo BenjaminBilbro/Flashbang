@@ -8,7 +8,7 @@
 // model restarts for them too). With no engine running the front end still serves and saves the settings; a stopped
 // engine's banner gives its reason and the settings changed since it last ran, with Undo and restart.
 import { st, fmtBytes } from "./state.js";
-import { MiB, GiB, perGPU, gpuLimits, graphMargin, graphUse, cacheBytes, hostLimit, vramLimits } from "./memory-plan.js";
+import { MiB, GiB, perGPU, gpuLimits, graphMargin, graphUse, cacheBytes, hostLimit, vramLimits, layerSplit } from "./memory-plan.js";
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -346,19 +346,25 @@ export function settings() {
     return box;
   }
 
-  // the first layer of each GPU after GPU0, one slider each, kept increasing
+  // the GPUs in the order the layers run over them: the last stage's at the end
+  function stages() {
+    const set = val("gpus") ? val("gpus").split(",").map(Number) : gpuSet(), head = +val("head_gpu");
+    return set.includes(head) ? [...set.filter((g) => g !== head), head] : set;
+  }
+
+  // the first layer of each GPU after the first, one slider each, kept increasing
   function split(it) {
-    const n = gpuSet().length, layers = h().bounds?.at(-1) || 48;
+    const order = stages(), n = order.length, layers = h().bounds?.at(-1) || 48;
     return autoOr(it, (box) => {
       let b = it.value !== it.default ? it.value.split(",").map(Number) : (h().bounds || []).slice(1, -1);
       if (b.length !== n - 1) b = Array.from({ length: n - 1 }, (_, i) => Math.round(layers * (i + 1) / n));
-      b.forEach((x, i) => box.append(slider(`GPU${i + 1} first layer`, x, 1, layers - 1, 1, (v) => `GPU${i + 1} from layer ${v}`, (v) => {
+      b.forEach((x, i) => box.append(slider(`GPU${order[i + 1]} first layer`, x, 1, layers - 1, 1, (v) => `GPU${order[i + 1]} from layer ${v}`, (v) => {
         b[i] = v;
         for (let j = i + 1; j < b.length; j++) b[j] = Math.max(b[j], b[j - 1] + 1);
         for (let j = i - 1; j >= 0; j--) b[j] = Math.min(b[j], b[j + 1] - 1);
         post(it.key, b.join(","));
       })));
-    }, { now: h().bounds && ngpu() === n ? h().bounds.slice(1).map((b, i) => `${h().bounds[i]}–${b - 1}`).join(" | ") : "" });
+    }, { now: ngpu() === n ? layerSplit(h()) : "" });
   }
 
   // per-GPU MiB lists (expert_mib): no cap, or a slider per GPU

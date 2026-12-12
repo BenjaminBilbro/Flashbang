@@ -467,7 +467,7 @@ struct GpuLane : Lane {
     GpuLane(int id_, int dev, function<void(GpuLane&)> init_fn) : init(std::move(init_fn)) {
         id = id_;
         device = dev;
-        name = "GPU" + to_string(dev);
+        name = gpu_name(dev);
         row0 = g_tel.add_row(name + " compute", name);
         g_tel.add_row(name + " h2d", name);
         g_tel.add_row(name + " d2h", name);

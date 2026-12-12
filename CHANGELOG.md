@@ -19,6 +19,14 @@ settings, packages or the engine protocol.
   each message. Saved chats keep the pictures.
 - **Load models at start** (Settings, `auto_load`; off by default): starts with the language model and the image model
   that were loaded when Flashbang last ran.
+- The Model page lists the image models in a section of their own, Image generation, under the language models.
+
+### Changed
+
+- GPU numbers are `nvidia-smi`'s everywhere. With `head_gpu` set, the log, the timeline, the layer split and the
+  warning about CUDA graphs without VRAM counted the GPUs in the order the layers run over them, so GPU0 could be
+  another card there than in the settings and on the Memory page. The timeline's rows stay in that order, each with its
+  card's name; `split` goes by it too.
 
 ## [0.12.0] - 2026-12-11
 

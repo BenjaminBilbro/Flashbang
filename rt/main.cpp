@@ -262,13 +262,13 @@ static string hello_json(const string& mode, const string& extra) {
     return j + tail + extra + "}";
 }
 
-// a device for the hello's memory record: gpu its number, available its VRAM free at the start
-static string device_json(int d, int gpu, size_t available) {
+// a device for the hello's memory record: available its VRAM free at the start
+static string device_json(int d, size_t available) {
     cudaDeviceProp prop;
     char bus[32] = {};
     CK(cudaGetDeviceProperties(&prop, d));
     CK(cudaDeviceGetPCIBusId(bus, sizeof(bus), d));
-    return string("{\"name\":\"") + Config::esc(prop.name) + "\",\"gpu\":" + to_string(gpu) + ",\"pci\":\"" + bus +
+    return string("{\"name\":\"") + Config::esc(prop.name) + "\",\"gpu\":" + to_string(gpu_no(d)) + ",\"pci\":\"" + bus +
            "\",\"total\":" + to_string(prop.totalGlobalMem) + ",\"available\":" + to_string(available) + "}";
 }
 
@@ -580,19 +580,18 @@ struct Request {
     uint64_t client = 0;
 };
 
-// --mode serve with an image model alone: one GPU lane, and the conductor's loop without sequences. gpu: its GPU's number
-static int serve_images(Config& cfg, img::Model& m, const string& image_json, int gpu, size_t available, const string& trace) {
+// --mode serve with an image model alone: one GPU lane, and the conductor's loop without sequences
+static int serve_images(Config& cfg, img::Model& m, const string& image_json, size_t available, const string& trace) {
     Spaces spaces;
-    Space* vram = spaces.add("GPU0 image", 0, m.bytes());
+    Space* vram = spaces.add(gpu_name(0) + " image", 0, m.bytes());
     Space* host = spaces.add("image host", -1, m.host_bytes());
 
     Net net;
     Pump pump(net);
     pump.crow = g_tel.add_row("conductor", "host");
-    const int row = g_tel.add_row("image", "image");
     GpuLane lane(0, 0, [](GpuLane&) { cu_init(); });
     CpuLane io(1, "IO", 1);
-    img::Imager imager{ m, &lane, &io, net, row };
+    img::Imager imager{ m, &lane, &io, net };
     auto settings = [&] {
         lane.poll_max_us = cfg.i("poll_max_us");
         lane.poll_spin_us = cfg.i("poll_spin_us");
@@ -628,7 +627,7 @@ static int serve_images(Config& cfg, img::Model& m, const string& image_json, in
 
     net.on_disconnect = [] { g_inbox.wake(); };
     const string hello = hello_json("serve", ",\"slots\":0,\"gpus\":0,\"model\":\"\"" + image_json + ",\"memory\":{\"kind\":\"image\",\"devices\":[" +
-                                                 device_json(0, gpu, available) + "],\"expert_bytes\":0,\"ngram_bytes\":0,\"layer_experts\":0}");
+                                                 device_json(0, available) + "],\"expert_bytes\":0,\"ngram_bytes\":0,\"layer_experts\":0}");
     net.hello = [&] {
         lock_guard l(mu);
         const string mem = spaces.json();
@@ -1183,6 +1182,7 @@ int main(int argc, char** argv) {
 
     for (int d = (int)gperm.size(); d < ndev; d++)   // (no NVML: CUDA's list as it is)
         gperm.push_back(d);
+    g_gpus = gperm;
     ndev = std::min(ndev, (int)gperm.size()) - extra;
 
     // ---- the image model: beside the language model, or alone (RUNTIME.md 2.8)
@@ -1211,10 +1211,10 @@ int main(int argc, char** argv) {
         CK(cudaMemGetInfo(&image_free, &total));
         CK(cudaSetDevice(0));
         image_json = ",\"image\":{\"id\":\"" + string(image_info->id) + "\",\"name\":\"" + image_info->name + "\",\"model\":\"" +
-                     std::filesystem::absolute(path).generic_string() + "\",\"gpu\":" + to_string(dev) + ",\"steps\":" +
+                     std::filesystem::absolute(path).generic_string() + "\",\"gpu\":" + to_string(gpu_no(dev)) + ",\"steps\":" +
                      to_string(image_info->steps) + ",\"max_pixels\":" + to_string(image_model->max_px) + ",\"max_tokens\":" +
                      to_string(image_model->max_text) + "}";
-        printf("image model: %s, up to %.2f megapixels, %zu MiB on GPU%d\n", image_info->name, image_model->max_px / 1048576.0, image_bytes >> 20, dev);
+        printf("image model: %s, up to %.2f megapixels, %zu MiB on GPU%d\n", image_info->name, image_model->max_px / 1048576.0, image_bytes >> 20, gpu_no(dev));
     }
 
     auto image_on = [&](int d) { return image_model && d == image_model->dev ? image_bytes : 0; };   // its VRAM on device d
@@ -1222,7 +1222,7 @@ int main(int argc, char** argv) {
         return image_model ? img::test(*image_model, image_info, image) : 1;
     if (mode == "serve" && cfg.s("model") == "none") {
         if (image_model)
-            return serve_images(cfg, *image_model, image_json, gperm[0], image_free, trace_path);
+            return serve_images(cfg, *image_model, image_json, image_free, trace_path);
         fprintf(stderr, "neither a model nor an image_model to load\n");
         return 1;
     }
@@ -1462,7 +1462,7 @@ int main(int argc, char** argv) {
         }
 
         printf("vision: %s\n", vis_bytes ? (vp + ", up to " + to_string(venc.max_tok) + " tokens an image, " + to_string(vis_bytes >> 20) +
-                                            " MiB on GPU" + to_string(venc.dev))
+                                            " MiB on " + gpu_name(venc.dev))
                                                .c_str()
                                          : ("no manifest at " + vp + ", images off").c_str());
     }
@@ -1590,7 +1590,7 @@ int main(int argc, char** argv) {
         return (int)std::clamp<size_t>(f / 8 / per, 2, 32);
     };
 
-    // the layer ranges from the split setting (each GPU's first layer after GPU0's), else in proportion to the GPUs' speed, layer
+    // the layer ranges from the split setting (each GPU's first layer after the first one's), else in proportion to the GPUs' speed, layer
     // l counting as cost[l] and the head as hl layers on the last
     vector<double> gemv_ms(ndev, 1.0);   // per GPU: the startup GEMV benchmark
     const vector<int> sp = cfg.list("split");
@@ -1627,7 +1627,7 @@ int main(int argc, char** argv) {
     auto ranges = [&] {   // "0-27 on GPU0, 28-47 on GPU1"
         string r;
         for (int d = 0; d < ndev; d++)
-            r += (d ? ", " : "") + to_string(bnd[d]) + "-" + to_string(bnd[d + 1] - 1) + " on GPU" + to_string(d);
+            r += (d ? ", " : "") + to_string(bnd[d]) + "-" + to_string(bnd[d + 1] - 1) + " on " + gpu_name(d);
         return r;
     };
 
@@ -1635,7 +1635,7 @@ int main(int argc, char** argv) {
         string r;
         char b[64];
         for (int d = 0; d < ndev; d++) {
-            snprintf(b, sizeof b, "%sGPU%d %.1f us", d ? ", " : "", d, gemv_ms[d] * 1e3);
+            snprintf(b, sizeof b, "%sGPU%d %.1f us", d ? ", " : "", gpu_no(d), gemv_ms[d] * 1e3);
             r += b;
         }
 
@@ -2008,7 +2008,7 @@ int main(int argc, char** argv) {
             xc.L[l].gpu = stage_of(l);
         if (spark)
             printf("DSpark: %d of %d experts on GPU%d (%.2f GiB, mtp_expert_mib %d), the rest on the CPU from DRAM (%.2f GiB)\n",
-                   dxc.resident(), dsf::SNB * dsf::SNE, ndev - 1, dxc.bytes_on(ndev - 1) / 1073741824.0, cfg.i("mtp_expert_mib"),
+                   dxc.resident(), dsf::SNB * dsf::SNE, gpu_no(ndev - 1), dxc.bytes_on(ndev - 1) / 1073741824.0, cfg.i("mtp_expert_mib"),
                    spark_bytes() / 1073741824.0);
         const uint64_t tot = xc.total();
         uint64_t hit = 0;
@@ -2061,18 +2061,18 @@ int main(int argc, char** argv) {
         dm.has_mtp = has_mtp && d == ndev - 1;
         const size_t weights = tc.dense_bytes[d] + tc.ents.size() * 64;
         const size_t work = waves * (dense ? dm.vram_bytes() : qm.vram_bytes());
-        vram.push_back(spaces.add("GPU" + to_string(d) + " VRAM", d, weights + work));
-        ss.push_back(spaces.add("GPU" + to_string(d) + " state", d, state_bytes(d)));
+        vram.push_back(spaces.add(gpu_name(d) + " VRAM", d, weights + work));
+        ss.push_back(spaces.add(gpu_name(d) + " state", d, state_bytes(d)));
         if (!dense)
-            xs.push_back(spaces.add("GPU" + to_string(d) + " experts", d, xc.bytes_on(d) + (size_t)A::NL * 4096 + (spark ? dxc.bytes_on(d) + dsf::SNB * 4096 : 0)));
-        graph_memory[d].space = spaces.add("GPU" + to_string(d) + " graphs/driver", d, 0);
+            xs.push_back(spaces.add(gpu_name(d) + " experts", d, xc.bytes_on(d) + (size_t)A::NL * 4096 + (spark ? dxc.bytes_on(d) + dsf::SNB * 4096 : 0)));
+        graph_memory[d].space = spaces.add(gpu_name(d) + " graphs/driver", d, 0);
     }
 
     if (vis_bytes)
-        venc.place(spaces.add("GPU" + to_string(venc.dev) + " vision", venc.dev, vis_bytes));
+        venc.place(spaces.add(gpu_name(venc.dev) + " vision", venc.dev, vis_bytes));
     Space *image_space = nullptr, *image_host = nullptr;
     if (image_model) {
-        image_space = spaces.add("GPU" + to_string(image_model->dev) + " image", image_model->dev, image_bytes);
+        image_space = spaces.add(gpu_name(image_model->dev) + " image", image_model->dev, image_bytes);
         image_host = spaces.add("image host", -1, image_ram);
     }
     CK(cudaSetDevice(0));
@@ -2119,7 +2119,6 @@ int main(int argc, char** argv) {
             pump.wrow = r;
     }
 
-    const int image_row = image_model ? g_tel.add_row("image", "image") : 0;
     vector<unique_ptr<GpuLane>> gl;
     for (int d = 0; d < ndev + extra; d++)
         gl.push_back(make_unique<GpuLane>(d, d, [](GpuLane&) { cu_init(); }));
@@ -2217,7 +2216,7 @@ int main(int argc, char** argv) {
         pump.trace_open(trace_path);
     unique_ptr<img::Imager> imager;
     if (image_model)
-        imager.reset(new img::Imager{ *image_model, gl[image_model->dev].get(), &io, net, image_row });
+        imager.reset(new img::Imager{ *image_model, gl[image_model->dev].get(), &io, net });
 
     // ---- the front end link: requests, cancels and settings in; hello, telemetry, settings and tokens out
     mutex rq_mu;                                // guards the next six, written by the link's reader thread
@@ -2331,7 +2330,7 @@ int main(int argc, char** argv) {
     net.on_disconnect = [] { g_inbox.wake(); };
     string memory_info = ",\"memory\":{\"kind\":\"" + string(dense ? "dense" : A::kind) + "\",\"devices\":[";
     for (int d = 0; d < ndev + extra; d++)
-        memory_info += (d ? "," : "") + device_json(d, d < (int)gperm.size() ? gperm[d] : d, d < ndev ? freeb[d] : image_free);
+        memory_info += (d ? "," : "") + device_json(d, d < ndev ? freeb[d] : image_free);
 
     size_t expert_bytes = 0;
     if (!dense)
@@ -2521,7 +2520,7 @@ int main(int argc, char** argv) {
             delete sd;
         }
         for (int d = 0; d < ndev; d++)
-            printf("  GPU%d: %.2f GiB of experts (cap %.2f GiB)\n", d, xc.bytes_on(d) / 1073741824.0, cap[d] / 1073741824.0);
+            printf("  GPU%d: %.2f GiB of experts (cap %.2f GiB)\n", gpu_no(d), xc.bytes_on(d) / 1073741824.0, cap[d] / 1073741824.0);
     }
 
     loading->release();
@@ -2609,7 +2608,7 @@ int main(int argc, char** argv) {
                 m.init(vram[d], ss[d], pinned, w ? pipes[0].stages[d] : nullptr);
                 if constexpr (A::qfn)
                     if (xc.upload) {
-                        m.expert_space = spaces.add("GPU" + to_string(d) + " wave " + to_string(w) + " expert staging", -1, 0);
+                        m.expert_space = spaces.add(gpu_name(d) + " wave " + to_string(w) + " expert staging", -1, 0);
                         m.cache_buffers();
                     }
 
@@ -2823,7 +2822,7 @@ int main(int argc, char** argv) {
                 gm.changed = true;
                 printf("graphs: GPU%d prepared %zu plans, %zu executables, %zu events, %.1f MiB observed growth, %.1f MiB free; admission "
                        "sealed%s\n",
-                       d, plans, gm.captured, gpu[d]->event_count.load(), gm.space->used / 1048576.0, after / 1048576.0,
+                       gpu_no(d), plans, gm.captured, gpu[d]->event_count.load(), gm.space->used / 1048576.0, after / 1048576.0,
                        gm.blocked ? " (VRAM limited)" : "");
             };
         }
@@ -3802,7 +3801,7 @@ int main(int argc, char** argv) {
             bool ok = true;
             for (int d = 0; d < ndev; d++) {
                 if (!ss[d]->base && !ss[d]->reserve(state_bytes(d))) {
-                    fprintf(stderr, "reconfigure: no VRAM for the state of %d slots on GPU%d\n", slots, d);
+                    fprintf(stderr, "reconfigure: no VRAM for the state of %d slots on GPU%d\n", slots, gpu_no(d));
                     std::_Exit(1);
                 }
 
@@ -3868,7 +3867,7 @@ int main(int argc, char** argv) {
         pump.slots = slots;
         string resident;
         for (int d = 0; d < ndev; d++)
-            resident += (d ? ", GPU" : "GPU") + to_string(d) + " " + to_string(xc.bytes_on(d) >> 20) + " MiB";
+            resident += (d ? ", " : "") + gpu_name(d) + " " + to_string(xc.bytes_on(d) >> 20) + " MiB";
         printf("reconfigured in %.2f s: %d slots, KV %s, %d experts resident (%s), %zu sequences prefilled again\n", (now_ns() - t0) / 1e9,
                slots, kv_name(kvt).c_str(), xc.resident(), resident.c_str(), act.size());
         publish(true);
@@ -4042,12 +4041,12 @@ int main(int argc, char** argv) {
                    (cpu_seconds() - bench_cpu) / wall, bench_naps / wall, cfg.i("poll_spin_us"), cfg.i("poll_max_us"));
             for (int d = 0; d < ndev; d++) {
                 auto& gm = graph_memory[d];
-                printf("bench: GPU%d graphs %zu, observed graph/driver growth %.1f MiB, direct fallbacks %zu\n", d, gm.captured,
+                printf("bench: GPU%d graphs %zu, observed graph/driver growth %.1f MiB, direct fallbacks %zu\n", gpu_no(d), gm.captured,
                        gm.space->used / 1048576.0, gm.bypassed);
                 size_t free, total;
                 CK(cudaSetDevice(d));
                 CK(cudaMemGetInfo(&free, &total));
-                printf("bench: GPU%d events %zu, device memory change since preparation %+.1f MiB\n", d, gpu[d]->event_count.load(),
+                printf("bench: GPU%d events %zu, device memory change since preparation %+.1f MiB\n", gpu_no(d), gpu[d]->event_count.load(),
                        ((double)gm.free_at_init - free) / 1048576.0);
             }
 

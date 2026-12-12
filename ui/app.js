@@ -7,6 +7,7 @@ import { streams } from "./streams.js";
 import { settings } from "./settings.js";
 import { brand } from "./brand.js";
 import { memory } from "./memory.js";
+import { gpuOf, layerSplit } from "./memory-plan.js";
 import { tensorView } from "./tensors.js";
 import { modelsView } from "./models.js";
 import { speedTest } from "./speed.js";
@@ -404,12 +405,12 @@ function panel() {
     engine.push(["n-gram cache hits", n ? `${(100 * caches.ngram_hits / n).toFixed(1)}%` : "—"]);
   }
   engine.push(["MTP drafts", avg("drafts_s") > 0 ? `${avg("drafts_s").toFixed(0)}/s, ${avg("mtp_accept").toFixed(0)}% kept` : "none"],
-    ["layer split", h.bounds ? h.bounds.slice(1).map((b, i) => `${h.bounds[i]}–${b - 1}`).join(" | ") : ""]);
+    ["layer split", layerSplit(h)]);
   out.push(rows(engine));
   // a GPU whose graph cache ran out of VRAM launches kernels one by one: much slower on Windows (a shape the sealed
   // cache was not given at startup, as Inkling's chained prompt chunks of up to `graphs` tokens, launches directly too)
   (s.graphs || []).forEach((g, d) => {
-    if (g.blocked) out.push(el("div", "warn", `GPU${d} (engine order): no VRAM left for CUDA graphs, ${g.direct} kernel launches without one; slow. Raise its reserve_mib or lower its vram_limit_mib.`));
+    if (g.blocked) out.push(el("div", "warn", `GPU${gpuOf(h, d)}: no VRAM left for CUDA graphs, ${g.direct} kernel launches without one; slow. Raise its reserve_mib or lower its vram_limit_mib.`));
   });
   out.push(el("div", "ph", "GPUs"));
   (y ? y.gpus : []).forEach((g, i) => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { GiB, gpuLimits, graphMargin, graphUse, cacheBytes, hostLimit, vramLimits } from "../ui/memory-plan.js";
+import { GiB, gpuLimits, graphMargin, graphUse, cacheBytes, hostLimit, vramLimits, layerSplit } from "../ui/memory-plan.js";
 
 const v = { mtp: "1", vision: "1", slots: "64", waves: "4", graphs: "16", split: "24", expert_preload_all: "1",
   expert_dram_mib: "0", ngram_dram_mib: "64", kv_dram_mib: "0", context: "32768", kv_pages: "512" };
@@ -15,6 +15,9 @@ const spaces = [0,1].flatMap((device) => [
 assert.equal(vramLimits({vram_limit_mib:""},1,16000,2),"0,16000","one GPU's budget leaves the other on auto");
 assert.equal(vramLimits({vram_limit_mib:"9000"},0,0,2),"0,9000","a value for every GPU is kept for the others");
 assert.equal(vramLimits({vram_limit_mib:"0,16000"},1,0,2),"","no budgets: the default");
+const swapped = {...h,memory:{...h.memory,devices:h.memory.devices.map((x,d)=>({...x,gpu:1-d}))}};
+assert.equal(layerSplit(swapped),"GPU1\u00a00–23, GPU0\u00a024–47","the GPUs' own numbers, whatever the pipeline's order");
+assert.equal(layerSplit({...h,gpus:1,bounds:[0,48]}),"0–47");
 const single = {...h,gpus:1,bounds:[0,48],memory:{...h.memory,devices:[h.memory.devices[1]]}};
 const blocked = {...sys,gpus:[{pci:sys.gpus[0].pci,mem_used:24*GiB,display_active:true},{pci:sys.gpus[1].pci,mem_used:1*GiB,display_active:false}]};
 const limits = gpuLimits(v,single,blocked,[]);
