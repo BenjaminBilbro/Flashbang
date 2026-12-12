@@ -27,6 +27,18 @@ settings, packages or the engine protocol.
   warning about CUDA graphs without VRAM counted the GPUs in the order the layers run over them, so GPU0 could be
   another card there than in the settings and on the Memory page. The timeline's rows stay in that order, each with its
   card's name; `split` goes by it too.
+- The KV disk cache checks its limits at most once a minute, not after every snapshot (60 ms with 27,000 files).
+
+### Fixed
+
+- The engine read a stream's memory after freeing it whenever a reply ended by itself, which could have crashed it.
+- A setting that rebuilds the memory (slots, context pages, KV format, VRAM budgets), changed just as a stream's
+  snapshot was done, could give a slot or a page of the KV cache to two streams.
+- The KV disk cache deletes only files of its own: in a folder shared with others it deleted every `.tmp`, `.kv` and
+  `.kvp` file it did not know.
+- `flashbang.yaml` and `desktop.json` keep their old contents when the new ones cannot be written (a full disk).
+- Cancelling a download while it is being checked stops it, rather than installing the package and saying cancelled.
+- A chat deleted while it was being saved came back.
 
 ## [0.12.0] - 2026-12-11
 

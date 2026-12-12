@@ -260,7 +260,9 @@ export function chatView(host) {
 
   async function drop(id) {
     if (busy && id === chat.id) return say("Stop the reply first");
-    try { await call(`/chats/${encodeURIComponent(id)}`, { method: "DELETE" }); } catch (e) { return say(`Not deleted: ${e.message}`, true); }
+    const gone = saving.then(() => call(`/chats/${encodeURIComponent(id)}`, { method: "DELETE" }));   // after its saves, which would bring it back
+    saving = gone.catch(() => {});
+    try { await gone; } catch (e) { return say(`Not deleted: ${e.message}`, true); }
     if (id === chat.id) {
       chat = fresh(chat);
       stored = false;

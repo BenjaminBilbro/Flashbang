@@ -785,15 +785,16 @@ their hash (its page key, which also says whether its MTP rows are whole), and s
 with those tokens. Keys are 128 bits, two independent hashes of the tokens (FNV-1a and a multiply-xorshift). A file's
 name says what it holds, `<fingerprint>-<key>.kvp` for a page and `<fingerprint>-<key>-<tokens>[m].kv` for a record
 (m: its MTP rows are whole), so a start lists the folder and opens nothing: the first open of a new file took 6 ms on
-the development PC (later ones 0.04 ms), a minute for 10,000 files. Its header holds the same, which a load checks. Files
-of other names (older versions') are deleted. A snapshot's record holds its tokens, the slot's state (GDN states, conv
+the development PC (later ones 0.04 ms), a minute for 10,000 files. Its header holds the same, which a load checks. The
+folder may hold other files: only files with such a name, or with that header under an older version's, are ever
+deleted. A snapshot's record holds its tokens, the slot's state (GDN states, conv
 tails, n-gram history, DFlash2's ring) and its last, partial page; a page holds every attention layer's K/V rows, the
 MTP layer's and QFN's indexer page; both in layer order (restores under any split). A save copies only the pages not
 stored yet and a restore only those not still in VRAM (section 6.4), so a tool loop's turn moves the slot state (59
 MiB for QFN) and its new pages, not the whole context's KV. Records and pages share a DRAM LRU (`kv_dram_mib`; auto
-gives way to an auto expert DRAM cache, section 6.3) in front of a file each (`kv_dir`, by default `flashbang-kv` in the temporary folder; aged out by `kv_disk_days`,
-`kv_disk_gib`; a save touches the page files it refers to, at most hourly). One worker does the copies and, while no
-copy waits, the file writes. A request resumes from the longest snapshot that is a proper prefix of its prompt.
+gives way to an auto expert DRAM cache, section 6.3) in front of a file each (`kv_dir`, by default `flashbang-kv` in the
+temporary folder; aged out by `kv_disk_days`, `kv_disk_gib`, after a save but at most once a minute; a save touches the
+page files it refers to, at most hourly). One worker does the copies and, while no copy waits, the file writes. A request resumes from the longest snapshot that is a proper prefix of its prompt.
 `kv_fp` (model, formats, MTP, YaRN, layout) is hashed into every key: change it whenever what a page or snapshot holds
 changes. In keys an image's pad tokens stand for a hash of its pixels, and no snapshot ends inside an image. Parking
 uses the same copy path into a host blob that is not indexed; an unpark also takes back the pages that still hold its
@@ -955,9 +956,9 @@ tokens.
   context: the Chat page's meter); any other path is a JSON 404 naming it. No grammar constraints, logprobs or `n > 1`. `/v1/models` lists the loaded package's name and `model_alias`
   (`current` by default, empty for none), which names whichever model is loaded; a request's `model` selects
   nothing, every request goes to the loaded model, and replies carry its name.
-- **Images API** (`fe/src/images.rs`): `/v1/images/generations` on the image model. `size` `<w>x<h>` (multiples of 16,
-  up to `image_max_mp`) or auto, `n` up to 10 (one after the other), `quality` low, medium or high (4, 8 or 16 steps;
-  auto: the model's, 16), `output_format` png, jpeg or webp with `output_compression` (webp: lossless),
+- **Images API** (`fe/src/images.rs`): `/v1/images/generations` on the image model. `size` `<w>x<h>` (multiples of 16
+  from 64 to 8192, up to `image_max_mp`) or auto, `n` up to 10 (one after the other), `quality` low, medium or high (4,
+  8 or 16 steps; auto: the model's, 16), `output_format` png, jpeg or webp with `output_compression` (webp: lossless),
   `response_format` b64_json or url (a data: URL), `stream` with `partial_images` (up to 3: the picture as far as it
   is). Beyond OpenAI's: `steps` (1 - 100), `seed` (an image's comes back with it; the same one gives the same
   picture), and with `progress` true a stream has an `image_generation.progress` event a step. A transparent

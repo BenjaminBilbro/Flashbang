@@ -4280,7 +4280,9 @@ int main(int argc, char** argv) {
         for (auto& f : fl)
             any |= f.s != nullptr;
         any |= !vsteps.empty() || pstep || (imager && imager->step);
-        if (!any && reconf_pending && !kv.inflight) {
+        // nor a copy under way, or done since the loops above let go of theirs: its slot and pages are the old memory's
+        any |= kv.inflight || !held.empty() || std::any_of(act.begin(), act.end(), [](auto& q) { return q->kv != nullptr; });
+        if (!any && reconf_pending) {
             reconfigure();
             reconf_pending = false;
             for (auto& q : act)   // prefilled again: images a snapshot had covered
@@ -4291,7 +4293,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (!any && edits_pending && !reconf_pending && !kv.inflight) {
+        if (!any && edits_pending && !reconf_pending) {
             switch_edits();
             edits_pending = false;
         }
@@ -4551,11 +4553,14 @@ int main(int argc, char** argv) {
                     if (qfn::copy_depth && q->draft >= 0)
                         copy_drafts(q, nsmp, act.size());
                 }
+                if (done)   // dropped: q is gone
+                    continue;
+
                 // the end of its prompt, unless a cache point is a few tokens before it (a chat's generation prompt:
                 // running them again costs a step, a snapshot another copy of the slot's state)
                 const int end = (int)q->toks.size();
                 const bool soon = std::any_of(q->keep.begin(), q->keep.end(), [&](int k) { return k < end && end - k <= 16; });
-                if (!done && g.prompt && !soon && kv_worth(q)) {
+                if (g.prompt && !soon && kv_worth(q)) {
                     q->kv = kv.save(q->slot, q->sbuf, q->pages, q->keyed(q->toks), q->mtp_ok);
                     kv_note(*q->kv, 0);
                 }

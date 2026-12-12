@@ -36,6 +36,8 @@ struct Piece {
 };
 
 struct Model {
+    static constexpr int SIDE = 8192;   // a picture's longest side: rows of it fit the decoder's strips
+
     int dev = 0;            // its GPU
     int max_px = 1 << 20;   // the largest image (sizes the workspace)
     int max_text = 0;       // prompt tokens at most
@@ -52,8 +54,8 @@ struct Model {
     virtual const uint8_t* picture(const Task& t) = 0;   // the RGB bytes the last planned phase made, or null
 
     bool valid(const Task& t) const {
-        return !t.prompt.empty() && (int)t.prompt.size() <= max_text && t.w >= 64 && t.h >= 64 && t.w % 16 == 0 && t.h % 16 == 0 &&
-               (int64_t)t.w * t.h <= max_px && t.steps >= 1 && t.steps <= 100 && t.previews >= 0;
+        return !t.prompt.empty() && (int)t.prompt.size() <= max_text && std::min(t.w, t.h) >= 64 && std::max(t.w, t.h) <= SIDE &&
+               t.w % 16 == 0 && t.h % 16 == 0 && (int64_t)t.w * t.h <= max_px && t.steps >= 1 && t.steps <= 100 && t.previews >= 0;
     }
 };
 

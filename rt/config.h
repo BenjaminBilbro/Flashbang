@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -264,7 +265,8 @@ struct Config {
             "temp folder)");
         add("kv_disk_days", "7", "live", "Caches", "int", "",
             "snapshot and page files on disk older than this are deleted, a page's age from its last use (0: no KV disk cache)");
-        add("kv_disk_gib", "64", "live", "Caches", "int", "", "the most the KV disk cache holds, GiB; the oldest files go first");
+        add("kv_disk_gib", "64", "live", "Caches", "int", "",
+            "the most the KV disk cache holds, GiB (checked at most once a minute); the oldest files go first");
         add("kv_min_tokens", "256", "live", "Caches", "int", "",
             "snapshots only of streams at least this long (0: no automatic end snapshots); explicit cache points (chat and code "
             "completion) are kept whatever their length");
@@ -514,8 +516,13 @@ struct Config {
         }
 
         f.close();
-        std::remove(path.c_str());
-        std::rename((path + ".tmp").c_str(), path.c_str());
+        std::error_code ec;   // the old file stays until the new one is whole
+        if (f)
+            std::filesystem::rename(path + ".tmp", path, ec);
+        if (!f || ec) {
+            fprintf(stderr, "cannot write %s: the settings changed hold only until the engine stops\n", path.c_str());
+            std::filesystem::remove(path + ".tmp", ec);
+        }
     }
 
     // a JSON string's contents

@@ -658,7 +658,7 @@ struct GpuLane : Lane {
                     std::this_thread::yield();
                     misses = 1;
                 } else {
-                    nap(std::min(mx, 1 << std::min(misses - 2, 12)));
+                    nap(std::min(mx, 1 << std::clamp(misses - 2, 0, 12)));
                 }
             } else {
                 misses = 0;

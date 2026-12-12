@@ -45,7 +45,8 @@ inline int test(Model& m, const ImageInfo* info, const string& file) {
     }
 
     if (!m.valid(t)) {
-        fprintf(stderr, "%s: the sides must be multiples of 16 within %d pixels, the prompt 1 to %d tokens\n", file.c_str(), m.max_px, m.max_text);
+        fprintf(stderr, "%s: the sides must be multiples of 16 from 64 to %d, within %d pixels, the prompt 1 to %d tokens\n", file.c_str(), m.SIDE,
+                m.max_px, m.max_text);
         return 1;
     }
 

@@ -58,13 +58,18 @@ pub fn setting(key: &str) -> Option<Value> {
 pub fn set(key: &str, value: Value) -> std::io::Result<()> {
     setting(key);
     let mut s = SETTINGS.lock().unwrap();
-    let map = s.as_mut().unwrap();
+    let mut map = s.clone().unwrap_or_default();
     if value.is_null() {
         map.remove(key);
     } else {
         map.insert(key.into(), value);
     }
-    std::fs::write(data().join("desktop.json"), serde_json::to_vec_pretty(map)?)
+    // the file first, whole or not at all: the settings in force are the ones it has
+    let (file, part) = (data().join("desktop.json"), data().join("desktop.json.part"));
+    std::fs::write(&part, serde_json::to_vec_pretty(&map)?)?;
+    std::fs::rename(part, file)?;
+    *s = Some(map);
+    Ok(())
 }
 
 pub const PORT: u16 = 11434;

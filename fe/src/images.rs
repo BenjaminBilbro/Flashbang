@@ -60,7 +60,7 @@ struct Options {
     url: bool, // data: URLs instead of b64_json
     stream: bool,
     previews: u32,
-    progress: bool,
+    progress: bool, // a stream's
 }
 
 // a request's options for the image model the engine's hello describes
@@ -85,8 +85,8 @@ fn options(request: &Value, model: &Value) -> Result<Options> {
             .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
             .ok_or_else(|| ApiError::bad("Expected a size like 1024x1024, or auto", "size"))?,
     };
-    if w < 64 || h < 64 || w % 16 != 0 || h % 16 != 0 {
-        return Err(ApiError::bad("The sides of an image must be multiples of 16, and at least 64", "size"));
+    if w.min(h) < 64 || w.max(h) > 8192 || w % 16 != 0 || h % 16 != 0 {
+        return Err(ApiError::bad("The sides of an image must be multiples of 16 from 64 to 8192", "size"));
     }
     if w as u64 * h as u64 > max {
         return Err(ApiError::bad(
@@ -134,7 +134,7 @@ fn options(request: &Value, model: &Value) -> Result<Options> {
         url,
         stream: request["stream"] == true,
         previews: api::number(request, "partial_images", 0., 0., 3., true)? as u32,
-        progress: request["progress"] == true,
+        progress: request["stream"] == true && request["progress"] == true,
     })
 }
 
@@ -257,6 +257,7 @@ mod tests {
             (json!({"prompt":" "}), "prompt"),
             (json!({"prompt":"a cat", "size":"1000x1000"}), "size"),
             (json!({"prompt":"a cat", "size":"2048x2048"}), "size"),
+            (json!({"prompt":"a cat", "size":"8208x64"}), "size"),
             (json!({"prompt":"a cat", "size":"big"}), "size"),
             (json!({"prompt":"a cat", "n":11}), "n"),
             (json!({"prompt":"a cat", "seed":-1}), "seed"),
@@ -265,6 +266,10 @@ mod tests {
             (json!({"prompt":"a cat", "background":"transparent"}), "background"),
         ] {
             assert_eq!(options(&bad, &model).unwrap_err().param.as_deref(), Some(param), "{bad}");
+        }
+        for (stream, progress) in [(true, true), (false, false)] {
+            let o = options(&json!({"prompt":"a cat", "stream":stream, "progress":true}), &model).unwrap();
+            assert_eq!(o.progress, progress);
         }
         let small = json!({"steps":16, "max_pixels":262144});
         assert_eq!(options(&json!({"prompt":"a cat"}), &small).unwrap().w, 512);

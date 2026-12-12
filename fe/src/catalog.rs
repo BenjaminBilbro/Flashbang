@@ -201,8 +201,7 @@ impl Downloads {
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build();
             match runtime.map_err(anyhow::Error::from).and_then(|r| r.block_on(download(&job, &e, &dir))) {
-                Ok(()) if job.cancel.load(Ordering::Relaxed) => job.set("cancelled"),
-                Ok(()) => job.set("done"),
+                Ok(installed) => job.set(if installed { "done" } else { "cancelled" }),
                 Err(error) => job.set(format!("{error:#}")),
             }
         });
@@ -269,7 +268,8 @@ impl Cdn {
     }
 }
 
-async fn download(job: &Arc<Job>, e: &Entry, dir: &Path) -> anyhow::Result<()> {
+// (false: cancelled before it was installed)
+async fn download(job: &Arc<Job>, e: &Entry, dir: &Path) -> anyhow::Result<bool> {
     let (out, part) = (dir.join(&e.file), dir.join(format!("{}.part", e.file)));
     let meta = dir.join(format!("{}.part.json", e.file));
     let n = e.size.div_ceil(CHUNK) as usize;
@@ -343,7 +343,7 @@ async fn download(job: &Arc<Job>, e: &Entry, dir: &Path) -> anyhow::Result<()> {
     drop(file);
     result?;
     if job.cancel.load(Ordering::Relaxed) {
-        return Ok(());
+        return Ok(false);
     }
 
     // the whole file against the catalog's checksum, then its name
@@ -355,7 +355,7 @@ async fn download(job: &Arc<Job>, e: &Entry, dir: &Path) -> anyhow::Result<()> {
         let (mut h, mut buf) = (Sha256::new(), vec![0u8; 8 << 20]);
         loop {
             let k = f.read(&mut buf)?;
-            if k == 0 {
+            if k == 0 || j.cancel.load(Ordering::Relaxed) {
                 return Ok(format!("{:x}", h.finalize()));
             }
             h.update(&buf[..k]);
@@ -363,6 +363,9 @@ async fn download(job: &Arc<Job>, e: &Entry, dir: &Path) -> anyhow::Result<()> {
         }
     })
     .await??;
+    if job.cancel.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
     if sum != e.sha256 {
         let _ = std::fs::remove_file(&meta);
         let _ = std::fs::remove_file(&part);
@@ -370,7 +373,7 @@ async fn download(job: &Arc<Job>, e: &Entry, dir: &Path) -> anyhow::Result<()> {
     }
     std::fs::rename(&part, &out)?;
     let _ = std::fs::remove_file(&meta);
-    Ok(())
+    Ok(true)
 }
 
 // one chunk into the file, written and counted as it arrives

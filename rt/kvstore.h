@@ -11,10 +11,10 @@
 // A save copies only the pages not stored yet, a restore only the pages not still in VRAM (the conductor keeps the keys
 // of free pages, rt/main.cpp).
 // A DRAM LRU (kv_dram_mib) of records and pages in front of one file each in an ephemeral folder (kv_dir): files older
-// than kv_disk_days are deleted, the oldest first beyond kv_disk_gib (a save touches the page files it refers to, at
-// most hourly); a missing or damaged file is a miss. One worker thread does the device copies (through a pinned
-// staging buffer, on its own non-blocking streams) and the disk IO, the file writes only while no copy waits; the
-// conductor holds the sequence (or a finished one's slot) until its copy is done.
+// than kv_disk_days are deleted, the oldest first beyond kv_disk_gib, after a save but at most once a minute (a save
+// touches the page files it refers to, at most hourly); a missing or damaged file is a miss. One worker thread does the
+// device copies (through a pinned staging buffer, on its own non-blocking streams) and the disk IO, the file writes only
+// while no copy waits; the conductor holds the sequence (or a finished one's slot) until its copy is done.
 // The same copies park a stream that leaves VRAM (its state and every page into a host blob, nothing indexed) and
 // bring it back.
 #include "../src/std.h"
@@ -96,7 +96,7 @@ struct Name {
     Key key;
     int n = 0;   // 0: a page
     bool mtp = false;
-    bool ours = false, ok = false;   // a file of this cache; of this version
+    bool ok = false;   // a file of this cache
 
     string str() const {
         char b[80];
@@ -114,11 +114,25 @@ struct Name {
         char m = 0;
         const string ext = p.extension().string();
         const int got = sscanf(p.stem().string().c_str(), "%16llx-%16llx%16llx-%d%c", &fp, &a, &b, &f.n, &m);
-        f.ours = ext == ".kv" || ext == ".kvp";
-        f.ok = got >= (ext == ".kv" ? 4 : 3) && f.ours;
-        if (f.ok)
-            f.fp = fp, f.key = { a, b }, f.mtp = m == 'm';
+        if (got < (ext == ".kv" ? 4 : 3))
+            return f;
+
+        f.fp = fp, f.key = { a, b }, f.mtp = m == 'm';
+        f.ok = f.str() == p.filename().string();   // nothing but such a name
         return f;
+    }
+
+    // what is left of an earlier run, in a folder that may hold other files: a write it did not finish, or a file an older
+    // version named
+    static bool stale(const fs::path& p) {
+        if (p.extension() == ".tmp")
+            return parse(p.parent_path() / p.stem()).ok;
+        if (p.extension() != ".kv" && p.extension() != ".kvp")
+            return false;
+
+        uint32_t magic = 0;
+        std::ifstream(p, std::ios::binary).read((char*)&magic, sizeof magic);
+        return magic == Head{}.magic;
     }
 };
 
@@ -143,6 +157,7 @@ struct Store {
     map<int, int> lens;                 // tokens -> snapshots of that length
     unordered_set<Key, KeyHash> dpage;      // page files on disk
     unordered_set<Key, KeyHash> touched;    // page files touched since the last hourly sweep (worker only)
+    uint64_t t_sweep = 0;                   // the last sweep (worker only)
     deque<shared_ptr<Task>> q;
     deque<function<void()>> disk;       // file writes queued behind the copies (worker only)
     condition_variable cv;
@@ -393,7 +408,7 @@ struct Store {
         }
     }
 
-    // files go: those older than days and other versions', then the oldest beyond gib (first: stale temporaries too)
+    // files go: those older than days, then the oldest beyond gib (first: an earlier run's leftovers too)
     void sweep(bool first) {
         std::error_code ec;
         vector<pair<fs::file_time_type, fs::path>> all;
@@ -413,9 +428,9 @@ struct Store {
         };
         for (auto& e : fs::directory_iterator(dir, ec)) {
             const Name f = Name::parse(e.path());
-            if (f.ours ? !f.ok || old(e) : first && e.path().extension() == ".tmp") {
+            if (f.ok ? old(e) : first && Name::stale(e.path())) {
                 drop(e.path());
-            } else if (f.ours) {
+            } else if (f.ok) {
                 all.push_back({ e.last_write_time(ec), e.path() });
                 total += (size_t)e.file_size(ec);
             }
@@ -429,6 +444,8 @@ struct Store {
             total -= (size_t)fs::file_size(p, ec);
             drop(p);
         }
+
+        t_sweep = now_ns();
     }
 
     // a span on the timeline: a copy (step: its tokens, layer: pages copied, wave: 1 a park) or a file (aux: KiB)
@@ -629,7 +646,7 @@ struct Store {
             wake();
         n_save++;
         if (days > 0) {   // the files, behind any copies queued since: its pages' (written once, touched while records
-                          // refer to them), its record, then a sweep
+                          // refer to them), its record, then a sweep if the last was a minute ago
             vector<Key> touch;
             for (int k = 0; k < nf; k++) {
                 const Key pk = t.pk[k];
@@ -669,7 +686,8 @@ struct Store {
                 fs::create_directories(dir, ec);
                 if (!fio::write_file(file, r->data(), r->size(), direct))
                     fprintf(stderr, "KV store: cannot write %s\n", file.c_str());
-                sweep(false);
+                if (now_ns() - t_sweep > 60000000000ull)   // a full folder takes tens of milliseconds to list
+                    sweep(false);
                 span(t0, true, true, r->size());
             });
         }
