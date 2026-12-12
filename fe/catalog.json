@@ -210,18 +210,18 @@
     {
       "key": "flux3k-q4",
       "file": "FLUX-3-Image-Klein-Q4.flashbang.zip",
-      "url": "",
-      "size": 6825450885,
-      "sha256": "ee13003470c2009d190914f0840c55dd079cc4a0cd0f7d8fcd5d4556a91aa9ec",
+      "url": "https://huggingface.co/StuartRiffle/FLUX-3-Image-Klein-Flashbang/resolve/e6bfb22aad445f53df444b6fda49aa3e77684e8d/FLUX-3-Image-Klein-Q4.flashbang.zip",
+      "size": 6825451663,
+      "sha256": "2e9b1a00d4a5d4b03051e0f02139efe9b1eea0e4c56e81006c4a2344ea472c35",
       "core": 4266103948,
       "source": "unsloth/flux-3-image-klein-GGUF flux-3-image-klein-UD-Q4_K_XL"
     },
     {
       "key": "flux3k-q8",
       "file": "FLUX-3-Image-Klein-Q8.flashbang.zip",
-      "url": "",
-      "size": 10722406166,
-      "sha256": "7e1cb6e5cf501c2026df652e53e9e538dbfd7d0e02c484be9b8adba61ff275d8",
+      "url": "https://huggingface.co/StuartRiffle/FLUX-3-Image-Klein-Flashbang/resolve/0ccc7f5890b80bafdae7a1df6f63ff207c85c06a/FLUX-3-Image-Klein-Q8.flashbang.zip",
+      "size": 10722406944,
+      "sha256": "d8a55ed9177cf4220c840eaa011138bb86bbebe7167d6701350d11292d332efd",
       "core": 6428914828,
       "source": "unsloth/flux-3-image-klein-GGUF flux-3-image-klein-Q8_0"
     }

@@ -55,8 +55,9 @@ tags: [flashbang]
 # {REPOS[model].removesuffix('-Flashbang')} for [Flashbang]({GITHUB})
 
 > **These packages are for [Flashbang]({GITHUB})**, a local, OpenAI-compatible model server for NVIDIA GPUs. They are
-> not GGUFs: other engines cannot load them. To run one, install Flashbang (on Windows, the installer on its [releases
-> page]({GITHUB}/releases)) and pick the model on its Model page; the app downloads the package itself.
+> not GGUFs: other engines cannot load them. To run one, install Flashbang, a version after 0.12.0 (on Windows, the
+> installer on its [releases page]({GITHUB}/releases)), and pick the model on its Model page; the app downloads the
+> package itself.
 
 Packages of [{BASE[model]}](https://huggingface.co/{BASE[model]}) for the Flashbang inference engine: each is one
 uncompressed ZIP with the transformer's GGUF tensor bytes as they are, the text encoder, the image autoencoder and the
@@ -65,6 +66,8 @@ tokenizer.
 | quant | package | repackages |
 |---|---|---|
 {rows}
+
+## License
 
 {recipes[0]["assets"][-1]["text"]}
 The license (LICENSE here) allows non-commercial use, and commercial use only to those it calls Qualifying Users.

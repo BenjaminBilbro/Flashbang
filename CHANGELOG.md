@@ -14,7 +14,7 @@ settings, packages or the engine protocol.
   stream, at `image_share` percent of the time while replies run (25 by default), or has a GPU of its own (`image_gpu`).
   On an RTX 4090 a 1024 x 1024 picture takes 5.0 s alone; beside one stream of the 35B Q4 on the 4090 and a 3090 it
   takes 18 s and the stream runs at 164 instead of 172 tok/s. The Q4 takes 4.7 GiB of VRAM and 1.9 GiB of RAM, off what
-  the language model gets. Its packages are built locally for now (`tool/model_zip.py flux3k-q4`).
+  the language model gets. Where they share a GPU, a `reserve_mib` below the automatic reserve is raised to it.
 - The Chat page gives the language model a tool to draw with while an image model is loaded; an image model alone draws
   each message. Saved chats keep the pictures.
 - **Load models at start** (Settings, `auto_load`; off by default): starts with the language model and the image model

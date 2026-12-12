@@ -1405,7 +1405,7 @@
         },
         {
           "name": "NOTICE",
-          "text": "This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.\n\nUnsloth AI modified this FLUX Model: the transformer weights were quantized to GGUF.\n\nFlashbang packed those weights as they are, with the text encoder (Qwen3-VL-4B-Instruct, quantized to GGUF by Unsloth AI) and the image autoencoder (FLUX.2's VAE), both under the Apache License 2.0 (LICENSE-APACHE), into one archive.\n"
+          "text": "This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.\n\nUnsloth AI modified this FLUX Model: the transformer weights were quantized to GGUF.\n\nFlashbang packed those weights as they are, with the text encoder (Qwen3-VL-4B-Instruct, quantized to GGUF by Unsloth AI) and the image autoencoder (FLUX.2's VAE), both under the Apache License 2.0 (LICENSE-APACHE), into one archive.\n\nAny rights to use the FLUX Model and its Derivatives are granted to you directly by Black Forest Labs Inc. under the FLUX Kommunity License (LICENSE). This is not an official product of Black Forest Labs Inc., and not endorsed, approved or validated by it.\n"
         }
       ],
       "gguf_template": true,
@@ -1459,7 +1459,7 @@
         },
         {
           "name": "NOTICE",
-          "text": "This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.\n\nUnsloth AI modified this FLUX Model: the transformer weights were quantized to GGUF.\n\nFlashbang packed those weights as they are, with the text encoder (Qwen3-VL-4B-Instruct, quantized to GGUF by Unsloth AI) and the image autoencoder (FLUX.2's VAE), both under the Apache License 2.0 (LICENSE-APACHE), into one archive.\n"
+          "text": "This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.\n\nUnsloth AI modified this FLUX Model: the transformer weights were quantized to GGUF.\n\nFlashbang packed those weights as they are, with the text encoder (Qwen3-VL-4B-Instruct, quantized to GGUF by Unsloth AI) and the image autoencoder (FLUX.2's VAE), both under the Apache License 2.0 (LICENSE-APACHE), into one archive.\n\nAny rights to use the FLUX Model and its Derivatives are granted to you directly by Black Forest Labs Inc. under the FLUX Kommunity License (LICENSE). This is not an official product of Black Forest Labs Inc., and not endorsed, approved or validated by it.\n"
         }
       ],
       "gguf_template": true,

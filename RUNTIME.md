@@ -669,8 +669,10 @@ weights, workspaces and state first; the expert cache gets the rest. `reserve_mi
 the GPU's layers may take (`waves` x (32 + 0.36 x `graphs` x layers) MiB; QFN, whose graphs have branches, 0.5 and for an MTP
 chain on the last GPU `waves` x (40 + 12 x `mtp_depth` x (`mtp_chain_streams` - 1)), the streams up to 8; they grew by at
 most 88% of it) and 128 MiB, or
-1 GiB where a display is attached. What is left to auto of `context`, `slots` and `kv_pages` follows from whether the
-whole model fits (`size_state` in `rt/main.cpp`), always with 1 GiB to spare on every GPU:
+1 GiB where a display is attached. With an image model on one of the language model's GPUs a set `reserve_mib` is
+raised to that where it is less: one chosen while the model left room to spare is too small once the image model fills
+the GPU. What is left to auto of `context`, `slots` and `kv_pages` follows from whether the whole model fits
+(`size_state` in `rt/main.cpp`), always with 1 GiB to spare on every GPU:
 
 - **It fits** (a dense model and Inkling must): the longest context of 256K, 192K, 128K, 96K, 64K, 48K and 32K tokens
   (at most the native one) whose pages fit beside 4 slots, 8 from 96K and 16 from 192K; then up to 64 slots while each

@@ -79,7 +79,8 @@ struct Config {
             "headroom");
         add("reserve_mib", "", "drain", "Hardware", "list", "",
             "VRAM excluded from startup arenas per GPU, MiB; CUDA graphs, driver allocations and the display consume this headroom "
-            "(empty: auto, what the graphs of the GPU's layers may take and 128 MiB, or 1 GiB where a display is attached)");
+            "(empty: auto, what the graphs of the GPU's layers may take and 128 MiB, or 1 GiB where a display is attached; with an "
+            "image model beside the language model at least that)");
         add("expert_mib", "", "drain", "Hardware", "list", "", "cap on the GPU expert cache per GPU, MiB (0 or empty: no cap)");
         add("workers", "0", "restart", "Hardware", "int", "",
             "CPU compute workers (-1: half the physical cores; 0: one per physical core, or every logical CPU with worker_affinity none; "

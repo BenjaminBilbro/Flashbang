@@ -376,7 +376,9 @@ python tool\load.py --n 16                                        the same throu
 - **Graph headroom**: a GPU whose expert cache fills its cap keeps only its `reserve_mib` for CUDA graphs, which must
   leave 128 MiB free; the default counts them by layers, waves, `graphs` and the MTP chain. The log's `graphs: GPUn ... observed
   growth` line shows what they took (QFN's last GPU with 4 waves and `graphs 16`: about 600 MiB); `admission sealed
-  (VRAM limited)` means the reserve was too small.
+  (VRAM limited)` means the reserve was too small. Beyond the graphs, about 550 MiB go to the driver and the kernels
+  (the 35B on a 4090 under Windows). Beside an image model a set reserve counts only where it is more than the
+  default.
 
 ## 3. Where the time goes
 

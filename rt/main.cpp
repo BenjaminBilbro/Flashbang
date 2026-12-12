@@ -1556,15 +1556,18 @@ int main(int argc, char** argv) {
     vector<int> bnd;   // layer ranges, GPU d: bnd[d] to bnd[d + 1] - 1
 
     // GPU d's VRAM outside the arenas: reserve_mib, else room for the graphs of its layers and of QFN's MTP chain (they grew by at
-    // most 88% of this) and the 128 MiB below which none are captured (rt/graphs.h), 1 GiB where a display takes its share
+    // most 88% of this) and the 128 MiB below which none are captured (rt/graphs.h), 1 GiB where a display takes its share. An
+    // image model beside the language model's layers fills GPUs that had room to spare: a reserve_mib set without one is then too
+    // small, so it is at least this
     auto reserve = [&](int d) {
-        if (!reserve_mib.empty())
-            return (int64_t)per_gpu(reserve_mib, d, 0) << 20;
+        const int64_t set = reserve_mib.empty() ? -1 : (int64_t)per_gpu(reserve_mib, d, 0) << 20;
+        if (set >= 0 && (!image_model || extra))
+            return set;
         const bool moe = A::qfn && !dense;
         const int chain =
             moe && has_mtp && qfn::mtp_depth > 1 && bnd[d + 1] == A::NL ? 40 + 12 * qfn::mtp_depth * (std::min(qfn::mtp_chain, 8) - 1) : 0;
         const int graphs = (int)(waves * (32 + (moe ? 0.5 : 0.36) * graph_max * (bnd[d + 1] - bnd[d]) + chain));
-        return (int64_t)(graphs + (gpu_info(gperm[d]).display ? 1024 : 128)) << 20;
+        return std::max(set, (int64_t)(graphs + (gpu_info(gperm[d]).display ? 1024 : 128)) << 20);
     };
     auto usable = [&](int d) {   // its free VRAM less the reserve, within its limit
         const int64_t f = (int64_t)freeb[d] - reserve(d), lim = (int64_t)per_gpu(vram_limit, d, 0) << 20;
@@ -1580,7 +1583,8 @@ int main(int argc, char** argv) {
         size_t f = SIZE_MAX;
         for (int d = 0; d < ndev; d++) {
             const int lim = per_gpu(vram_limit, d, 0);
-            f = std::min(f, lim > 0 ? std::min(freeb[d], (size_t)lim << 20) : freeb[d]);
+            const size_t n = lim > 0 ? std::min(freeb[d], (size_t)lim << 20) : freeb[d];
+            f = std::min(f, n - std::min(n, image_on(d)));
         }
 
         return (int)std::clamp<size_t>(f / 8 / per, 2, 32);

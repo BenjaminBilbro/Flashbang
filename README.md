@@ -46,10 +46,8 @@ model's settings, off by default, that takes effect at once.
 
 One image model is supported, loaded beside any of them or alone:
 
-- **FLUX 3 Image Klein**, text to image, about 5 GiB of VRAM (Q4) on one GPU. Its packages are not on Hugging Face yet:
-  `python tool/model_zip.py flux3k-q4 --out <models folder>` builds one from the published weights (see
-  `tool/model_zip.py --help`). Its license allows non-commercial use, and commercial use only to those it calls
-  Qualifying Users.
+- **FLUX 3 Image Klein**, text to image, about 5 GiB of VRAM (Q4) on one GPU. Its license allows non-commercial use,
+  and commercial use only to those it calls Qualifying Users.
 
 ## Performance
 
