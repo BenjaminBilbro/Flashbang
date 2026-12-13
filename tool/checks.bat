@@ -35,7 +35,7 @@ cl %CF% tool\check_ipc.cpp /Fe:build\check_ipc.exe || exit /b 1
 %OUT%\check_expert_schedule.exe || exit /b 1
 if not exist %OUT%\memory mkdir %OUT%\memory
 %OUT%\check_memory.exe %OUT%\memory || exit /b 1
-python tool\check_model.py %OUT%\check_model.exe || exit /b 1
+call python tool\check_model.py %OUT%\check_model.exe || exit /b 1
 %OUT%\check_cpugemm.exe > %OUT%\cpugemm.csv || exit /b 1
 %OUT%\check_context.exe || exit /b 1
 %OUT%\check_graphs.exe || exit /b 1
