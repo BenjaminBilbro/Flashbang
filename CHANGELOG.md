@@ -23,6 +23,10 @@ settings, packages or the engine protocol.
 
 ### Changed
 
+- A long prompt alone on two GPUs runs about 21% faster where every expert fits in VRAM: its next chunk also starts on the
+  wave it calls home, which waited for the chunk on the other wave, with the second GPU idle meanwhile. The 35B Q4 on an
+  RTX 4090 and a 3090 reads 22,016 tokens in 5.2 s instead of 6.2 (`--mode bench --streams 1 --gen 64`).
+- The timeline shows the handoff between GPUs (`residual`) as long as its copy takes, without its wait in the driver.
 - GPU numbers are `nvidia-smi`'s everywhere. With `head_gpu` set, the log, the timeline, the layer split and the
   warning about CUDA graphs without VRAM counted the GPUs in the order the layers run over them, so GPU0 could be
   another card there than in the settings and on the Memory page. The timeline's rows stay in that order, each with its

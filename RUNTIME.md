@@ -539,7 +539,9 @@ mixer L+1 ...
   pieces are not in that order: one goes first when it is due, else not at all (2.8). Every job records an end event;
   polls them for completion; yields for `poll_spin_us` with nothing done, then naps up to `poll_max_us`. Event times
   are mapped to the host clock through a reference event. A GeForce card under WDDM has one copy engine for both
-  directions, so an upload can wait behind downloads queued before it (the last GPU's logits, for one).
+  directions, so an upload can wait behind downloads queued before it (the last GPU's logits, for one), and the driver
+  holds an upload launched behind many kernels until few of them are left (a handoff to a GPU still busy with the step
+  before: up to 30 ms, done a few ms before its first layer needs it).
 - **CPU pool**: `workers` threads (0: one per physical core, pinned to its last hyperthread; -1: half; `worker_affinity
   none`: every logical CPU, unpinned). Queue 0 is shared (routing, sampling, dense glue); queue 1 + d is CPU domain
   d's experts (`cpu_domains`: NUMA node, L3 cache, or one). A worker serves its domain's queue and the shared one,
@@ -565,7 +567,7 @@ loop:
   the image model's next step when its last one is done (2.8)
   each idle wave, longest idle first, while stage 0 has room (stage0_waves): end cancelled / full sequences,
       grow or park at page boundaries, rebalance (decoders off prompt waves), build() and launch() its step
-  each still idle wave no sequence calls home, while stage 0 has room: a prompt's next chunk chained to its last one
+  each still idle wave no other sequence calls home, while stage 0 has room: a prompt's next chunk chained to its last one
   wait up to 2 ms for finished steps: commit tokens, reply, take snapshots
 ```
 
@@ -573,8 +575,9 @@ loop:
   up to 256 tokens in all (GLM: `step_tokens`), at most `prefill_budget` beside decode tokens, at most 64 logit rows /
   segments (GLM's longer steps: 128). A chunk ends at the next cache point. Only positions its KV pages hold. A sequence in a step in flight is skipped.
 - Chained chunks (`prefill_overlap`, default 3 in flight per prompt, 1: off): while a prompt chunk runs, the prompt's
-  next one starts on an idle wave that no sequence calls home, so one chunk's GPU work overlaps another's CPU experts
-  and the GPUs pipeline a single prompt. The waves share the slot state, so the later step's slot-state work waits for
+  next one starts on an idle wave that no other sequence calls home (its own it takes), so one chunk's GPU work overlaps
+  another's CPU experts and the GPUs pipeline a single prompt: with two waves on two GPUs they alternate, and the second
+  GPU goes from one chunk to the next. The waves share the slot state, so the later step's slot-state work waits for
   the earlier one's per layer (its mixer; the n-gram conv; the MTP pass), through a `Chain` the earlier step signals,
   and its last job for the conductor to have committed the earlier step's tokens (sampling and `toks` see them in
   order). Positions count the tokens in flight (`ahead`); a segment carries the two tokens before it for the n-gram

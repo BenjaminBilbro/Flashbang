@@ -405,7 +405,8 @@ python tool\trace.py perfetto run.csv out.json for https://ui.perfetto.dev
 `--from S --to S` limits any of these; the same commands read UI snapshots. GPU spans are intervals between events,
 including launch gaps; they are not kernel execution time (Nsight separates those). Every GPU job records an end event;
 its span starts at its submission, the previous job's end on its stream or its other-stream inputs' ends, whichever is
-last.
+last. So a copy's span includes its wait in the driver, except a handoff's between GPUs (`residual`): that starts as long
+before its end as its size takes at the pace of the fastest one or weight upload on the stream.
 
 ### 3.2 Nsight Systems
 

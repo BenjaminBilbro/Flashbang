@@ -431,6 +431,7 @@ struct GpuLane : Lane {
     deque<Job*> q;                 // ready jobs
     deque<Job*> fl[3];             // per stream: launched jobs, not seen finished yet
     uint64_t last_end[3] = {};     // per stream: the end of the last job seen finished
+    double pace[3] = {};           // per stream: the fastest large copy's ns a byte (0: none seen)
     cudaStream_t s[3] = {};        // compute, h2d, d2h
     cudaStream_t scal = nullptr;   // the clock reference's stream
     mutex pmu;                     // guards pool
@@ -705,6 +706,18 @@ struct GpuLane : Lane {
         j->t_end = event_ns(j->ev[1]);
         j->t_start = std::min(t0, j->t_end);
         last_end[k] = j->t_end;
+
+        // a handoff between GPUs can wait in the driver behind the kernels launched before it: its start is its end less
+        // what its size takes, 20 us and the pace of the fastest one or weight upload (an event ahead of it would tell,
+        // but makes the small copies wait too)
+        if (k && j->aux >= 1 << 20 && (j->what == C_RESIDUAL || j->what == C_WEIGHTS)) {
+            const double p = (double)(j->t_end - j->t_start) / j->aux;
+            if (p > 1.0 / 64 && (!pace[k] || p < pace[k]))   // (no link moves 64 GB/s)
+                pace[k] = p;
+        }
+        if (k && j->what == C_RESIDUAL && pace[k])
+            j->t_start = std::max(j->t_start, j->t_end - (uint64_t)(20000 + j->aux * pace[k]));
+
         prompt_runs -= prompt(j) && k == 0;
         if (image(j)) {
             const double ns = (double)(j->t_end - j->t_start);

@@ -136,7 +136,7 @@ struct Config {
             "with dflash: the last GPU starts no other wave's layers between a step's head and its draft pass, so that the drafts, "
             "which the wave's next step needs, never wait behind them (0: auto, GLM; 1: every model; -1: off)");
         add("prefill_overlap", "3", "live", "Scheduling", "int", "",
-            "a prompt's chunks in flight at once, each on an idle wave no sequence calls home, chained per layer to the one before, "
+            "a prompt's chunks in flight at once, each on an idle wave no other sequence calls home, chained per layer to the one before, "
             "so GPU work overlaps the CPU experts (1: one at a time)");
         add("graphs", "16", "drain", "Scheduling", "int", "",
             "prepare CUDA graphs through this token count at startup or drain (0: off); admission then closes, unavailable shapes launch "

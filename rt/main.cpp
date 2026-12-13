@@ -4430,10 +4430,13 @@ int main(int argc, char** argv) {
         for (int w : idle) {
             if (reconf_pending || edits_pending || in_stage0() >= stage0_most())
                 break;
-            if (fl[w].s || std::any_of(act.begin(), act.end(), [&](auto& q) { return q->wave == w; }))
-                continue;   // busy, or a home: its sequences would wait for the chunk
+            if (fl[w].s)
+                continue;
 
             for (qfn::Seq* q : seqs()) {
+                if (std::any_of(act.begin(), act.end(), [&](auto& o) { return o->wave == w && o.get() != q; }))
+                    continue;   // another's home: it would wait for the chunk
+
                 const int at = (int)(q->toks.size() + q->ahead.size());
                 const int room = (int)(q->pages.size() * KP) - at;
                 if (q->fly < 1 || q->fly >= cfg.i("prefill_overlap") || !q->chain || q->pending.empty() || q->kv || q->cancel ||
