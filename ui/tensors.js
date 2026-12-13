@@ -1,4 +1,5 @@
 import { st, fmtBytes } from "./state.js";
+import { gpuOf } from "./memory-plan.js";
 
 // colors by bits per weight: 1-8 bit quantizations, then 16- and 32-bit floats
 const palette = ["#b56ad7", "#ad6dc4", "#ca739c", "#629edc", "#49bda6", "#b6af60", "#d69a63", "#bbb8c9"];
@@ -220,7 +221,7 @@ export function tensorView(host) {
       const row = node("div", `model-row ${r.attention ? "model-attn" : "model-gdn"}`);
       if (bounds.includes(r.layer) && r.layer > 0) {
         row.classList.add("model-split");
-        row.dataset.gpu = `GPU${bounds.indexOf(r.layer)}`;
+        row.dataset.gpu = `GPU${gpuOf(st.hello, bounds.indexOf(r.layer))}`;
       }
       const main = node("div", "model-grid"), bank = node("div", "model-grid model-bank");
       main.style.gridTemplateColumns = template(mainCols);

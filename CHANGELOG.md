@@ -6,6 +6,73 @@ settings, packages or the engine protocol.
 
 ## [Unreleased]
 
+### Added
+
+- **Image generation**: FLUX 3 Image Klein (Q4, Q8) runs in the engine, beside a language model or alone, with
+  OpenAI's `/v1/images/generations` (streamed previews, `quality` as 4, 8 or 16 steps, png, jpeg, webp; also `steps`,
+  `seed` and progress events). It shares a GPU with the language model in pieces of about a millisecond on the same
+  stream, at `image_share` percent of the time while replies run (25 by default), or has a GPU of its own (`image_gpu`).
+  On an RTX 4090 a 1024 x 1024 picture takes 5.0 s alone; beside one stream of the 35B Q4 on the 4090 and a 3090 it
+  takes 18 s and the stream runs at 164 instead of 172 tok/s. The Q4 takes 4.7 GiB of VRAM and 1.9 GiB of RAM, off what
+  the language model gets. Where they share a GPU, a `reserve_mib` below the automatic reserve is raised to it.
+- The Chat page gives the language model a tool to draw with while an image model is loaded; an image model alone draws
+  each message. Saved chats keep the pictures.
+- **Load models at start** (Settings, `auto_load`; off by default): starts with the language model and the image model
+  that were loaded when Flashbang last ran.
+- The Model page lists the image models in a section of their own, Image generation, under the language models.
+- An image model alias (`image_alias`, `local-diffusion` by default, empty for none), which `/v1/models` lists beside
+  the loaded image model's name as it does the model alias.
+- The Dashboard's Streams show the images being made beside the language model's streams: the steps done and a thumbnail,
+  of the previews a client asks for and of the finished picture.
+- **Test prefill** and **Test image** in the header, beside Test query: a prompt of up to 32K tokens that no cache has,
+  for one token of output, and a 512 x 512 cat, another one each time.
+- **Expert cache miss heatmap** on the Dashboard, under Compute load, for mixture-of-experts models: a row per layer,
+  layer 0 on top, and a column per step, black where every expert was in VRAM and from red to white the more of them
+  missed. It stands still while nothing runs; point at it for the layer, the step and the count. It starts rolled up.
+- Compute load, the heatmap and KV page table roll up to their header with a click on their name (kept in the
+  browser).
+- A speed record in the status panel, the highest tokens / s the Dashboard has shown in this browser, with a Reset button.
+
+### Changed
+
+- The model alias (`model_alias`) is `local-model` by default instead of `current`. Requests that still say `current`
+  work: a request's model name selects nothing.
+- The Model page has what is loaded on top, then the language models, the loaded one's settings, the image models and
+  theirs. Each list has its own selected package beside it.
+- A long prompt alone on two GPUs runs about 21% faster where every expert fits in VRAM: its next chunk also starts on the
+  wave it calls home, which waited for the chunk on the other wave, with the second GPU idle meanwhile. The 35B Q4 on an
+  RTX 4090 and a 3090 reads 22,016 tokens in 5.2 s instead of 6.2 (`--mode bench --streams 1 --gen 64`).
+- A fresh install of the 35B or GLM starts with the experts that coding uses most in VRAM, as Flash Next and DeepSeek
+  already started from statistics of theirs, instead of arbitrary ones until the cache has adapted. Where not every
+  expert fits, the first request is faster: the 35B Q4 on an RTX 3090 with a quarter of its experts in VRAM takes 3.1 s
+  instead of 4.4 for a coding prompt of 1.3K tokens and 16 tokens of reply, and 2.0 instead of 3.0 with half of them;
+  GLM Q2 on the 3090 2.9 s instead of 4.6 for a short one, 25 instead of 27 for one of 1.2K tokens. Later requests run
+  as before. Statistics already beside a package are kept. Thanks to u/nasone32 on Reddit, whose post about expert
+  cache misses by layer led to this.
+- The timeline shows the handoff between GPUs (`residual`) as long as its copy takes, without its wait in the driver.
+- The status panel's tokens / s follow a change within half a second, instead of averaging two.
+- The header says which port Flashbang serves on.
+- The switch for the abliteration is called Refusal override (Abliterated before); its key is still `abliterated`.
+- GPU numbers are `nvidia-smi`'s everywhere. With `head_gpu` set, the log, the timeline, the layer split and the
+  warning about CUDA graphs without VRAM counted the GPUs in the order the layers run over them, so GPU0 could be
+  another card there than in the settings and on the Memory page. The timeline's rows stay in that order, each with its
+  card's name; `split` goes by it too.
+- The KV disk cache checks its limits at most once a minute, not after every snapshot (60 ms with 27,000 files).
+
+### Fixed
+
+- With only an image model loaded, a setting changed that waits for a restart shows so (the Model page stopped updating).
+- The status panel's labels no longer wrap beside a long value, and a click on its Speed test button is not lost when the
+  panel is redrawn under it.
+- The engine read a stream's memory after freeing it whenever a reply ended by itself, which could have crashed it.
+- A setting that rebuilds the memory (slots, context pages, KV format, VRAM budgets), changed just as a stream's
+  snapshot was done, could give a slot or a page of the KV cache to two streams.
+- The KV disk cache deletes only files of its own: in a folder shared with others it deleted every `.tmp`, `.kv` and
+  `.kvp` file it did not know.
+- `flashbang.yaml` and `desktop.json` keep their old contents when the new ones cannot be written (a full disk).
+- Cancelling a download while it is being checked stops it, rather than installing the package and saying cancelled.
+- A chat deleted while it was being saved came back.
+
 ## [0.12.0] - 2026-12-11
 
 ### Added

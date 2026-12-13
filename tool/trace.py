@@ -4,7 +4,7 @@
 #   python tool/trace.py layers   run.csv [--decode|--prefill]  per layer: mean job times on each GPU, the wait before combine
 #   python tool/trace.py kinds    run.csv                       per job kind and lane group: count, total, p50, p90, p99
 #   python tool/trace.py perfetto run.csv out.json              Chrome trace JSON for https://ui.perfetto.dev
-import argparse, collections, json, statistics, sys
+import argparse, collections, json, re, statistics, sys
 
 ap = argparse.ArgumentParser()
 ap.add_argument("cmd", choices=["summary", "steps", "layers", "kinds", "perfetto"])
@@ -18,7 +18,7 @@ ap.add_argument("--prefill", action="store_true", help="layers: steps with promp
 a = ap.parse_args()
 
 EV = collections.namedtuple("EV", "t dur lane kind layer step n")
-ev, steps, seqs, t0_ns = [], {}, [], None
+ev, steps, seqs, gpus, t0_ns = [], {}, [], [], None
 for line in open(a.trace, encoding="utf-8"):
     if line.startswith("#step "):
         j = json.loads(line[6:])
@@ -27,6 +27,8 @@ for line in open(a.trace, encoding="utf-8"):
         seqs.append(json.loads(line[5:]))
     elif line.startswith("# t0_ns:"):
         t0_ns = int(line.split()[2])
+    elif line.startswith("# ") and not ev:   # the lanes, the GPUs in the pipeline's order
+        gpus += [g for g in re.findall(r"\b(gpu\d+)\.compute", line) if g not in gpus]
     elif line[0].isdigit() or line[0] == "-":
         t, d, lane, kind, layer, step, n = line.rstrip("\n").split(",")
         ev.append(EV(int(t), int(d), lane, kind, int(layer) if layer else -1, int(step), int(n) if n else 0))
@@ -84,7 +86,7 @@ def stage_span(x, gpu):
 
 
 def steps_cmd():
-    print(f"{'step':>6} {'wave':>4} {'T':>4} {'prompt':>6} {'seqs':>4} {'start s':>9} {'ms':>7} | {'gpu0 span':>13} {'busy':>6} | {'gpu1 span':>13} {'busy':>6} | {'cpu ms':>7}")
+    print(f"{'step':>6} {'wave':>4} {'T':>4} {'prompt':>6} {'seqs':>4} {'start s':>9} {'ms':>7}" + "".join(f" | {g + ' span':>13} {'busy':>6}" for g in gpus) + f" | {'cpu ms':>7}")
     shown = 0
     for s in sorted(by_step):
         x = by_step[s]
@@ -92,7 +94,7 @@ def steps_cmd():
         if not st: continue
         j = steps.get(s, {})
         row = f"{s:>6} {st.lane[-1]:>4} {j.get('T', st.n):>4} {j.get('pre', ''):>6} {len(j.get('seg', [])):>4} {st.t / 1e6:>9.3f} {st.dur / 1e3:>7.1f}"
-        for g in ("gpu0", "gpu1"):
+        for g in gpus:
             sp = stage_span(x, g)
             row += f" | {(sp[0] - st.t) / 1e3:>5.1f}..{(sp[1] - st.t) / 1e3:>6.1f} {sp[2] / 1e3:>6.1f}" if sp else " |" + " " * 21
         row += f" | {sum(e.dur for e in x if e.lane.startswith('cpu')) / 1e3:>7.1f}"

@@ -35,6 +35,8 @@ engine identifies a loaded package by architecture (from its tensors), width and
 reads it at startup, so adding a model is a header, its `kModels` entry and its sources in `tool/model_sources.json`.
 A `ModelInfo` may also carry its own setting defaults (`defaults`: over the engine's, under the file's and its section).
 
+Image models have a list of their own (`kImageModels`, an `ImageInfo` each): section 2.8.
+
 Five architectures. QFN and DENSE are 3 of 4 layers Gated DeltaNet (GDN) and every 4th (`l % 4 == 3`) gated
 attention; GDN has 16 k heads of 128 (v head h uses k head h % 16), attention heads are 256 wide. DSF has no recurrent
 layers: sliding-window plus compressed sparse latent attention in every layer (2.3). INK loops a block of its layers
@@ -398,6 +400,58 @@ first of mlabonne/harmful_behaviors's test split, thinking off), stock and ablit
 | GLM | huihui-ai's | its matrices beside the stock ones, in UD-IQ4_XS GGUFs | one direction, s = 2.4, layers 15 - 36's attention and shared expert | 99, 11 |
 | INK | OpenUncensored's | their rank-2 LoRA | two directions, s = 4 and (the looped layers) 2.5, layers 4 - 23's attention | 100, 23 |
 
+### 2.8 Image models
+
+An image model turns a prompt into pictures, beside a language model or alone: `image_model`, a package of one of
+`kImageModels`; `model none` runs it alone. Three layers:
+
+- **The model** (`img::Model` in `rt/image.h`; FLUX 3's `rt/flux.h`, its kernels `rt/flux.cu`) sizes and places its
+  buffers and gives an image's work as phases: the prompt, then one for each denoising step, with the decoder after
+  the last and after those that make a preview. A phase is a list of `Piece`s, each about a millisecond of kernels on
+  the compute stream (3 ms at most on an RTX 3090) or a copy to the GPU.
+- **The generator** (`img::Imager` in `rt/imager.h`) has the queue of requests, one image at a time. Each phase is a
+  `Step` of its own (wave -1) of jobs in a row on the GPU's lane (an IO worker reads the prompt's embeddings and makes
+  the noise first), so cancelling, settings and telemetry work between phases. A picture goes to the front end in
+  frames of 1 MiB, only while the reply ring has room for the language model's tokens beside them.
+- **The conductor** starts the image's next step in its loop, and none while a reconfiguration or the abliteration waits
+  for the engine to be idle: the image goes on after it, to the same picture. An image model alone has a small loop of
+  its own (`serve_images`), without sequences, waves or a KV cache.
+
+**Sharing the GPU.** The pieces go on the compute stream the language model's kernels use, between them: no second
+stream whose kernels would run at the same time as a layer's. While the language model has work the lane saves up
+`image_share` percent of the wall time (25 by default, at most 10 ms), and launches a piece while the saved time
+covers the pieces in flight; each pays with its measured time. Without work of the language model's three pieces are
+in flight and the image has the whole GPU. A piece after a copy is launched when the copy is done, not with an event
+wait in the stream, which everything behind it would wait for. While an image is made, its GPU also keeps prompt work
+to `prefill_kernels` in flight, as for a decoding stream. Measured on a 4090 with a 3090, the image on the 4090, 1024
+x 1024 in 16 steps (5.0 s alone):
+
+| `image_share` | image | Qwen4 35B Q4, 1 stream (172 tok/s) | 4 streams (503 tok/s) |
+|---|---|---|---|
+| 25 | 18 s | 164 | 495 |
+| 50 | 9.5 s | 158 | 333 |
+| 100 | 6 s | 78 | 190 |
+
+**Memory.** The image model's weights and workspace are one space (`GPU<n> image`), planned as the vision encoder's:
+before the KV cache, the slots and the expert cache, whatever is loaded first, since the engine starts with both. The
+workspace holds an image of `image_max_mp` megapixels. `image_gpu` may be a GPU outside `gpus`: it is then one more
+device with a lane of its own, which runs nothing else. By default it is the fastest of the language model's, where
+the context and the slots are what gives way: the split follows the GPUs' speeds, not what is free on them.
+
+**FLUX 3 Image Klein** (`model/flux-3-image-klein.h`, Diffusers' `transformer_flux3.py`), text to image: a transformer
+of width 3072, 5 blocks over the prompt's tokens, 5 over the image's (16 x 16 pixels a token), 28 over both, with a
+step's noise level (and the next one's) modulating the norms; step-distilled (16 steps, fewer for a draft) and without
+guidance. Its prompt is Qwen3-VL 4B's hidden states after 8 of its first 32 layers, projected; the FLUX.2 VAE's
+decoder makes the pixels. Attention runs 1024 query rows a piece, projections and MLPs 512 rows, the decoder strips of
+at most 32 MB. The matrices are fbcu's GEMMs over the GGUF's types (Q8_0 activations), the decoder's convolutions f16.
+The text encoder stays in pinned RAM and runs through the workspace two layers at a time, so it takes no VRAM. At 1.6
+megapixels the Q4 package takes 4.7 GiB of VRAM and 1.9 GiB of pinned RAM. A prompt has at most 1040 tokens. Against
+Diffusers (the same noise, the Q4 GGUFs' weights dequantized) the pictures are the same to the eye, PSNR 27 - 28 dB.
+Pictures as input (editing) are not supported.
+
+The package is as the others (2.6): `manifest.txt` the transformer, `encoder.manifest.txt`, `vae.manifest.txt`, the
+encoder's tokenizer and chat template. Its recipe has `image`, `encoder` and `vae` sources instead of `text`.
+
 ## 3. Jobs and steps
 
 ### 3.1 Records (`rt/core.h`)
@@ -428,6 +482,7 @@ first of mlabonne/harmful_behaviors's test split, thinking off), stock and ablit
 | copy | GPU streams, IO | metadata, stage boundaries, routing, logits, MTP rows; IO: promotions' bundles through DRAM |
 | load | IO, GPU | weight loading, expert transfers, reads from the files, slot resets |
 | vision | GPU | one image through the encoder: a step of its own |
+| image text, denoise, image decode | GPU, IO | an image model's pieces (2.8) |
 
 ### 3.3 One QFN layer (`Pipe::plan` in `rt/qfn.h`)
 
@@ -480,10 +535,13 @@ mixer L+1 ...
   `prefill_kernels` compute jobs of prompt work (steps with prompt tokens) are in flight, so a decoding step's kernel
   waits behind that many of a prompt's kernels rather than its queued layers. With `drafts_first` (auto: GLM) the last GPU
   starts no later step's layers between a step's head and its DFlash2 pass, while the step samples: queued there they would
-  all run before the pass, and the wave's next step, which needs its drafts, would leave GPU0 idle. Every job records an end event; polls
-  them for completion; yields for `poll_spin_us` with nothing done, then naps up to `poll_max_us`. Event times are
-  mapped to the host clock through a reference event. A GeForce card under WDDM has one copy engine for both
-  directions, so an upload can wait behind downloads queued before it (the last GPU's logits, for one).
+  all run before the pass, and the wave's next step, which needs its drafts, would leave the first GPU idle. An image model's
+  pieces are not in that order: one goes first when it is due, else not at all (2.8). Every job records an end event;
+  polls them for completion; yields for `poll_spin_us` with nothing done, then naps up to `poll_max_us`. Event times
+  are mapped to the host clock through a reference event. A GeForce card under WDDM has one copy engine for both
+  directions, so an upload can wait behind downloads queued before it (the last GPU's logits, for one), and the driver
+  holds an upload launched behind many kernels until few of them are left (a handoff to a GPU still busy with the step
+  before: up to 30 ms, done a few ms before its first layer needs it).
 - **CPU pool**: `workers` threads (0: one per physical core, pinned to its last hyperthread; -1: half; `worker_affinity
   none`: every logical CPU, unpinned). Queue 0 is shared (routing, sampling, dense glue); queue 1 + d is CPU domain
   d's experts (`cpu_domains`: NUMA node, L3 cache, or one). A worker serves its domain's queue and the shared one,
@@ -506,9 +564,10 @@ loop:
   admit from the queue head while a slot and its pages are free (resume from a snapshot when one matches)
   nothing in flight: reconfigure (drain settings)
   CPU-policy expert promotions: a plan when none is in flight and every running step began after the last one ended
+  the image model's next step when its last one is done (2.8)
   each idle wave, longest idle first, while stage 0 has room (stage0_waves): end cancelled / full sequences,
       grow or park at page boundaries, rebalance (decoders off prompt waves), build() and launch() its step
-  each still idle wave no sequence calls home, while stage 0 has room: a prompt's next chunk chained to its last one
+  each still idle wave no other sequence calls home, while stage 0 has room: a prompt's next chunk chained to its last one
   wait up to 2 ms for finished steps: commit tokens, reply, take snapshots
 ```
 
@@ -516,8 +575,9 @@ loop:
   up to 256 tokens in all (GLM: `step_tokens`), at most `prefill_budget` beside decode tokens, at most 64 logit rows /
   segments (GLM's longer steps: 128). A chunk ends at the next cache point. Only positions its KV pages hold. A sequence in a step in flight is skipped.
 - Chained chunks (`prefill_overlap`, default 3 in flight per prompt, 1: off): while a prompt chunk runs, the prompt's
-  next one starts on an idle wave that no sequence calls home, so one chunk's GPU work overlaps another's CPU experts
-  and the GPUs pipeline a single prompt. The waves share the slot state, so the later step's slot-state work waits for
+  next one starts on an idle wave that no other sequence calls home (its own it takes), so one chunk's GPU work overlaps
+  another's CPU experts and the GPUs pipeline a single prompt: with two waves on two GPUs they alternate, and the second
+  GPU goes from one chunk to the next. The waves share the slot state, so the later step's slot-state work waits for
   the earlier one's per layer (its mixer; the n-gram conv; the MTP pass), through a `Chain` the earlier step signals,
   and its last job for the conductor to have committed the earlier step's tokens (sampling and `toks` see them in
   order). Positions count the tokens in flight (`ahead`); a segment carries the two tokens before it for the n-gram
@@ -589,8 +649,8 @@ loop:
   made at load from the package. The draft argmax over the vocabulary runs in many blocks a row (`ARGMAX_SCRATCH`).
 
 Modes: `serve` (front end), `test` (goldens), `bench` (no front end), `kbench` (one GPU op at a time), `vision` (an
-image's embeddings), `models` (the model list). test, bench and kbench exit through `std::_Exit`: lane threads are
-never joined.
+image's embeddings), `image` (the image model's picture of a request in a file), `models` (the model list). test,
+bench and kbench exit through `std::_Exit`: lane threads are never joined.
 
 ## 6. Memory
 
@@ -598,21 +658,26 @@ never joined.
 
 Fixed-capacity bump arenas with a label per allocation, reported to the UI. Per GPU: VRAM (dense weights, the
 waves' workspaces), experts (slabs and slot maps), state (slots and KV pages), and an accounting-only graphs/driver
-space (observed growth during graph preparation). Host: pinned staging (mapped: the GPU combine reads the CPU sum in
-place), the load ring (released after loading), promotion staging, snapshot staging, per-wave upload buffers, and
-the full expert preload (pageable, one block per layer).
+space (observed growth during graph preparation), and on one GPU each the vision encoder and the image model (2.8).
+Host: pinned staging (mapped: the GPU combine reads the CPU sum in place), the load ring (released after loading),
+promotion staging, snapshot staging, per-wave upload buffers, and the full expert preload (pageable, one block per
+layer).
 
 The GPUs (`gpus`, by number in nvidia-smi's order) are chosen before CUDA starts, which then sees only those, the
 `head_gpu` last: without a list every one from compute capability 8.6 on with at least a third of the largest one's
 memory, read through NVML (`rt/gpus.h`); a `CUDA_VISIBLE_DEVICES` in the environment is the list the numbers count in.
+The engine's devices are in that order, the pipeline's; settings, logs, lane names and the UI have the GPUs' numbers
+(`gpu_no`, `rt/core.h`), and the timeline's rows stay in the pipeline's order.
 
 Sizing at startup: free VRAM per GPU, less `reserve_mib`, capped by `vram_limit_mib` and `expert_mib`; dense
 weights, workspaces and state first; the expert cache gets the rest. `reserve_mib` is by default what the CUDA graphs of
 the GPU's layers may take (`waves` x (32 + 0.36 x `graphs` x layers) MiB; QFN, whose graphs have branches, 0.5 and for an MTP
 chain on the last GPU `waves` x (40 + 12 x `mtp_depth` x (`mtp_chain_streams` - 1)), the streams up to 8; they grew by at
 most 88% of it) and 128 MiB, or
-1 GiB where a display is attached. What is left to auto of `context`, `slots` and `kv_pages` follows from whether the
-whole model fits (`size_state` in `rt/main.cpp`), always with 1 GiB to spare on every GPU:
+1 GiB where a display is attached. With an image model on one of the language model's GPUs a set `reserve_mib` is
+raised to that where it is less: one chosen while the model left room to spare is too small once the image model fills
+the GPU. What is left to auto of `context`, `slots` and `kv_pages` follows from whether the whole model fits
+(`size_state` in `rt/main.cpp`), always with 1 GiB to spare on every GPU:
 
 - **It fits** (a dense model and Inkling must): the longest context of 256K, 192K, 128K, 96K, 64K, 48K and 32K tokens
   (at most the native one) whose pages fit beside 4 slots, 8 from 96K and 16 from 192K; then up to 64 slots while each
@@ -643,8 +708,9 @@ layer (the 35B's blk.40) goes on the last GPU with its experts while it drafts (
 
 - **Residency**: after the split is fixed, each GPU's expert capacity is filled greedily with the hottest experts of
   its layers, from routing counts saved in `expert-stats.bin` (Flash Next's; another model's `expert-stats-<id>.bin`)
-  next to the model, or `stats`; an installed app copies the ones it ships there before QFN first loads,
-  `installer/expert-stats.bin`. Per layer a slab of fixed-size slots (one format per layer), `slot[expert]` and its
+  next to the model, or `stats`; an installed app copies the ones it ships (`installer/`: Flash Next's, the 35B's,
+  DSF's and GLM's) there before the model first loads. Without any, a GPU's layers get the same number of slots each, for
+  their lowest-numbered experts. Per layer a slab of fixed-size slots (one format per layer), `slot[expert]` and its
   device copy `dslot`.
 - **cpu policy** (default): misses compute on the CPU. Residency follows a score per (layer, expert): the CPU time a
   resident copy saves, one read of its weights in every step that uses it plus 0.45 of that per routed row (a
@@ -669,7 +735,7 @@ layer (the 35B's blk.40) goes on the last GPU with its experts while it drafts (
   it, down to 1 GiB, since a snapshot it drops is still on disk), filled by IO reads (`fio::BlobLru`).
   `preload` fills them at startup with the hottest non-resident experts, on their domain's CPUs (first touch); in the
   background its reads wait while a step's are in flight (`reading`), so a prompt that comes meanwhile has the drive.
-  `expert_preload_all` instead loads every bundle into one immutable store (no cache). Under the cpu policy:
+  `expert_preload_all` instead loads every bundle into one immutable store (no cache), on as many threads as IO workers. Under the cpu policy:
   - A miss of a step with prompt tokens evicts the lowest DRAM score (`drec`: the residency score with each step's
     units divided by its 1 + T / 32, so what a copy saves per unit of time), in order from a scan's 32 lowest. A
     prompt chunk uses nearly every expert of a layer, so an LRU cycles through them all; this way a prompt's experts
@@ -723,15 +789,16 @@ their hash (its page key, which also says whether its MTP rows are whole), and s
 with those tokens. Keys are 128 bits, two independent hashes of the tokens (FNV-1a and a multiply-xorshift). A file's
 name says what it holds, `<fingerprint>-<key>.kvp` for a page and `<fingerprint>-<key>-<tokens>[m].kv` for a record
 (m: its MTP rows are whole), so a start lists the folder and opens nothing: the first open of a new file took 6 ms on
-the development PC (later ones 0.04 ms), a minute for 10,000 files. Its header holds the same, which a load checks. Files
-of other names (older versions') are deleted. A snapshot's record holds its tokens, the slot's state (GDN states, conv
+the development PC (later ones 0.04 ms), a minute for 10,000 files. Its header holds the same, which a load checks. The
+folder may hold other files: only files with such a name, or with that header under an older version's, are ever
+deleted. A snapshot's record holds its tokens, the slot's state (GDN states, conv
 tails, n-gram history, DFlash2's ring) and its last, partial page; a page holds every attention layer's K/V rows, the
 MTP layer's and QFN's indexer page; both in layer order (restores under any split). A save copies only the pages not
 stored yet and a restore only those not still in VRAM (section 6.4), so a tool loop's turn moves the slot state (59
 MiB for QFN) and its new pages, not the whole context's KV. Records and pages share a DRAM LRU (`kv_dram_mib`; auto
-gives way to an auto expert DRAM cache, section 6.3) in front of a file each (`kv_dir`, by default `flashbang-kv` in the temporary folder; aged out by `kv_disk_days`,
-`kv_disk_gib`; a save touches the page files it refers to, at most hourly). One worker does the copies and, while no
-copy waits, the file writes. A request resumes from the longest snapshot that is a proper prefix of its prompt.
+gives way to an auto expert DRAM cache, section 6.3) in front of a file each (`kv_dir`, by default `flashbang-kv` in the
+temporary folder; aged out by `kv_disk_days`, `kv_disk_gib`, after a save but at most once a minute; a save touches the
+page files it refers to, at most hourly). One worker does the copies and, while no copy waits, the file writes. A request resumes from the longest snapshot that is a proper prefix of its prompt.
 `kv_fp` (model, formats, MTP, YaRN, layout) is hashed into every key: change it whenever what a page or snapshot holds
 changes. In keys an image's pad tokens stand for a hash of its pixels, and no snapshot ends inside an image. Parking
 uses the same copy path into a host blob that is not indexed; an unpark also takes back the pages that still hold its
@@ -808,7 +875,14 @@ tokens.
 - **Process**: one instance per user (named mutex / file lock); `fe/src/engine.rs` loads, unloads and restarts the
   engine (stop old, then spawn new with a fresh shared-memory session). On Windows the engine runs in a
   kill-on-close Job Object; on Linux with a parent-death signal. Engine settings come from `flashbang.yaml` plus
-  front end arguments after `--`; model, ipc, config and mode belong to the front end.
+  front end arguments after `--`; model, image_model, ipc, config and mode belong to the front end.
+- **Two models**: a language model and an image model (2.8) can be loaded together, or either alone, in one engine:
+  loading or unloading one starts the engine again with the other. `--model` can be given twice, one of each kind;
+  `POST /engine` takes `{"model":<key>}` or `{"image":<key>}`, null to unload that kind's. With the image model alone
+  the requests for text are refused (503).
+- **Loading at start**: without `--model` the app starts with no model, or, with `auto_load` on (off by default;
+  Settings page), with those loaded when it last ran (`last` in `desktop.json`, kept when an engine gets ready and
+  when a model is unloaded by hand).
 - **A starting engine**: its stats name the phase of the start (`loading`: reading the weights, uploading experts, ..)
   until its loop runs. Until then the status is `loading` and the dashboard's pill, the Model page and the tray's status
   window show the phase; requests (the test query too) are taken and wait.
@@ -826,14 +900,14 @@ tokens.
   `%LOCALAPPDATA%\Flashbang`, which updates and uninstalls leave alone. The models folder is `models_dir`, else
   `FLASHBANG_MODEL_PATH`, else `.cache/flashbang/models` in the home folder (the engine looks there for a `model`
   given as a file name alone, and the tools default to it). `models_dir` and `kv_dir` (passed to the engine as
-  `--kv-dir`; `/paths`), `port`, `model_alias`, `chat_history` and `chats_dir` (`/server`) are set on the Settings
-  page.
+  `--kv-dir`; `/paths`), `port`, `model_alias`, `image_alias`, `auto_load`, `chat_history` and `chats_dir` (`/server`)
+  are set on the Settings page.
 - **Saved chats** (`fe/src/chats.rs`): while `chat_history` is on (off by default; the Chat and Settings pages switch
   it), the Chat page saves each chat as `<id>.json` in `chats_dir`, else `chats` in the data folder: its
-  options, its messages and their attachments (images as data URLs, text files as text), the whole file written again
-  through a `.part` file after each change. `/chats` lists them (title, time, message count; a JSON file without a
-  `messages` list is not a chat), `/chats/<id>` reads, writes (PUT) and deletes them; ids are letters, digits, `-`
-  and `_`. With history off these refuse (409) and nothing is read or written.
+  options, its messages, their attachments (images as data URLs, text files as text) and the pictures drawn, the whole
+  file written again through a `.part` file after each change. `/chats` lists them (title, time, message count; a JSON
+  file without a `messages` list is not a chat), `/chats/<id>` reads, writes (PUT) and deletes them; ids are letters,
+  digits, `-` and `_`. With history off these refuse (409) and nothing is read or written.
 - **Port**: the API and dashboard are served on 127.0.0.1 at `port` (11434 by default; `--port` overrides it for a
   run). A new port from the Settings page is bound at once (or refused, if it is taken), the old listener closes and
   finishes its requests in flight, and the page moves to the new one; under `--port` it is only saved.
@@ -856,11 +930,13 @@ tokens.
   record it missed, oldest first) and an overwriting 256-slot journal for EVENTS and STEP; neither blocks the engine. Frames are `u32 length | u16 type | u16 flags | payload`.
   A full reply ring fails the session rather than losing tokens.
 - **Frames** (`rt/net.h`): front end -> engine `submit` (id, sampling, stops, prompt ids, images, cache points,
-  minimum new tokens, penalties, logit bias), `cancel`, `set`, `heap`, `tensor`. Engine -> front end `hello`
+  minimum new tokens, penalties, logit bias), `image` (id, size, steps, previews, seed, prompt ids), `cancel`, `set`,
+  `heap`, `tensor`. Engine -> front end `hello`
   (telemetry rows, slots, pages, context, split, vision, MTP streams, model path, memory and tensor catalogs),
   `events` (32-byte spans; QFN's two `experts` rows hold zero-length marks: a batch of misses reaching the CPU, aux
   its experts, and a promotion plan's slot-map patch on a GPU, aux its swaps), `stats` (250 ms JSON, with expert
-  misses and promotions a second; Windows: each GPU's WDDM budget and usage), `mem`, `step`, `seq`, `config`, `tokens`, `heap`, `tensor`.
+  misses and promotions a second; Windows: each GPU's WDDM budget and usage), `mem`, `step`, `seq`, `config`,
+  `tokens`, `heap`, `tensor`, `picture` (an image's step done, or a preview's or the picture's RGB, 1 MiB a frame).
 - **Sampling is in the engine** (logits never leave it): bias, penalties, minimum-token stop masking, temperature,
   top-k, min-p, top-p (`Seq::adjust`, `Model::sample`; QFN's candidate rows `Model::sample_cand`, 3.4).
 - **API** (`fe/src/http.rs`, `api.rs`, `text.rs`): `/v1/chat/completions` (streaming, reasoning as
@@ -882,8 +958,16 @@ tokens.
   `/server`, `/restart`, `/snapshot`, `/heap`, `/tensor`, `/test`, `/speed-test`, `/ws` (telemetry for the UI),
   `/chats` (saved chats, above), `/chat/tokens` (a chat request's prompt tokens, its images' included, and the
   context: the Chat page's meter); any other path is a JSON 404 naming it. No grammar constraints, logprobs or `n > 1`. `/v1/models` lists the loaded package's name and `model_alias`
-  (`current` by default, empty for none), which names whichever model is loaded; a request's `model` selects
+  (`local-model` by default, empty for none), which names whichever model is loaded; a request's `model` selects
   nothing, every request goes to the loaded model, and replies carry its name.
+- **Images API** (`fe/src/images.rs`): `/v1/images/generations` on the image model. `size` `<w>x<h>` (multiples of 16
+  from 64 to 8192, up to `image_max_mp`) or auto, `n` up to 10 (one after the other), `quality` low, medium or high (4,
+  8 or 16 steps; auto: the model's, 16), `output_format` png, jpeg or webp with `output_compression` (webp: lossless),
+  `response_format` b64_json or url (a data: URL), `stream` with `partial_images` (up to 3: the picture as far as it
+  is). Beyond OpenAI's: `steps` (1 - 100), `seed` (an image's comes back with it; the same one gives the same
+  picture), and with `progress` true a stream has an `image_generation.progress` event a step. A transparent
+  background is refused, and `/v1/images/edits` is not there. `/v1/models` lists the image model after the language
+  model, and `image_alias` (`local-diffusion` by default, empty for none), which names whichever image model is loaded.
 - **Reasoning budget** (`api::reasoning_budget`, `Seq::think`): a share of the output limit by reasoning effort (the
   `reasoning_budget` settings), or a request's `reasoning_budget_tokens` as in llama.cpp. Past it, at the end of a
   character, the engine forces a close in the model's voice and `</think>` instead of samples, so the turn still
@@ -907,18 +991,27 @@ tokens.
   embedding, SwiGLU clamped at 10; q8_0 weights made f16 when placed), a 2 x 2 merge and a clamped SwiGLU MLP to 4096.
 - **UI** (`ui/`, plain JS modules, Canvas 2D / WebGL 2, no build step; the front end embeds the files at build
   time): timeline of every lane, the experts' marks and the KV store's copies and files, load strip (right-click: the
-  pinned category, the span), KV page table (the first 1024 pages, widened while higher ones are in use or kept;
-  "full width" hides it and the load strip), streams (token bands or 80x25 consoles), Memory page (bars; redrawn once a
-  second, and when a memory report arrives), Model (the loaded model's settings, section 10; a row per model with a
-  cell per package: size colored by fit, installed, loaded (lit) or a download's progress; the selected package's details and
-  actions: download, cancel, resume, load, unload, reload, delete, the one a click on a cell asks for next pulsing;
-  updates), Tensors (tensor viewer), Chat (below),
-  Settings (the machine's and the server's, section 10). While settings wait for a restart, or the engine stopped, the
-  header has Restart engine on every page. During startup the
-  conductor keeps the telemetry going while a helper thread runs the long phases (`expert_preload_all`'s reads, a
-  span per expert on the IO rows; building the stages), so the timeline moves. Telemetry arrives batched over
-  `/ws?batch=1`; a browser that connects gets the latest machine metrics, hello, memory report, stats and settings,
-  in that order (the metrics are sampled only while a browser watches, so they can be the oldest).
+  pinned category, the span), expert cache miss heatmap (a mixture of experts' only: a row per layer, a column per step of a
+  wave, so it stands still while nothing runs; black when every expert the step used was in VRAM, else a black body's
+  colors by how many missed, red to bluish white, on a log scale; hidden with the upload policies, whose misses send no
+  marks), KV page table (the first 1024 pages, widened while higher ones are in use or kept); these three roll up to
+  their headers, and "full width" hides them; streams (token bands or 80x25 consoles, and the images being made: their
+  steps and a thumbnail of each picture that goes to the client, its previews and the finished one, which stays 15 s),
+  the status panel (tokens / s over the last second, or half of it after a jump; the speed record is the highest that
+  showed, kept in the browser until Reset), Memory page (bars; redrawn once a
+  second, and when a memory report arrives), Model (what is loaded, why it stopped or what waits for a restart; the
+  language models, then the loaded one's settings, section 10; the image models, then the loaded one's: a row per
+  model with a cell per package: size colored by fit, installed, loaded (lit) or a download's progress; beside each
+  list its selected package's details and actions: download, cancel, resume, load, unload, reload, delete, the one a
+  click on a cell asks for next pulsing; updates), Tensors (tensor viewer), Chat (below), Settings (the machine's and
+  the server's, section 10). While settings wait for a restart, or the engine stopped, the header has Restart engine
+  on every page; it also has Test query (`/test`: a story of 600 tokens), Test prefill (`{"prefill":true}`: up to 32K
+  tokens of this file, which no cache has or keeps, for one token, or 30 s of it) and Test image (`{"image":true}`: a
+  512 x 512 cat, its coat, scene and style drawn by lot). During startup the conductor keeps the telemetry going while
+  a helper thread runs the long phases (`expert_preload_all`'s reads, a span per expert on the IO rows; building the
+  stages), so the timeline moves. Telemetry arrives batched over `/ws?batch=1`; a browser that connects gets the
+  latest machine metrics, hello, memory report, stats and settings, in that order (the metrics are sampled only while
+  a browser watches, so they can be the oldest).
 - **Chat page** (`ui/chat.js`, `ui/markdown.js`): a conversation with the loaded model over `/v1/chat/completions`
   (streamed; Stop drops the request, which cancels it), for quick questions and to see that a model works. Each chat
   has its own system prompt, reasoning effort and temperature. Attachments, by the button, pasting or dropping: PNG,
@@ -928,14 +1021,19 @@ tokens.
   gives the model, tokens, tokens / s and the time to the first token. Any message can be deleted (with undo) and the
   last one regenerated or answered. The context meter is `/chat/tokens` of the conversation as the next request would
   send it (smaller than the last reply's usage when the template drops earlier turns' reasoning), plus the reply's
-  tokens while it streams. Saved chats: above.
+  tokens while it streams. Saved chats: above. With an image model loaded the requests carry a tool, `generate_image` (a
+  prompt and a shape: square, landscape, portrait, wide, tall, of 1 megapixel or `image_max_mp`): the page sends each
+  call to `/v1/images/generations`, shows its steps and previews, then the picture, and tells the model for its next
+  message, up to 4 rounds a reply. In later requests a picture is its tool call, or a line of text while no image
+  model is loaded. An image model alone draws each message as it is written.
 - **Tray** (`fe/src/desktop/windows.rs`, Windows): a menu that loads the installed packages that have loaded here
-  before (`loaded` in `desktop.json`, kept when one first gets ready) and opens the dashboard's Model page for the
-  others (and an update when there is one), and a status window with the last 10 s of tokens / s, expert cache hits
-  and MTP drafts kept, a download's progress, or with nothing installed the package to start with (it opens by itself
-  then). Its Model button offers the same packages, the Model page and cancelling a download (with none of those but
-  the page, it opens the page); its Dashboard button brings forward a browser window whose active tab is the
-  dashboard (by title), else searches the browsers' tab strips (not their pages, at most 1.5 s), else opens a new tab.
+  before (`loaded` in `desktop.json`, kept when one first gets ready), unloads either kind, and opens the dashboard's
+  Model page for the others (and an update when there is one), and a status window with the last 10 s of tokens / s,
+  expert cache hits and MTP drafts kept, a download's progress, or with nothing installed the package to start with
+  (it opens by itself then). Its Model button offers the same packages, the Model page and cancelling a download (with
+  none of those but the page, it opens the page); its Dashboard button brings forward a browser window whose active
+  tab is the dashboard (by title), else searches the browsers' tab strips (not their pages, at most 1.5 s), else opens
+  a new tab.
 
 ## 10. Settings (`rt/config.h`)
 
@@ -947,16 +1045,17 @@ setting at its default, the model's own (`model/*.h`) included, stays commented 
 restarts the engine; one changed back no longer waits for it). Every setting's help text is in the table in
 `rt/config.h`.
 
-The UI (`ui/settings.js`) has the per-model settings on the Model page, above the models while one is loaded, loading
-or stopped: a switch and a VRAM budget per GPU, the layer split, context, KV cache, streams, formats, drafts, images,
-the abliteration and the RAM caches, with scheduling, drafting and long context folded below. The Settings page has the rest: server,
-folders, CPU, prompt cache, serving, and the command line that starts the app with the values shown (every setting, or
-those changed; `/server` gives the executable). A setting at its default shows as Auto, with what it came to (choosing
-Auto writes the default, which the file keeps commented out), and restart settings are marked. `expert_policy` and its
-upload settings, `prefill_budget`, `prefill_workers`, `prefill_overlap`, `promote`, `sample_candidates`,
-`reserve_mib`, `poll_spin_us`, `poll_max_us`, `stats` and `yarn_original` are only in the file and on the command
-line. Where one is not at its default, its page lists it with a button to
-put it back.
+The UI (`ui/settings.js`) has the per-model settings on the Model page, under the language models while one is loaded,
+loading or stopped: a switch and a VRAM budget per GPU, the layer split, context, KV cache, streams, formats, drafts,
+image input, the abliteration (Refusal override) and the RAM caches, with scheduling, drafting and long context folded
+below; and under the image models the loaded one's (its GPU, its share beside replies, the largest picture). The
+Settings page has the rest: server, loading at
+start, folders, CPU, prompt cache, serving, and the command line that starts the app with the values shown (every
+setting, or those changed; `/server` gives the executable). A setting at its default shows as Auto, with what it came
+to (choosing Auto writes the default, which the file keeps commented out), and restart settings are marked.
+`expert_policy` and its upload settings, `prefill_budget`, `prefill_workers`, `prefill_overlap`, `promote`,
+`sample_candidates`, `reserve_mib`, `poll_spin_us`, `poll_max_us`, `stats` and `yarn_original` are only in the file
+and on the command line. Where one is not at its default, its page lists it with a button to put it back.
 
 Per model: a section at the end of the file, named by the model's id (`qfn:`, `27b:`, `9b:`, model/models.h), holds
 its own values over the shared ones (indented `key: value` lines). The engine finds it by the package's file name

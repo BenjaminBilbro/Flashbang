@@ -1,5 +1,5 @@
 // Flashbang engine: startup, the conductor loop, and the test / bench modes (RUNTIME.md).
-//   flashbang [--mode serve|test|bench|kbench|vision|histograms|models|settings] [--config <file>] [--<setting> <value> ...]
+//   flashbang [--mode serve|test|bench|kbench|vision|image|histograms|models|settings] [--config <file>] [--<setting> <value> ...]
 //   settings: rt/config.h (the file, the UI's Settings page, or --<setting> on the command line)
 //   test:   [--golden <golden.txt>] [--incr 1] [--batch N]
 //           argmax agreement with reference goldens: teacher-forced in one step per case, or with --incr 1 / --batch N
@@ -12,6 +12,7 @@
 //   kbench: [--op all|list|<op,...>] [--T 1,8,256] [--reps 20] [--pos 2048] [--json <file>] [--graph 0|1] [--cold 0|1]
 //           GPU ops one at a time on the model's weights
 //   vision: --image <file: int32 width, height, then RGB bytes> -> <file>.f32, the encoder's embeddings
+//   image:  --image_model <package> --image <file: width, height, steps, previews, seed and the prompt's tokens> -> <file>.ppm
 //   histograms: every tensor's sorted values, a JSON line each (tool/histograms.py)
 //   models: the supported models as JSON (the front end's list); the only argument
 //   settings: [--set <{"key":"value", ...}>] the front end's Settings page while no engine runs: saves the changes as the
@@ -35,6 +36,7 @@
 #include "config.h"
 #include "gpus.h"
 #include "net.h"
+#include "imager.h"
 #include "inspect.h"
 #include "../model/models.h"
 #include <algorithm>
@@ -258,6 +260,16 @@ static string hello_json(const string& mode, const string& extra) {
     char tail[160];
     snprintf(tail, sizeof(tail), "],\"now\":%llu,\"mode\":\"%s\"", (unsigned long long)now_ns(), mode.c_str());
     return j + tail + extra + "}";
+}
+
+// a device for the hello's memory record: available its VRAM free at the start
+static string device_json(int d, size_t available) {
+    cudaDeviceProp prop;
+    char bus[32] = {};
+    CK(cudaGetDeviceProperties(&prop, d));
+    CK(cudaDeviceGetPCIBusId(bus, sizeof(bus), d));
+    return string("{\"name\":\"") + Config::esc(prop.name) + "\",\"gpu\":" + to_string(gpu_no(d)) + ",\"pci\":\"" + bus +
+           "\",\"total\":" + to_string(prop.totalGlobalMem) + ",\"available\":" + to_string(available) + "}";
 }
 
 // telemetry frames, stats and step accounting; polled by the conductor
@@ -568,6 +580,120 @@ struct Request {
     uint64_t client = 0;
 };
 
+// --mode serve with an image model alone: one GPU lane, and the conductor's loop without sequences
+static int serve_images(Config& cfg, img::Model& m, const string& image_json, size_t available, const string& trace) {
+    Spaces spaces;
+    Space* vram = spaces.add(gpu_name(0) + " image", 0, m.bytes());
+    Space* host = spaces.add("image host", -1, m.host_bytes());
+
+    Net net;
+    Pump pump(net);
+    pump.crow = g_tel.add_row("conductor", "host");
+    GpuLane lane(0, 0, [](GpuLane&) { cu_init(); });
+    CpuLane io(1, "IO", 1);
+    img::Imager imager{ m, &lane, &io, net };
+    auto settings = [&] {
+        lane.poll_max_us = cfg.i("poll_max_us");
+        lane.poll_spin_us = cfg.i("poll_spin_us");
+    };
+    settings();
+    name_thread("conductor");
+    if (!trace.empty())
+        pump.trace_open(trace);
+    WddmBudget wddm;
+    wddm.init(1);
+    pump.wddm_stats = [&] { return wddm.json(); };
+
+    mutex mu;   // guards the next four, written by the link's reader thread
+    vector<shared_ptr<img::Task>> requests;
+    vector<pair<uint64_t, uint32_t>> cancels;
+    vector<string> sets;
+    string cfg_json = cfg.json();
+    atomic<bool> heap_req{ false };
+    net.on_msg = [&](uint16_t ty, string p) {
+        heap_req = heap_req || ty == F_HEAP;
+        lock_guard l(mu);
+        if (ty == F_IMAGE) {
+            if (auto t = img::request(p, net.client))
+                requests.push_back(std::move(t));
+        } else if (ty == F_CANCEL && p.size() >= 4) {
+            cancels.push_back({ net.client, *(const uint32_t*)p.data() });
+        } else if (ty == F_SET) {
+            sets.push_back(p);
+        }
+
+        g_inbox.wake();
+    };
+
+    net.on_disconnect = [] { g_inbox.wake(); };
+    const string hello = hello_json("serve", ",\"slots\":0,\"gpus\":0,\"model\":\"\"" + image_json + ",\"memory\":{\"kind\":\"image\",\"devices\":[" +
+                                                 device_json(0, available) + "],\"expert_bytes\":0,\"ngram_bytes\":0,\"layer_experts\":0}");
+    net.hello = [&] {
+        lock_guard l(mu);
+        const string mem = spaces.json();
+        return frame(F_HELLO, hello.data(), hello.size()) + frame(F_MEM, mem.data(), mem.size()) + frame(F_CONFIG, cfg_json.data(), cfg_json.size());
+    };
+    if (!net.start(cfg.s("ipc"))) {
+        fprintf(stderr, "cannot open the front end's session %s\n", cfg.s("ipc").c_str());
+        return 1;
+    }
+
+    const uint64_t t0 = now_ns();
+    pump.phase = "reading the image model";
+    pump.during([&] { m.place(vram, host); });
+    printf("flashbang serve: the image model alone, loaded in %.2f s\n", (now_ns() - t0) / 1e9);
+    pump.note(F_MEM, spaces.json());
+    pump.phase.clear();
+
+    uint32_t next_id = 0;
+    for (;;) {
+        if (heap_req.exchange(false)) {
+            const string js = heap::snapshot();
+            net.send(F_HEAP, js.data(), js.size());
+        }
+
+        vector<string> changes;
+        {
+            lock_guard l(mu);
+            for (auto& t : requests)
+                imager.add(std::move(t));
+            for (auto& [client, id] : cancels)
+                imager.cancel(client, id);
+            requests.clear();
+            cancels.clear();
+            changes.swap(sets);
+        }
+
+        for (auto& js : changes) {
+            bool changed = false;
+            for (auto& [k, v] : parse_flat_json(js)) {
+                Setting* p = cfg.find(k);
+                const string old = p ? p->val : "";
+                changed |= p && cfg.set(k, v, "ui") && p->val != old;
+            }
+
+            if (changed) {
+                cfg.pending(true);
+                cfg.save();
+                settings();
+            }
+            cfg.applied++;
+            const string j = cfg.json();
+            lock_guard l(mu);
+            cfg_json = j;
+            net.send(F_CONFIG, j.data(), j.size());
+        }
+
+        imager.start(next_id);
+        imager.flush();
+        pump.active = imager.step != nullptr;
+        for (Step* s : pump.wait(2)) {
+            imager.done(pump.account(s));
+            delete s;
+        }
+    }
+}
+
 // the registered model a loaded manifest holds (model/models.h): its architecture by its tensors, then its width and layers
 static const ModelInfo* identify(const fbr::Model& m) {
     const fbr::Tensor* embd = m.find("token_embd.weight");
@@ -612,6 +738,18 @@ static string model_path(const string& model) {
     const char* env = getenv("FLASHBANG_MODEL_PATH");
     const fs::path dir = env && *env ? fs::path(env) : fs::path(home ? home : "") / ".cache" / "flashbang" / "models";
     return (dir / model).string();
+}
+
+// of the first n devices the one with the most SMs
+static int most_sms(int n) {
+    int best = 0, most = 0;
+    for (int d = 0; d < n; d++) {
+        int v = 0;
+        cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, d);
+        if (v > most)
+            most = v, best = d;
+    }
+    return best;
 }
 
 // a golden case: a line of golden.txt, "<prompt tokens> <golden tokens> <their ids ...>"
@@ -736,7 +874,7 @@ int main(int argc, char** argv) {
     string mode = "serve";
     string golden;       // test, bench: the golden cases
     string trace_path;   // --trace
-    string image;        // vision: an image (int32 w, h, then RGB bytes)
+    string image;        // vision: an image (int32 w, h, then RGB bytes); image: a request
     bool incr = false;   // test: prefill, then a decode step per golden token
     int batch = 1;       // test: cases at once
     KbenchArgs ka;
@@ -909,6 +1047,9 @@ int main(int argc, char** argv) {
                 gperm.push_back(i);
     }
 
+    const bool images = !cfg.s("image_model").empty() && (mode == "serve" || mode == "image");
+    const bool alone = images && (mode == "image" || cfg.s("model") == "none");   // no language model: only the image model's GPU
+    int extra = 0;   // the devices after the language model's, up to the image model's
     if (!ids.empty()) {
         std::erase_if(gperm, [&](int g) {
             const bool none = g < 0 || g >= (int)ids.size();
@@ -923,6 +1064,18 @@ int main(int argc, char** argv) {
 
         if (auto it = std::find(gperm.begin(), gperm.end(), cfg.i("head_gpu")); it != gperm.end())
             std::rotate(it, it + 1, gperm.end());
+        if (const int g = cfg.i("image_gpu"); images && g >= 0 && g < (int)ids.size() && std::find(gperm.begin(), gperm.end(), g) == gperm.end()) {
+            gperm.push_back(g);
+            extra = 1;
+        }
+        if (alone) {
+            auto at = std::find(gperm.begin(), gperm.end(), cfg.i("image_gpu"));
+            if (at == gperm.end())
+                at = std::max_element(gperm.begin(), gperm.end(), [&](int a, int b) { return gpu_info(a).cores < gpu_info(b).cores; });
+            gperm = { *at };
+            extra = 0;
+        }
+
         string order;
         for (int g : gperm)
             order += (order.empty() ? "" : ",") + ids[g];
@@ -1029,7 +1182,50 @@ int main(int argc, char** argv) {
 
     for (int d = (int)gperm.size(); d < ndev; d++)   // (no NVML: CUDA's list as it is)
         gperm.push_back(d);
-    ndev = std::min(ndev, (int)gperm.size());
+    g_gpus = gperm;
+    ndev = std::min(ndev, (int)gperm.size()) - extra;
+
+    // ---- the image model: beside the language model, or alone (RUNTIME.md 2.8)
+    const ImageInfo* image_info = nullptr;
+    unique_ptr<img::Model> image_model;
+    size_t image_bytes = 0, image_ram = 0, image_free = 0;   // its VRAM and pinned RAM; what was free on its GPU
+    string image_json;                                       // for the hello
+    if (images) {
+        const string path = model_path(cfg.s("image_model"));
+        image_model = img::open(path, direct, image_info);
+        if (!image_model) {
+            fprintf(stderr, "%s: not a supported image model (model/models.h)\n", path.c_str());
+            return 1;
+        }
+
+        image_model->max_px = (int)(std::clamp(atof(cfg.s("image_max_mp").c_str()), 0.25, 4.0) * 1048576);
+        int dev = (int)(std::find(gperm.begin(), gperm.end(), cfg.i("image_gpu")) - gperm.begin());
+        if (dev >= ndev + extra)
+            dev = most_sms(ndev);
+        image_model->dev = dev;
+        image_bytes = image_model->bytes();
+        image_ram = image_model->host_bytes();
+        ram_avail -= std::min(ram_avail, image_ram);
+        size_t total;
+        CK(cudaSetDevice(dev));
+        CK(cudaMemGetInfo(&image_free, &total));
+        CK(cudaSetDevice(0));
+        image_json = ",\"image\":{\"id\":\"" + string(image_info->id) + "\",\"name\":\"" + image_info->name + "\",\"model\":\"" +
+                     std::filesystem::absolute(path).generic_string() + "\",\"gpu\":" + to_string(gpu_no(dev)) + ",\"steps\":" +
+                     to_string(image_info->steps) + ",\"max_pixels\":" + to_string(image_model->max_px) + ",\"max_tokens\":" +
+                     to_string(image_model->max_text) + "}";
+        printf("image model: %s, up to %.2f megapixels, %zu MiB on GPU%d\n", image_info->name, image_model->max_px / 1048576.0, image_bytes >> 20, gpu_no(dev));
+    }
+
+    auto image_on = [&](int d) { return image_model && d == image_model->dev ? image_bytes : 0; };   // its VRAM on device d
+    if (mode == "image")
+        return image_model ? img::test(*image_model, image_info, image) : 1;
+    if (mode == "serve" && cfg.s("model") == "none") {
+        if (image_model)
+            return serve_images(cfg, *image_model, image_json, image_free, trace_path);
+        fprintf(stderr, "neither a model nor an image_model to load\n");
+        return 1;
+    }
 
     if (mode == "kbench") {   // fast startup: a small expert cache, one wave, two slots (for this run only)
         if (expert_mib.empty())
@@ -1108,6 +1304,7 @@ int main(int argc, char** argv) {
         if (ndev > 8) {   // its stages may only start at layers 8, 14, 20, 24, 28, 32 and 36 (DsfArch::cut_ok)
             printf("gpus: DSF runs on 8 of %d GPUs (a stage starts where its layers read no earlier picks)\n", ndev);
             ndev = 8;
+            extra = image_model ? std::max(0, image_model->dev + 1 - ndev) : 0;
         }
         if (cfg.i("waves") <= 0)   // about four steps hide the CPU experts' legs; more cost experts (each wave's workspaces)
             waves = std::max(ndev, std::min(2 * ndev, 4));
@@ -1252,19 +1449,9 @@ int main(int argc, char** argv) {
     size_t vis_bytes = 0;   // its weights and workspace (0: no vision)
     if ((mode == "serve" || mode == "vision") && cfg.b("vision")) {
         const string vp = fbr::model_part(manifest, "vision");
-        auto sms = [](int d) {
-            int v = 0;
-            cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, d);
-            return v;
-        };
-
         venc.dev = (int)(std::find(gperm.begin(), gperm.end(), cfg.i("vision_gpu")) - gperm.begin());
-        if (venc.dev >= ndev) {   // the GPU with the most SMs
-            venc.dev = 0;
-            for (int d = 1; d < ndev; d++)
-                if (sms(d) > sms(venc.dev))
-                    venc.dev = d;
-        }
+        if (venc.dev >= ndev)
+            venc.dev = most_sms(ndev);
 
         venc.max_tok = std::max(8, cfg.i("vision_max_tokens"));
         if (venc.load(vp, direct))
@@ -1275,7 +1462,7 @@ int main(int argc, char** argv) {
         }
 
         printf("vision: %s\n", vis_bytes ? (vp + ", up to " + to_string(venc.max_tok) + " tokens an image, " + to_string(vis_bytes >> 20) +
-                                            " MiB on GPU" + to_string(venc.dev))
+                                            " MiB on " + gpu_name(venc.dev))
                                                .c_str()
                                          : ("no manifest at " + vp + ", images off").c_str());
     }
@@ -1369,15 +1556,18 @@ int main(int argc, char** argv) {
     vector<int> bnd;   // layer ranges, GPU d: bnd[d] to bnd[d + 1] - 1
 
     // GPU d's VRAM outside the arenas: reserve_mib, else room for the graphs of its layers and of QFN's MTP chain (they grew by at
-    // most 88% of this) and the 128 MiB below which none are captured (rt/graphs.h), 1 GiB where a display takes its share
+    // most 88% of this) and the 128 MiB below which none are captured (rt/graphs.h), 1 GiB where a display takes its share. An
+    // image model beside the language model's layers fills GPUs that had room to spare: a reserve_mib set without one is then too
+    // small, so it is at least this
     auto reserve = [&](int d) {
-        if (!reserve_mib.empty())
-            return (int64_t)per_gpu(reserve_mib, d, 0) << 20;
+        const int64_t set = reserve_mib.empty() ? -1 : (int64_t)per_gpu(reserve_mib, d, 0) << 20;
+        if (set >= 0 && (!image_model || extra))
+            return set;
         const bool moe = A::qfn && !dense;
         const int chain =
             moe && has_mtp && qfn::mtp_depth > 1 && bnd[d + 1] == A::NL ? 40 + 12 * qfn::mtp_depth * (std::min(qfn::mtp_chain, 8) - 1) : 0;
         const int graphs = (int)(waves * (32 + (moe ? 0.5 : 0.36) * graph_max * (bnd[d + 1] - bnd[d]) + chain));
-        return (int64_t)(graphs + (gpu_info(gperm[d]).display ? 1024 : 128)) << 20;
+        return std::max(set, (int64_t)(graphs + (gpu_info(gperm[d]).display ? 1024 : 128)) << 20);
     };
     auto usable = [&](int d) {   // its free VRAM less the reserve, within its limit
         const int64_t f = (int64_t)freeb[d] - reserve(d), lim = (int64_t)per_gpu(vram_limit, d, 0) << 20;
@@ -1393,13 +1583,14 @@ int main(int argc, char** argv) {
         size_t f = SIZE_MAX;
         for (int d = 0; d < ndev; d++) {
             const int lim = per_gpu(vram_limit, d, 0);
-            f = std::min(f, lim > 0 ? std::min(freeb[d], (size_t)lim << 20) : freeb[d]);
+            const size_t n = lim > 0 ? std::min(freeb[d], (size_t)lim << 20) : freeb[d];
+            f = std::min(f, n - std::min(n, image_on(d)));
         }
 
         return (int)std::clamp<size_t>(f / 8 / per, 2, 32);
     };
 
-    // the layer ranges from the split setting (each GPU's first layer after GPU0's), else in proportion to the GPUs' speed, layer
+    // the layer ranges from the split setting (each GPU's first layer after the first one's), else in proportion to the GPUs' speed, layer
     // l counting as cost[l] and the head as hl layers on the last
     vector<double> gemv_ms(ndev, 1.0);   // per GPU: the startup GEMV benchmark
     const vector<int> sp = cfg.list("split");
@@ -1436,7 +1627,7 @@ int main(int argc, char** argv) {
     auto ranges = [&] {   // "0-27 on GPU0, 28-47 on GPU1"
         string r;
         for (int d = 0; d < ndev; d++)
-            r += (d ? ", " : "") + to_string(bnd[d]) + "-" + to_string(bnd[d + 1] - 1) + " on GPU" + to_string(d);
+            r += (d ? ", " : "") + to_string(bnd[d]) + "-" + to_string(bnd[d + 1] - 1) + " on " + gpu_name(d);
         return r;
     };
 
@@ -1444,7 +1635,7 @@ int main(int argc, char** argv) {
         string r;
         char b[64];
         for (int d = 0; d < ndev; d++) {
-            snprintf(b, sizeof b, "%sGPU%d %.1f us", d ? ", " : "", d, gemv_ms[d] * 1e3);
+            snprintf(b, sizeof b, "%sGPU%d %.1f us", d ? ", " : "", gpu_no(d), gemv_ms[d] * 1e3);
             r += b;
         }
 
@@ -1633,7 +1824,7 @@ int main(int argc, char** argv) {
             m.n2 = n2;
             m.has_mtp = has_mtp && d == ndev - 1;
             m.dvoc = dvoc;
-            int64_t used = waves * m.vram_bytes() + m.state_bytes() + (d == venc.dev ? vis_bytes : 0);
+            int64_t used = waves * m.vram_bytes() + m.state_bytes() + (d == venc.dev ? vis_bytes : 0) + image_on(d);
             for (auto& [name, t] : tc.model.t) {
                 const int l = layer_of(name);
                 if (TensorCache::dense(name) && (l >= 0 ? stage_of(l) : ndev - 1) == d)
@@ -1653,8 +1844,9 @@ int main(int argc, char** argv) {
             missing += std::max<int64_t>(0, -spare(d) - reserve(d));
         if (missing) {   // (the front end shows this line)
             fprintf(stderr, "%s does not fit on %d GPU%s: %.1f GiB short. To free VRAM: a smaller context (the KV cache takes %.1f GiB), fewer "
-                    "slots%s, more GPUs or a smaller quant\n", info->name, ndev, ndev == 1 ? "" : "s", missing / 1073741824.0,
-                    (double)dn::NATT * 2 * dn::AKV * dn::AD * kv_bytes(kvt) * KP * kv_pages() / 1073741824.0, vis_bytes ? ", vision off" : "");
+                    "slots%s%s, more GPUs or a smaller quant\n", info->name, ndev, ndev == 1 ? "" : "s", missing / 1073741824.0,
+                    (double)dn::NATT * 2 * dn::AKV * dn::AD * kv_bytes(kvt) * KP * kv_pages() / 1073741824.0, vis_bytes ? ", vision off" : "",
+                    image_model && !extra ? ", the image model unloaded" : "");
             return 1;
         }
 
@@ -1668,7 +1860,7 @@ int main(int argc, char** argv) {
             host_memory(avail, total);
             for (auto& y : xc.L)
                 all += (size_t)A::NE * y.bytes;
-            if (all + ram_reserve(total) > avail) {
+            if (all + image_ram + ram_reserve(total) > avail) {
                 xc.full = false;
                 printf("expert_preload_all: %.1f GiB of experts do not fit in %.1f GiB of available RAM beside a %.0f GiB reserve; "
                        "a DRAM cache instead\n",
@@ -1717,7 +1909,7 @@ int main(int argc, char** argv) {
             qm.has_mtp = has_mtp && b == A::NL;
             qm.dvoc = dvoc;
             size_t used = waves * qm.vram_bytes() + qm.state_bytes() + (d == ndev - 1 ? dl[A::NL] + spark_gpu + dsf::SNB * 4096 : 0) +
-                          (size_t)A::NL * 4096 + (d == venc.dev ? vis_bytes : 0);
+                          (size_t)A::NL * 4096 + (d == venc.dev ? vis_bytes : 0) + image_on(d);
             for (int l = a; l < b; l++)
                 used += dl[l];
             return usable(d) - (int64_t)used;
@@ -1799,11 +1991,13 @@ int main(int argc, char** argv) {
             }
 
             const double gib = 1073741824.0, kv_b = (double)(A::token_bytes(kvt) * KP + A::page_extra()) * kv_pages();
-            char more[96] = "";
+            char more[160] = "";
             if (vis_bytes)
                 snprintf(more, sizeof more, ", vision off (%.1f GiB)", vis_bytes / gib);
             if (slots > 2)
                 strcat(more, ", fewer slots");
+            if (image_model && !extra)
+                strcat(more, ", the image model unloaded");
             fprintf(stderr, "%s does not fit on %d GPU%s: %d of its %d experts fit, %.1f GiB short (every expert must be on the GPUs). "
                     "To free VRAM: a smaller context (its KV cache takes %.1f GiB)%s, more GPUs or a smaller quant\n",
                     info->name, ndev, ndev == 1 ? "" : "s", xc.resident(), A::NL * A::NE, short_b / gib, kv_b / gib, more);
@@ -1814,7 +2008,7 @@ int main(int argc, char** argv) {
             xc.L[l].gpu = stage_of(l);
         if (spark)
             printf("DSpark: %d of %d experts on GPU%d (%.2f GiB, mtp_expert_mib %d), the rest on the CPU from DRAM (%.2f GiB)\n",
-                   dxc.resident(), dsf::SNB * dsf::SNE, ndev - 1, dxc.bytes_on(ndev - 1) / 1073741824.0, cfg.i("mtp_expert_mib"),
+                   dxc.resident(), dsf::SNB * dsf::SNE, gpu_no(ndev - 1), dxc.bytes_on(ndev - 1) / 1073741824.0, cfg.i("mtp_expert_mib"),
                    spark_bytes() / 1073741824.0);
         const uint64_t tot = xc.total();
         uint64_t hit = 0;
@@ -1867,15 +2061,20 @@ int main(int argc, char** argv) {
         dm.has_mtp = has_mtp && d == ndev - 1;
         const size_t weights = tc.dense_bytes[d] + tc.ents.size() * 64;
         const size_t work = waves * (dense ? dm.vram_bytes() : qm.vram_bytes());
-        vram.push_back(spaces.add("GPU" + to_string(d) + " VRAM", d, weights + work));
-        ss.push_back(spaces.add("GPU" + to_string(d) + " state", d, state_bytes(d)));
+        vram.push_back(spaces.add(gpu_name(d) + " VRAM", d, weights + work));
+        ss.push_back(spaces.add(gpu_name(d) + " state", d, state_bytes(d)));
         if (!dense)
-            xs.push_back(spaces.add("GPU" + to_string(d) + " experts", d, xc.bytes_on(d) + (size_t)A::NL * 4096 + (spark ? dxc.bytes_on(d) + dsf::SNB * 4096 : 0)));
-        graph_memory[d].space = spaces.add("GPU" + to_string(d) + " graphs/driver", d, 0);
+            xs.push_back(spaces.add(gpu_name(d) + " experts", d, xc.bytes_on(d) + (size_t)A::NL * 4096 + (spark ? dxc.bytes_on(d) + dsf::SNB * 4096 : 0)));
+        graph_memory[d].space = spaces.add(gpu_name(d) + " graphs/driver", d, 0);
     }
 
     if (vis_bytes)
-        venc.place(spaces.add("GPU" + to_string(venc.dev) + " vision", venc.dev, vis_bytes));
+        venc.place(spaces.add(gpu_name(venc.dev) + " vision", venc.dev, vis_bytes));
+    Space *image_space = nullptr, *image_host = nullptr;
+    if (image_model) {
+        image_space = spaces.add(gpu_name(image_model->dev) + " image", image_model->dev, image_bytes);
+        image_host = spaces.add("image host", -1, image_ram);
+    }
     CK(cudaSetDevice(0));
     const size_t stage_pinned = dense ? waves * ((ndev - 1) * dn::Model::pinned_bytes(false) + dn::Model::pinned_bytes(true))
                                       : waves * ((ndev - 1) * A::Model::pinned_bytes(false) + A::Model::pinned_bytes(true));
@@ -1921,7 +2120,7 @@ int main(int argc, char** argv) {
     }
 
     vector<unique_ptr<GpuLane>> gl;
-    for (int d = 0; d < ndev; d++)
+    for (int d = 0; d < ndev + extra; d++)
         gl.push_back(make_unique<GpuLane>(d, d, [](GpuLane&) { cu_init(); }));
     if (!dense) {   // between the GPUs' rows and the CPU workers'
         g_tel.xrow = g_tel.add_row("experts misses", "experts");
@@ -1931,15 +2130,16 @@ int main(int argc, char** argv) {
     g_tel.add_row("KV files", "KV");
     vector<GpuLane*> gpu;
     auto lanes = [&] {   // the GPU lanes' live settings
-        for (GpuLane* g : gpu) {
+        for (auto& g : gl) {
             g->poll_max_us = cfg.i("poll_max_us");
             g->poll_spin_us = cfg.i("poll_spin_us");
             g->drafts_first = cfg.i("drafts_first") ? cfg.i("drafts_first") > 0 : A::glm;
+            g->image_share = std::clamp(cfg.i("image_share"), 1, 100);
         }
     };
 
-    for (auto& g : gl)
-        gpu.push_back(g.get());
+    for (int d = 0; d < ndev; d++)
+        gpu.push_back(gl[d].get());
     lanes();
 
     // one pool of CPU workers: queue 0 shared (routing, sampling, dense-model glue), queue 1 + d CPU domain d's experts.
@@ -1959,10 +2159,10 @@ int main(int argc, char** argv) {
     }
 
     cpool.start(1 + (int)dcpus.size(), "CPU");
-    CpuLane cpu(ndev, "CPU", &cpool, 0, workers);
+    CpuLane cpu(ndev + extra, "CPU", &cpool, 0, workers);
     vector<unique_ptr<CpuLane>> dlanes;   // per CPU domain: its queue
     for (size_t d = 0; d < dcpus.size(); d++)
-        dlanes.push_back(make_unique<CpuLane>(ndev + 2 + (int)d, "CPU d" + to_string(d), &cpool, 1 + (int)d, dworkers[d]));
+        dlanes.push_back(make_unique<CpuLane>(ndev + extra + 2 + (int)d, "CPU d" + to_string(d), &cpool, 1 + (int)d, dworkers[d]));
     // the expert DRAM cache: expert_dram_mib, or (-1) every CPU expert as far as the RAM available at the start allows
     // beside the n-gram (a model with a table) and snapshot caches (which fill as they go) and the reserve; an auto
     // snapshot cache makes way for it, down to 1 GiB (a snapshot it drops is still on disk; an expert is read every miss)
@@ -2003,7 +2203,7 @@ int main(int argc, char** argv) {
                    kv_dram() / 1073741824.0);
     }
 
-    CpuLane io(ndev + 1, "IO", cfg.i("io_workers") > 0 ? cfg.i("io_workers") : workers);
+    CpuLane io(ndev + extra + 1, "IO", cfg.i("io_workers") > 0 ? cfg.i("io_workers") : workers);
     xc.io = &io;
     dxc.io = &io;
     pump.pool = &cpool;
@@ -2014,10 +2214,14 @@ int main(int argc, char** argv) {
     pump.slots = slots;
     if (!trace_path.empty())
         pump.trace_open(trace_path);
+    unique_ptr<img::Imager> imager;
+    if (image_model)
+        imager.reset(new img::Imager{ *image_model, gl[image_model->dev].get(), &io, net });
 
     // ---- the front end link: requests, cancels and settings in; hello, telemetry, settings and tokens out
-    mutex rq_mu;                                // guards the next five, written by the link's reader thread
+    mutex rq_mu;                                // guards the next six, written by the link's reader thread
     deque<Request> rq;                          // requests waiting for a slot
+    vector<shared_ptr<img::Task>> image_rq;     // requests for images
     vector<pair<uint64_t, uint32_t>> cancels;   // client and cancelled request id
     vector<string> sets;                        // F_SET bodies from the front end
     atomic<bool> heap_req{ false };
@@ -2111,6 +2315,9 @@ int main(int argc, char** argv) {
             }
 
             rq.push_back(std::move(r));
+        } else if (ty == F_IMAGE && imager) {
+            if (auto t = img::request(p, net.client))
+                image_rq.push_back(std::move(t));
         } else if (ty == F_CANCEL && p.size() >= 4) {
             cancels.push_back({ net.client, u[0] });
         } else if (ty == F_SET) {
@@ -2122,15 +2329,8 @@ int main(int argc, char** argv) {
 
     net.on_disconnect = [] { g_inbox.wake(); };
     string memory_info = ",\"memory\":{\"kind\":\"" + string(dense ? "dense" : A::kind) + "\",\"devices\":[";
-    for (int d = 0; d < ndev; d++) {
-        cudaDeviceProp prop;
-        char bus[32] = {};
-        CK(cudaGetDeviceProperties(&prop, d));
-        CK(cudaDeviceGetPCIBusId(bus, sizeof(bus), d));
-        memory_info += (d ? "," : "") + string("{\"name\":\"") + Config::esc(prop.name) + "\",\"gpu\":" +
-                       to_string(d < (int)gperm.size() ? gperm[d] : d) + ",\"pci\":\"" + bus +
-                       "\",\"total\":" + to_string(prop.totalGlobalMem) + ",\"available\":" + to_string(freeb[d]) + "}";
-    }
+    for (int d = 0; d < ndev + extra; d++)
+        memory_info += (d ? "," : "") + device_json(d, d < ndev ? freeb[d] : image_free);
 
     size_t expert_bytes = 0;
     if (!dense)
@@ -2148,7 +2348,7 @@ int main(int argc, char** argv) {
         return r + "]";
     };
     WddmBudget wddm;
-    wddm.init(ndev);
+    wddm.init(ndev + extra);
     pump.wddm_stats = [&] { return wddm.json(); };
     pump.cache_stats = [&] {
         size_t ng_used, ng_cap, kv_used = 0, kv_cap = 0, ex_cap = 0;
@@ -2202,7 +2402,7 @@ int main(int argc, char** argv) {
         string bounds;
         for (size_t d = 0; d < bnd.size(); d++)
             bounds += (d ? "," : "") + to_string(bnd[d]);
-        const string extra = ",\"slots\":" + to_string(slots) + ",\"kv_pages\":" + to_string(kv_pages()) +
+        const string parts = ",\"slots\":" + to_string(slots) + ",\"kv_pages\":" + to_string(kv_pages()) +
                              ",\"kv_page_tokens\":" + to_string(KP) + ",\"ctx\":" + to_string(qfn::CTX) + ",\"native_ctx\":" + to_string(native) +
                              ",\"kv_token_bytes\":" + to_string(kvtb) + ",\"kv_format\":\"" + kv_name(kvt) +
                              "\",\"state_bytes\":" + to_string(st) + ",\"gpus\":" + to_string(ndev) + ",\"bounds\":[" + bounds + "]" +
@@ -2210,7 +2410,7 @@ int main(int argc, char** argv) {
                              ",\"mtp_streams\":" + to_string(has_mtp || has_df ? mtp_streams() : 0) + ",\"mtp_auto\":" + to_string(auto_depth) + ",\"dflash\":" + to_string(!dfm.empty()) +
                              ",\"model\":\"" +
                              std::filesystem::absolute(manifest).generic_string() + "\"";
-        string j = hello_json(mode, extra + memory_info + tensor_info);
+        string j = hello_json(mode, parts + image_json + memory_info + tensor_info);
         return frame(F_HELLO, j.data(), j.size());
     };
 
@@ -2269,6 +2469,13 @@ int main(int argc, char** argv) {
     uint32_t next_id = 0;   // step ids
     pump.phase = "reading the weights";
     load_weights(tc, spaces, &io, gpu, ring, pump, next_id++);
+    if (image_model) {
+        const uint64_t t0 = now_ns();
+        pump.phase = "reading the image model";
+        pump.during([&] { image_model->place(image_space, image_host); });
+        printf("loaded the image model in %.2f s\n", (now_ns() - t0) / 1e9);
+        pump.note(F_MEM, spaces.json());
+    }
 
     if (!dense && xc.full) {
         const uint64_t t0 = now_ns();
@@ -2313,7 +2520,7 @@ int main(int argc, char** argv) {
             delete sd;
         }
         for (int d = 0; d < ndev; d++)
-            printf("  GPU%d: %.2f GiB of experts (cap %.2f GiB)\n", d, xc.bytes_on(d) / 1073741824.0, cap[d] / 1073741824.0);
+            printf("  GPU%d: %.2f GiB of experts (cap %.2f GiB)\n", gpu_no(d), xc.bytes_on(d) / 1073741824.0, cap[d] / 1073741824.0);
     }
 
     loading->release();
@@ -2401,7 +2608,7 @@ int main(int argc, char** argv) {
                 m.init(vram[d], ss[d], pinned, w ? pipes[0].stages[d] : nullptr);
                 if constexpr (A::qfn)
                     if (xc.upload) {
-                        m.expert_space = spaces.add("GPU" + to_string(d) + " wave " + to_string(w) + " expert staging", -1, 0);
+                        m.expert_space = spaces.add(gpu_name(d) + " wave " + to_string(w) + " expert staging", -1, 0);
                         m.cache_buffers();
                     }
 
@@ -2615,7 +2822,7 @@ int main(int argc, char** argv) {
                 gm.changed = true;
                 printf("graphs: GPU%d prepared %zu plans, %zu executables, %zu events, %.1f MiB observed growth, %.1f MiB free; admission "
                        "sealed%s\n",
-                       d, plans, gm.captured, gpu[d]->event_count.load(), gm.space->used / 1048576.0, after / 1048576.0,
+                       gpu_no(d), plans, gm.captured, gpu[d]->event_count.load(), gm.space->used / 1048576.0, after / 1048576.0,
                        gm.blocked ? " (VRAM limited)" : "");
             };
         }
@@ -3594,7 +3801,7 @@ int main(int argc, char** argv) {
             bool ok = true;
             for (int d = 0; d < ndev; d++) {
                 if (!ss[d]->base && !ss[d]->reserve(state_bytes(d))) {
-                    fprintf(stderr, "reconfigure: no VRAM for the state of %d slots on GPU%d\n", slots, d);
+                    fprintf(stderr, "reconfigure: no VRAM for the state of %d slots on GPU%d\n", slots, gpu_no(d));
                     std::_Exit(1);
                 }
 
@@ -3660,7 +3867,7 @@ int main(int argc, char** argv) {
         pump.slots = slots;
         string resident;
         for (int d = 0; d < ndev; d++)
-            resident += (d ? ", GPU" : "GPU") + to_string(d) + " " + to_string(xc.bytes_on(d) >> 20) + " MiB";
+            resident += (d ? ", " : "") + gpu_name(d) + " " + to_string(xc.bytes_on(d) >> 20) + " MiB";
         printf("reconfigured in %.2f s: %d slots, KV %s, %d experts resident (%s), %zu sequences prefilled again\n", (now_ns() - t0) / 1e9,
                slots, kv_name(kvt).c_str(), xc.resident(), resident.c_str(), act.size());
         publish(true);
@@ -3834,12 +4041,12 @@ int main(int argc, char** argv) {
                    (cpu_seconds() - bench_cpu) / wall, bench_naps / wall, cfg.i("poll_spin_us"), cfg.i("poll_max_us"));
             for (int d = 0; d < ndev; d++) {
                 auto& gm = graph_memory[d];
-                printf("bench: GPU%d graphs %zu, observed graph/driver growth %.1f MiB, direct fallbacks %zu\n", d, gm.captured,
+                printf("bench: GPU%d graphs %zu, observed graph/driver growth %.1f MiB, direct fallbacks %zu\n", gpu_no(d), gm.captured,
                        gm.space->used / 1048576.0, gm.bypassed);
                 size_t free, total;
                 CK(cudaSetDevice(d));
                 CK(cudaMemGetInfo(&free, &total));
-                printf("bench: GPU%d events %zu, device memory change since preparation %+.1f MiB\n", d, gpu[d]->event_count.load(),
+                printf("bench: GPU%d events %zu, device memory change since preparation %+.1f MiB\n", gpu_no(d), gpu[d]->event_count.load(),
                        ((double)gm.free_at_init - free) / 1048576.0);
             }
 
@@ -3948,6 +4155,13 @@ int main(int argc, char** argv) {
                 it = waitq.erase(it);
             }
 
+            if (imager) {
+                for (auto& t : image_rq)
+                    imager->add(std::move(t));
+                image_rq.clear();
+                for (auto& [client, id] : cancels)
+                    imager->cancel(client, id);
+            }
             cancels.clear();
         }
 
@@ -4065,8 +4279,10 @@ int main(int argc, char** argv) {
         bool any = false;
         for (auto& f : fl)
             any |= f.s != nullptr;
-        any |= !vsteps.empty() || pstep;
-        if (!any && reconf_pending && !kv.inflight) {
+        any |= !vsteps.empty() || pstep || (imager && imager->step);
+        // nor a copy under way, or done since the loops above let go of theirs: its slot and pages are the old memory's
+        any |= kv.inflight || !held.empty() || std::any_of(act.begin(), act.end(), [](auto& q) { return q->kv != nullptr; });
+        if (!any && reconf_pending) {
             reconfigure();
             reconf_pending = false;
             for (auto& q : act)   // prefilled again: images a snapshot had covered
@@ -4077,7 +4293,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (!any && edits_pending && !reconf_pending && !kv.inflight) {
+        if (!any && edits_pending && !reconf_pending) {
             switch_edits();
             edits_pending = false;
         }
@@ -4091,15 +4307,23 @@ int main(int argc, char** argv) {
                 next_id++, submit(pstep);
         }
 
+        // the image's next step; its kernels share a GPU of the language model's while that has work
+        if (imager) {
+            imager->lane->shared = !extra && (!act.empty() || !vsteps.empty());
+            if (!reconf_pending && !edits_pending)
+                imager->start(next_id);
+            imager->flush();
+        }
+
         // while some sequence decodes, prompt work on the last prefill_workers CPU workers (else all of them) and at most
-        // prefill_kernels of its kernels in flight on each GPU
+        // prefill_kernels of its kernels in flight on each GPU, as on the GPU an image is made on
         {
             const bool decoding = std::any_of(act.begin(), act.end(), [](auto& q) { return q->pending.empty(); });
             const int c = decoding ? prefill_workers : 0;
             if (c != pool_cap)
                 cpool.cap(pool_cap = c);
             for (GpuLane* g : gpu)
-                g->prompt_cap = decoding ? prefill_kernels : 0;
+                g->prompt_cap = decoding || (imager && imager->step && imager->lane == g) ? prefill_kernels : 0;
         }
 
         // the idle waves, longest idle first, while stage 0 has room for another
@@ -4206,10 +4430,13 @@ int main(int argc, char** argv) {
         for (int w : idle) {
             if (reconf_pending || edits_pending || in_stage0() >= stage0_most())
                 break;
-            if (fl[w].s || std::any_of(act.begin(), act.end(), [&](auto& q) { return q->wave == w; }))
-                continue;   // busy, or a home: its sequences would wait for the chunk
+            if (fl[w].s)
+                continue;
 
             for (qfn::Seq* q : seqs()) {
+                if (std::any_of(act.begin(), act.end(), [&](auto& o) { return o->wave == w && o.get() != q; }))
+                    continue;   // another's home: it would wait for the chunk
+
                 const int at = (int)(q->toks.size() + q->ahead.size());
                 const int room = (int)(q->pages.size() * KP) - at;
                 if (q->fly < 1 || q->fly >= cfg.i("prefill_overlap") || !q->chain || q->pending.empty() || q->kv || q->cancel ||
@@ -4248,6 +4475,12 @@ int main(int argc, char** argv) {
                 delete s;
                 pstep = nullptr;
                 promo_fence = next_id - 1;
+                continue;
+            }
+
+            if (imager && s == imager->step) {
+                imager->done(pump.account(s));
+                delete s;
                 continue;
             }
 
@@ -4323,11 +4556,14 @@ int main(int argc, char** argv) {
                     if (qfn::copy_depth && q->draft >= 0)
                         copy_drafts(q, nsmp, act.size());
                 }
+                if (done)   // dropped: q is gone
+                    continue;
+
                 // the end of its prompt, unless a cache point is a few tokens before it (a chat's generation prompt:
                 // running them again costs a step, a snapshot another copy of the slot's state)
                 const int end = (int)q->toks.size();
                 const bool soon = std::any_of(q->keep.begin(), q->keep.end(), [&](int k) { return k < end && end - k <= 16; });
-                if (!done && g.prompt && !soon && kv_worth(q)) {
+                if (g.prompt && !soon && kv_worth(q)) {
                     q->kv = kv.save(q->slot, q->sbuf, q->pages, q->keyed(q->toks), q->mtp_ok);
                     kv_note(*q->kv, 0);
                 }

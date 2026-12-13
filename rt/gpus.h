@@ -12,6 +12,7 @@ struct Gpu {
     size_t total = 0;       // VRAM
     int cc = 0;             // compute capability, 806 for 8.6
     bool display = false;   // a display is attached
+    unsigned cores = 0;
 };
 
 // empty without NVML
@@ -32,6 +33,7 @@ inline vector<Gpu> list_gpus() {
     auto memory = (int (*)(void*, Memory*))sym("nvmlDeviceGetMemoryInfo");
     auto cc = (int (*)(void*, int*, int*))sym("nvmlDeviceGetCudaComputeCapability");
     auto display = (int (*)(void*, int*))sym("nvmlDeviceGetDisplayActive");
+    auto cores = (int (*)(void*, unsigned*))sym("nvmlDeviceGetNumGpuCores");
     unsigned n = 0;
     if (!init || !count || !handle || !memory || !cc || !display || init() || count(&n))
         return {};
@@ -48,6 +50,8 @@ inline vector<Gpu> list_gpus() {
         cc(h, &major, &minor);
         display(h, &on);
         r[i] = { (size_t)m.total, major * 100 + minor, on != 0 };
+        if (cores)
+            cores(h, &r[i].cores);
     }
 
     return r;

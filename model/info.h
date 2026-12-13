@@ -33,3 +33,19 @@ struct ModelInfo {
     // its own defaults, "key value; ..": over the engine's, under the file's and its section's (rt/config.h)
     const char* defaults = "";
 };
+
+// The engine code that runs an image model
+enum class ImageArch {
+    FLUX3,   // rt/flux.h: a flow-matching transformer over VAE latents, with a language model's layers as the text encoder
+};
+
+// an image model: text to images, beside a language model or alone (rt/image.h)
+struct ImageInfo {
+    const char* id;     // as ModelInfo's
+    const char* name;
+    const char* stem;
+    ImageArch arch;
+    int width;    // the transformer's width
+    int layers;   // its joint blocks
+    int steps;    // denoising steps an image
+};

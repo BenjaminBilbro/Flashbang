@@ -7,7 +7,7 @@ import { st, css, FAMILIES, darker, showTip, nowT, menu } from "./state.js";
 const BIN = 500, AX_W = 40, AX_H = 18, TOP = 4;
 const SPANS = [[15, 5], [30, 10], [60, 15], [120, 30], [300, 60]];   // seconds shown, and between axis labels
 const KEEP = 300000 / BIN + 8;   // bins kept: the longest span
-const STACK = ["glue", "gdn", "experts", "qsa", "edge", "head", "mtp"];   // bottom to top
+const STACK = ["glue", "gdn", "experts", "qsa", "edge", "head", "mtp", "image"];   // bottom to top
 const fams = STACK.map((id) => FAMILIES.find((f) => f.id === id));
 export const LENSES = [{ id: "prefill", name: "prefill" }, { id: "decode", name: "decode" },
   ...FAMILIES.filter((f) => STACK.includes(f.id)).map((f) => ({ id: f.id, get name() { return f.name; } }))];   // the timeline's order
@@ -73,7 +73,7 @@ export function strip(cv, tip, legend, sub) {
   sub.textContent = `last ${fmtSpan(span)} · right-click for options`;
   const lensColor = () => (lens === "prefill" || lens === "decode" ? css("--k-lens") : css(fams.find((f) => f.id === lens).color));
 
-  function makeLegend() {
+  function makeLegend() {   // again after a hello (app.js): images only with an image model
     const sw = (color, text) => {
       const s = document.createElement("span"), i = document.createElement("i");
       i.style.background = color;
@@ -81,7 +81,7 @@ export function strip(cv, tip, legend, sub) {
       return s;
     };
 
-    const items = FAMILIES.filter((f) => STACK.includes(f.id) && f.id !== lens).map((f) => sw(`var(${f.color})`, f.name));   // the timeline's order
+    const items = FAMILIES.filter((f) => STACK.includes(f.id) && f.id !== lens && (f.id !== "image" || st.hello?.image)).map((f) => sw(`var(${f.color})`, f.name));   // the timeline's order
     items.push(sw(lensColor(), lens === "decode" ? "prefill (bottom)" : `pinned: ${LENSES.find((l) => l.id === lens).name}`));
     legend.replaceChildren(...items);
   }
@@ -213,5 +213,5 @@ export function strip(cv, tip, legend, sub) {
     showTip(tip, x, y, `${pct(tot)} busy`, lines, cv.parentElement);
   });
   cv.addEventListener("pointerleave", () => (tip.style.display = "none"));
-  return { resize, draw, pause };
+  return { resize, draw, pause, legend: makeLegend };
 }

@@ -44,6 +44,12 @@ Read README.md for the map, then the RUNTIME.md sections your change touches; TU
 6. Goldens from llama-server (`tool/oracle.py --server`), the three test modes on each quant, bench, then the docs;
    `tool/model_publish.py` uploads the packages and adds them to `fe/catalog.json`.
 
+An image model (RUNTIME.md 2.8): its recipe with `image`, `encoder` and `vae` sources, `model/<name>.h` with an
+`ImageInfo` in `kImageModels`, a tagline in `ui/models.js`; a new architecture an `img::Model` of its own (as
+`rt/flux.h`) and a branch in `img::open`. Keep its pieces near a millisecond: the language model's kernels wait behind
+them. Check it with `--mode image` against its reference (TUNING.md 1), alone and beside a language model. Test images
+are of cats.
+
 ## Traps
 
 - **Windows macros**: short all-caps identifiers collide with `windows.h` (`OUT`, `P`).

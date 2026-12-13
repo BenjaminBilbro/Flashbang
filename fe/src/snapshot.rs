@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{fmt::Write, path::Path, sync::Arc, time::Duration};
 
 pub async fn capture(backend: &Arc<Backend>, root: &Path) -> Result<Value> {
-    let (session, meta) = backend.ready()?;
+    let (session, meta) = backend.up()?;
     {
         let mut state = backend.lock();
         if state.recording.is_some() {

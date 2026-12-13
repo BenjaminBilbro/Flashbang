@@ -49,6 +49,6 @@ pub async fn run(backend: Arc<Backend>) {
             "ram_used":system.total_memory()-system.available_memory(),"ram_total":system.total_memory(),"gpus":gpus,
             "proc_cpu":process.map(|p| p.cpu_usage() / cores as f32).unwrap_or(0.),"proc_rss":process.map(|p| p.memory()).unwrap_or(0),
             "frontend_rss":system.process(frontend).map(|p| p.memory()).unwrap_or(0),
-            "backend":backend.ready().is_ok(),"engine":engine,"telemetry_missed":missed}));
+            "backend":backend.up().is_ok(),"engine":engine,"telemetry_missed":missed}));
     }
 }

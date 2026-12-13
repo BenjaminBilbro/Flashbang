@@ -1,7 +1,8 @@
-// Model page: a row per model with a cell per package (quant: its size, whether it fits this machine, installed,
-// loaded or downloading), and the selected package's details and actions beside them (download with progress, cancel,
-// resume, load / unload / delete; a click on a cell pulses the one it asks for next), from the front end's /catalog. The
-// loaded model's settings above them: settings.js
+// Model page: the language models and, below their settings, the image models: each list a row per model with a cell per
+// package (quant: its size, whether it fits this machine, installed, loaded or downloading), and its selected package's
+// details and actions beside it (download with progress, cancel, resume, load / unload / delete; a click on a cell
+// pulses the one it asks for next), from the front end's /catalog. A language model and an image model can be loaded
+// together. The loaded models' settings under their lists: settings.js
 import { st } from "./state.js";
 
 const ABOUT = {   // a model's tagline and its description
@@ -11,6 +12,7 @@ const ABOUT = {   // a model's tagline and its description
   dsf: ["552B MoE · Engram", "552B MoE with 197B of Engram n-gram tables. Experts that miss VRAM run on the CPU from a DRAM cache in front of the package, so RAM plus VRAM, then the drive, sets its speed."],
   ink: ["26B looped MoE · 3B active", "26B MoE whose middle 12 layers run three times a token, 3B active per token, natively NVFP4. Every expert must be on the GPUs, so its weights must fit in VRAM."],
   "35b": ["35B MoE · 3B active", "35B hybrid MoE, 3B active per token, with a 20B n-gram table read from the drive and RAM. Experts that miss VRAM run on the CPU from RAM, as Flash Next's do, so RAM plus VRAM sets its speed."],
+  flux3k: ["9B image model", "Draws pictures from a prompt of up to about 700 words, in 4 to 16 steps: for the images API, and for the language model on the Chat page when both are loaded. It takes about 5 GiB of VRAM (Q4) from one GPU."],
   glm: ["320B MoE · 18B active", "320B hybrid MoE, 18B active per token. Experts that miss VRAM run on the CPU from RAM, so RAM plus VRAM sets its speed."],
 };
 
@@ -36,16 +38,19 @@ const shown = (p) => p.published || p.installed || again(p) || !!p.job;
 const PULSE = 2700;   // ms the next action pulses after a click on a cell (three beats)
 const fitText = (p) => (p.fits ? (p.moe ? "fits in RAM + VRAM" : "fits in VRAM") : p.moe ? "larger than RAM + VRAM: slower" : "too large for VRAM");
 
-export function modelsView(host) {
-  let data = null, busy = false, message = "", sel = null, picked = false, drawn = "", held = false;
+export function modelsView(...hosts) {   // the language models' section and the image models': a place for the list, one for the details
+  let data = null, busy = false, drawn = "", held = false;
+  let message = "", where = 0;   // an action's error, and the list it is shown in
+  const sel = [null, null], picked = [false, false];   // the selected package of each list, and whether a click chose it
   let pulse = null;   // [the package last clicked, when]
 
   // a redraw replaces the buttons: not between a press and its release, which would lose the click
-  host.addEventListener("pointerdown", () => (held = true));
+  for (const host of hosts) host.addEventListener("pointerdown", () => (held = true));
   window.addEventListener("pointerup", () => { if (held) { held = false; setTimeout(draw); } });
 
-  async function act(fn) {
+  async function act(fn, list) {
     message = "";
+    where = list;
     try { const j = await fn(); if (j?.packages) data = j; } catch (e) { message = e.message; }
     draw();
     refresh();
@@ -76,11 +81,11 @@ export function modelsView(host) {
     return box;
   }
 
-  function button(label, fn, primary, id = label) {
+  function button(label, fn, primary, list = 0) {
     const b = el("button", label);
-    b.id = `mdl-act-${id}`;   // a redraw gives the focus back by it
+    b.id = `mdl-act-${list}-${label}`;   // a redraw gives the focus back by it
     if (primary) b.className = "on";
-    b.onclick = () => act(fn);
+    b.onclick = () => act(fn, list);
     return b;
   }
 
@@ -110,7 +115,7 @@ export function modelsView(host) {
   }
 
   function cell(p) {
-    const on = p.key === sel;
+    const list = +p.image, on = p.key === sel[list];
     const c = el("button", undefined, "mdl-cell" + (p.installed ? " have" : "") + (p.loaded ? " live" : "") + (on ? " sel" : ""));
     c.id = `mdl-${p.key}`;
     c.setAttribute("aria-pressed", String(on));
@@ -120,24 +125,17 @@ export function modelsView(host) {
     if (p.recommended) top.append(el("span", "★", "mdl-star"));
     top.append(el("span", p.size ? gb(p.size) : "—", "mdl-sz" + (p.fits == null ? "" : p.fits ? " ok" : " no")));   // its color: the fit
     c.append(top, state(p));
-    c.onclick = () => { sel = p.key; picked = true; pulse = [p.key, performance.now()]; draw(); };
+    c.onclick = () => { sel[list] = p.key; picked[list] = true; pulse = [p.key, performance.now()]; draw(); };
     return c;
   }
 
-  function models(list, quants) {
-    const card = el("div", undefined, "card"), h = el("div", undefined, "card-h");
-    const rec = data.packages.find((p) => p.recommended);
-    h.append(el("h2", "Models"), el("span", `this PC: ${gib(data.ram)} RAM · ${gib(data.vram)} VRAM`, "sub"));
-    card.append(h, el("div", rec ? `Recommended to start with: ${rec.name}, the largest Qwen3.8 Flash Next package that runs at full speed here.`
-      : "No package of Qwen3.8 Flash Next is in the catalog.", "mdl-lead"));
-    if (data.update) {   // a newer release: its installer replaces the program and starts it again
-      const u = el("div", `Flashbang ${data.update} is available (this is ${data.version}). Updating restarts the app; models and settings stay.`, "mdl-update");
-      u.append(button("Update", () => post("/update", {}), true));
-      card.append(u);
-    }
-    if (message) card.append(el("div", message, "mdl-err"));
-    const rows = el("div", undefined, "mdl-models");
-    rows.style.setProperty("--quants", quants.length);
+  // the quants a list of models ([id, packages]) comes in
+  const quantsOf = (list) => [...new Set(data.packages.map((p) => p.quant))].filter((q) => list.some(([, packages]) => packages.some((p) => p.quant === q && shown(p))));
+
+  // a row per model, with room for as many cells as the longest list's
+  function table(list, columns) {
+    const rows = el("div", undefined, "mdl-models"), quants = quantsOf(list);
+    rows.style.setProperty("--quants", columns);
     for (const [id, packages] of list) {
       const row = el("div", undefined, "mdl-model"), name = el("div", undefined, "mdl-name"), cells = el("div", undefined, "mdl-cells");
       name.append(el("b", packages[0].model_name), el("span", ABOUT[id]?.[0] || ""));
@@ -149,6 +147,21 @@ export function modelsView(host) {
       row.append(name, cells);
       rows.append(row);
     }
+    return rows;
+  }
+
+  function language(list, columns) {
+    const card = el("div", undefined, "card"), h = el("div", undefined, "card-h");
+    const rec = data.packages.find((p) => p.recommended);
+    h.append(el("h2", "Language model"), el("span", `this PC: ${gib(data.ram)} RAM · ${gib(data.vram)} VRAM`, "sub"));
+    card.append(h, el("div", rec ? `Recommended to start with: ${rec.name}, the largest Qwen3.8 Flash Next package that runs at full speed here.`
+      : "No package of Qwen3.8 Flash Next is in the catalog.", "mdl-lead"));
+    if (data.update) {   // a newer release: its installer replaces the program and starts it again
+      const u = el("div", `Flashbang ${data.update} is available (this is ${data.version}). Updating restarts the app; models and settings stay.`, "mdl-update");
+      u.append(button("Update", () => post("/update", {}), true));
+      card.append(u);
+    }
+    if (message && !where) card.append(el("div", message, "mdl-err"));
     const legend = el("div", undefined, "mdl-legend");
     for (const [mark, text] of [[el("span", "GB", "mdl-sz ok"), "runs at full speed here"], [el("span", "GB", "mdl-sz no"), "slower here, or too large"],
       [el("span", "★", "mdl-star"), "recommended"], [el("span", undefined, "mdl-swatch have"), "installed"], [el("span", undefined, "mdl-swatch"), "on the Hub"]]) {
@@ -156,7 +169,16 @@ export function modelsView(host) {
       s.append(mark, text);
       legend.append(s);
     }
-    card.append(rows, legend);
+    card.append(table(list, columns), legend);
+    return card;
+  }
+
+  function images(list, columns) {
+    const card = el("div", undefined, "card"), h = el("div", undefined, "card-h");
+    h.append(el("h2", "Image generation"));
+    card.append(h, el("div", "Runs beside the language model, which can then draw in the chat, or alone.", "mdl-lead"));
+    if (message && where) card.append(el("div", message, "mdl-err"));
+    card.append(table(list, columns));
     return card;
   }
 
@@ -179,27 +201,29 @@ export function modelsView(host) {
     if (p.file) fact("file", p.file);
     card.append(facts);
 
-    const acts = el("div", undefined, "mdl-acts"), notes = [];
-    const loaded = data.packages.find((x) => x.loaded);
+    const acts = el("div", undefined, "mdl-acts"), notes = [], act = (label, fn, primary) => button(label, fn, primary, +p.image);
+    const loaded = data.packages.filter((x) => x.loaded && x !== p), same = loaded.find((x) => x.image === p.image), beside = loaded.find((x) => x.image !== p.image);
+    const load = () => post("/engine", { [p.image ? "image" : "model"]: p.key }), unload = () => post("/engine", { [p.image ? "image" : "model"]: null });
     if (stopped) {
-      acts.append(button("Load again", () => post("/engine", { model: p.key }), true), button("Unload", () => post("/engine", { model: null })));
+      acts.append(act("Load again", load, true), act("Unload", unload));
     } else if (p.loaded) {
-      acts.append(button("Unload", () => post("/engine", { model: null })), button("Reload", () => post("/restart", {})));
+      acts.append(act("Unload", unload), act("Reload", () => post("/restart", {})));
     } else if (p.installed) {
-      acts.append(button("Load", () => post("/engine", { model: p.key }), true),
-        button("Delete", () => confirm(`Delete ${p.file}?`) && post("/catalog", { action: "delete", key: p.key })));
-      if (loaded) notes.push(el("div", `Loading it unloads ${loaded.name}.`, "hint"));
+      acts.append(act("Load", load, true),
+        act("Delete", () => confirm(`Delete ${p.file}?`) && post("/catalog", { action: "delete", key: p.key })));
+      if (same) notes.push(el("div", `Loading it unloads ${same.name}.`, "hint"));
     } else if (running(p)) {
       card.append(progress(p.job));
-      acts.append(button("Cancel", () => post("/catalog", { action: "cancel", key: p.key })));
+      acts.append(act("Cancel", () => post("/catalog", { action: "cancel", key: p.key })));
     } else if (!p.published) {
       notes.push(el("div", "Not published yet.", "hint"));
     } else {
       if (failed(p)) notes.push(el("div", `The download stopped: ${p.job.state}`, "mdl-err"));
-      acts.append(button(again(p) ? "Resume" : "Download", () => post("/catalog", { action: "download", key: p.key }), p.recommended || again(p)));
-      if (again(p)) acts.append(button("Discard", () => post("/catalog", { action: "delete", key: p.key })));
+      acts.append(act(again(p) ? "Resume" : "Download", () => post("/catalog", { action: "download", key: p.key }), p.recommended || again(p)));
+      if (again(p)) acts.append(act("Discard", () => post("/catalog", { action: "delete", key: p.key })));
       else if (p.size && data.free < p.size) notes.push(el("div", `It needs ${gb(p.size)} free; the models folder has ${gb(data.free)}.`, "warn"));
     }
+    if (beside && (p.loaded || p.installed)) notes.push(el("div", `${p.loaded ? "Unloading" : "Loading"} it starts ${beside.name} again: the engine divides the memory between the two.`, "hint"));
     card.append(...notes);
     const go = acts.firstChild, since = pulse?.[0] === p.key ? performance.now() - pulse[1] : PULSE;   // what the click asks for next
     if (go && !p.loaded && !running(p) && since < PULSE) {
@@ -212,27 +236,32 @@ export function modelsView(host) {
 
   function draw() {
     if (!data) {
-      host.replaceChildren(el("div", "Reading the model catalog…", "card"));
+      hosts[0].querySelector(".mdl-list").replaceChildren(el("div", "Reading the model catalog…", "card"));
       return;
     }
-    const visible = data.packages.filter(shown);
     // until one is picked: the loaded package, a download, the recommended one, an installed one
-    if (!picked || !visible.some((p) => p.key === sel))
-      sel = (visible.find((p) => p.loaded) || visible.find(running) || visible.find((p) => p.recommended) || visible.find((p) => p.installed) || visible[0])?.key;
+    const lists = [false, true].map((image) => data.packages.filter((p) => p.image === image && shown(p)));
+    lists.forEach((list, i) => {
+      if (!picked[i] || !list.some((p) => p.key === sel[i]))
+        sel[i] = (list.find((p) => p.loaded) || list.find(running) || list.find((p) => p.recommended) || list.find((p) => p.installed) || list[0])?.key;
+    });
     const key = JSON.stringify([data, sel, pulse, message, st.sys?.engine?.status, st.sys?.engine?.error]);
     if (held || key === drawn) return;
     drawn = key;
-    const groups = new Map(), quants = [...new Set(data.packages.map((p) => p.quant))].filter((q) => visible.some((p) => p.quant === q));
+    const groups = new Map();
     for (const p of data.packages) {
       if (!groups.has(p.model)) groups.set(p.model, []);
       groups.get(p.model).push(p);
     }
-    const list = [...groups].filter(([, packages]) => packages.some(shown));
-    const focus = host.contains(document.activeElement) ? document.activeElement.id : "";
-    const layout = el("div", undefined, "mdl-layout"), p = visible.find((x) => x.key === sel);
-    layout.append(models(list, quants));
-    if (p) layout.append(detail(p));
-    host.replaceChildren(layout);
+    const list = [...groups].filter(([, packages]) => packages.some(shown)), draws = list.filter(([, packages]) => packages[0].image), talks = list.filter((x) => !draws.includes(x));
+    const focus = hosts.some((host) => host.contains(document.activeElement)) ? document.activeElement.id : "";
+    const columns = Math.max(quantsOf(talks).length, quantsOf(draws).length);
+    [language(talks, columns), images(draws, columns)].forEach((card, i) => {
+      const p = lists[i].find((x) => x.key === sel[i]);
+      hosts[i].querySelector(".mdl-list").replaceChildren(card);
+      hosts[i].querySelector(".mdl-details").replaceChildren(...(p ? [detail(p)] : []));
+    });
+    hosts[1].hidden = !draws.length;
     if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
   }
 

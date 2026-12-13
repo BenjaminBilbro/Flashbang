@@ -431,6 +431,7 @@ struct GpuLane : Lane {
     deque<Job*> q;                 // ready jobs
     deque<Job*> fl[3];             // per stream: launched jobs, not seen finished yet
     uint64_t last_end[3] = {};     // per stream: the end of the last job seen finished
+    double pace[3] = {};           // per stream: the fastest large copy's ns a byte (0: none seen)
     cudaStream_t s[3] = {};        // compute, h2d, d2h
     cudaStream_t scal = nullptr;   // the clock reference's stream
     mutex pmu;                     // guards pool
@@ -441,6 +442,14 @@ struct GpuLane : Lane {
     int row0 = 0;   // the compute stream's telemetry row (h2d, d2h follow)
     atomic<int> prompt_cap{ 0 };   // prompt work's compute jobs in flight at most (0: any; prefill_kernels while some stream decodes)
     int prompt_runs = 0;           // prompt work's compute jobs launched and not finished
+    // an image model's kernels (RUNTIME.md 2.8): alone three are in flight; beside the language model's (shared) they get image_share
+    // percent of the time, at most 10 ms of it saved up
+    atomic<int> image_share{ 25 };
+    atomic<bool> shared{ false };
+    int image_runs = 0;        // launched and not finished
+    double image_ns = 0;       // the time they have (ns), counted until image_t
+    uint64_t image_t = 0;
+    double image_piece = 1e6;  // about what one takes
     atomic<bool> drafts_first{ false };   // a step's draft pass goes before later steps' layers, which wait while it samples
     Step* held = nullptr;                 // the step they wait for
     atomic<bool> ready{ false };
@@ -459,7 +468,7 @@ struct GpuLane : Lane {
     GpuLane(int id_, int dev, function<void(GpuLane&)> init_fn) : init(std::move(init_fn)) {
         id = id_;
         device = dev;
-        name = "GPU" + to_string(dev);
+        name = gpu_name(dev);
         row0 = g_tel.add_row(name + " compute", name);
         g_tel.add_row(name + " h2d", name);
         g_tel.add_row(name + " d2h", name);
@@ -595,18 +604,28 @@ struct GpuLane : Lane {
                 // pipeline over the stages instead of moving through them as a convoy. Prompt work (steps with prompt
                 // tokens, as in the CPU pool) keeps at most prompt_cap compute jobs in flight, so a decoding step's
                 // next kernel waits behind that many of a prompt's kernels rather than its queued layers. While a step
-                // samples for its draft pass (held), later steps' layers wait: launched, they would all run before it
+                // samples for its draft pass (held), later steps' layers wait: launched, they would all run before it.
+                // An image's kernel goes first when it is due, else not at all
                 Job* j = nullptr;
                 {
                     lock_guard l(mu);
                     const int cap = prompt_cap.load(std::memory_order_relaxed);
                     const bool hold = cap > 0 && prompt_runs >= cap;
-                    auto it = q.end();
+                    auto it = q.end(), im = q.end();
                     for (auto i = q.begin(); i != q.end(); ++i) {
+                        if (image(*i)) {
+                            if (im == q.end())
+                                im = i;
+                            continue;
+                        }
+
                         const bool wait = (*i)->stream == 0 && ((hold && prompt(*i)) || (held && (*i)->st->id > held->id));
                         if (!wait && (it == q.end() || (*i)->st->id < (*it)->st->id))
                             it = i;
                     }
+
+                    if (im != q.end() && !held && image_due())
+                        it = im;
                     if (it != q.end()) {
                         j = *it;
                         q.erase(it);
@@ -640,7 +659,7 @@ struct GpuLane : Lane {
                     std::this_thread::yield();
                     misses = 1;
                 } else {
-                    nap(std::min(mx, 1 << std::min(misses - 2, 12)));
+                    nap(std::min(mx, 1 << std::clamp(misses - 2, 0, 12)));
                 }
             } else {
                 misses = 0;
@@ -660,6 +679,7 @@ struct GpuLane : Lane {
         // streams is the same within noise as with events only where the host or another stream needs one)
         j->ev[1] = take();
         prompt_runs += prompt(j) && k == 0;
+        image_runs += image(j);
         if (j->hold)
             held = j->hold == 1 && drafts_first ? j->st : nullptr;
         j->t_start = now_ns();   // its submission; finish infers the start
@@ -686,10 +706,43 @@ struct GpuLane : Lane {
         j->t_end = event_ns(j->ev[1]);
         j->t_start = std::min(t0, j->t_end);
         last_end[k] = j->t_end;
+
+        // a handoff between GPUs can wait in the driver behind the kernels launched before it: its start is its end less
+        // what its size takes, 20 us and the pace of the fastest one or weight upload (an event ahead of it would tell,
+        // but makes the small copies wait too)
+        if (k && j->aux >= 1 << 20 && (j->what == C_RESIDUAL || j->what == C_WEIGHTS)) {
+            const double p = (double)(j->t_end - j->t_start) / j->aux;
+            if (p > 1.0 / 64 && (!pace[k] || p < pace[k]))   // (no link moves 64 GB/s)
+                pace[k] = p;
+        }
+        if (k && j->what == C_RESIDUAL && pace[k])
+            j->t_start = std::max(j->t_start, j->t_end - (uint64_t)(20000 + j->aux * pace[k]));
+
         prompt_runs -= prompt(j) && k == 0;
+        if (image(j)) {
+            const double ns = (double)(j->t_end - j->t_start);
+            image_runs--;
+            image_ns -= ns;
+            image_piece += (ns - image_piece) / 16;
+        }
+
         g_tel.emit({ j->t_start, j->t_end, j->st->id, j->aux, (uint16_t)(row0 + k), j->kind, j->wave, j->layer, (uint16_t)(j->what << 8) });
         complete(j);
     }
 
     static bool prompt(const Job* j) { return j->st && j->st->prefill > 0; }
+    static bool image(const Job* j) { return j->stream == 0 && j->kind >= K_ITEXT && j->kind <= K_DECODE; }
+
+    bool image_due() {
+        const uint64_t t = now_ns();
+        if (!shared) {
+            image_ns = 0;
+            image_t = t;
+            return image_runs < 3;
+        }
+
+        image_ns = std::min(1e7, image_ns + (t - image_t) * (image_share / 100.0));
+        image_t = t;
+        return image_ns > image_runs * image_piece;
+    }
 };

@@ -2,6 +2,7 @@ export const MiB = 2 ** 20, GiB = 2 ** 30;
 export const list = (v) => String(v || "").split(",").filter((s) => s.trim()).map(Number);
 export const perGPU = (v, d, fallback = 0) => { const a = list(v); return a[Math.min(d, a.length - 1)] ?? fallback; };
 export const gpuOf = (h, d) => h.memory?.devices?.[d]?.gpu ?? d;   // engine device d's GPU number (head_gpu reorders devices)
+export const layerSplit = (h) => (h.bounds || []).slice(1).map((b, d) => `${h.gpus > 1 ? `GPU${gpuOf(h, d)}\u00a0` : ""}${h.bounds[d]}–${b - 1}`).join(", ");
 export const round64 = (n) => Math.ceil(n / 64) * 64;
 export const pci = (v = "") => v.toLowerCase().split(":").map((p, i) => i ? p : parseInt(p, 16).toString(16)).join(":");
 

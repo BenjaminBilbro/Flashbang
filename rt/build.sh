@@ -1,5 +1,5 @@
 #!/bin/sh
-# Linux build of flashbang (runtime) and fbref: nvcc for fbcu + rt/ops.cu + rt/dsf.cu + rt/ink.cu + rt/ink_vision.cu + rt/dflash.cu + rt/glm.cu + rt/glm_vision.cu, g++ for the host and the fbop ISA TUs.
+# Linux build of flashbang (runtime) and fbref: nvcc for fbcu + rt/ops.cu + rt/dsf.cu + rt/ink.cu + rt/ink_vision.cu + rt/dflash.cu + rt/glm.cu + rt/glm_vision.cu + rt/flux.cu, g++ for the host and the fbop ISA TUs.
 # The host TU is baseline x86-64 (runs on SSE4.2-only CPUs); the fbop kernels pick the best ISA at run time.
 set -e
 ALL=$1
@@ -20,6 +20,7 @@ $NV -o ../build/rt/ink_vision.o ink_vision.cu &
 $NV -o ../build/rt/dflash.o dflash.cu &
 $NV -o ../build/rt/glm.o glm.cu &
 $NV -o ../build/rt/glm_vision.o glm_vision.cu &
+$NV -o ../build/rt/flux.o flux.cu &
 CF="-c -O3 -g -std=c++20 -DNDEBUG"
 A2="-mavx2 -mfma -mf16c -mbmi -mbmi2 -mlzcnt -mpopcnt"
 A5="$A2 -mavx512f -mavx512bw -mavx512vl -mavx512dq -mavx512cd"
@@ -36,6 +37,6 @@ wait
 ${CXX:-g++} -o flashbang ../build/rt/main.o ../build/rt/scalar.o ../build/rt/sse42.o ../build/rt/avx2.o \
     ../build/rt/avxvnni.o ../build/rt/avx512.o ../build/rt/avx512vnni.o ../build/rt/amx.o \
     ../build/rt/glue_base.o ../build/rt/glue_avx2.o \
-    ../build/rt/fbcu_rt.o ../build/rt/ops.o ../build/rt/dsf.o ../build/rt/ink.o ../build/rt/ink_vision.o ../build/rt/dflash.o ../build/rt/glm.o ../build/rt/glm_vision.o -L$CUDA/lib64 -lcudart -lpthread -ldl
+    ../build/rt/fbcu_rt.o ../build/rt/ops.o ../build/rt/dsf.o ../build/rt/ink.o ../build/rt/ink_vision.o ../build/rt/dflash.o ../build/rt/glm.o ../build/rt/glm_vision.o ../build/rt/flux.o -L$CUDA/lib64 -lcudart -lpthread -ldl
 ${CXX:-g++} -O3 -std=c++20 -DNDEBUG -mavx2 -mfma -mf16c -o fbref ref.cpp -lpthread || echo "fbref skipped (needs AVX2 to run anyway)"
 echo built flashbang

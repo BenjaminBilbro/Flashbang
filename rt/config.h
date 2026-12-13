@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -67,19 +68,19 @@ struct Config {
             "the GPUs to use, by number in nvidia-smi's order, e.g. 0,1 (empty: every one that runs the kernels, compute capability "
             "8.6 or later, and has at least a third of the largest one's memory)");
         add("head_gpu", "-1", "restart", "Hardware", "int", "",
-            "the GPU of the last stage (the last layers, the lm head and the MTP layer); the pipeline visits the other GPUs first, so "
-            "split and the GPU numbers in logs and the timeline follow that order, while per-GPU lists and vision_gpu stay by GPU (-1: "
-            "the last GPU)");
+            "the GPU of the last stage (the last layers, the lm head and the MTP layer); the pipeline visits the other GPUs first, "
+            "the order split and the timeline's rows follow, while per-GPU lists stay by GPU number (-1: the last GPU)");
         add("split", "0", "restart", "Hardware", "list", "",
-            "the first layer of each GPU after GPU0, e.g. 24 for two GPUs, 12,24,36 for four (0: in proportion to a startup GEMV "
-            "benchmark, the last GPU's share less the output head, a layer without experts as 0.6 of one; DSF at the layers where a "
-            "stage may start)");
+            "the first layer of each GPU after the first (head_gpu last), e.g. 24 for two GPUs, 12,24,36 for four (0: in "
+            "proportion to a startup GEMV benchmark, the last GPU's share less the output head, a layer without experts as 0.6 of one; "
+            "DSF at the layers where a stage may start)");
         add("vram_limit_mib", "", "drain", "Hardware", "list", "",
             "VRAM arena budget per GPU, MiB (0 or empty: available VRAM); experts shrink to fit, graphs and driver allocations use extra "
             "headroom");
         add("reserve_mib", "", "drain", "Hardware", "list", "",
             "VRAM excluded from startup arenas per GPU, MiB; CUDA graphs, driver allocations and the display consume this headroom "
-            "(empty: auto, what the graphs of the GPU's layers may take and 128 MiB, or 1 GiB where a display is attached)");
+            "(empty: auto, what the graphs of the GPU's layers may take and 128 MiB, or 1 GiB where a display is attached; with an "
+            "image model beside the language model at least that)");
         add("expert_mib", "", "drain", "Hardware", "list", "", "cap on the GPU expert cache per GPU, MiB (0 or empty: no cap)");
         add("workers", "0", "restart", "Hardware", "int", "",
             "CPU compute workers (-1: half the physical cores; 0: one per physical core, or every logical CPU with worker_affinity none; "
@@ -135,7 +136,7 @@ struct Config {
             "with dflash: the last GPU starts no other wave's layers between a step's head and its draft pass, so that the drafts, "
             "which the wave's next step needs, never wait behind them (0: auto, GLM; 1: every model; -1: off)");
         add("prefill_overlap", "3", "live", "Scheduling", "int", "",
-            "a prompt's chunks in flight at once, each on an idle wave no sequence calls home, chained per layer to the one before, "
+            "a prompt's chunks in flight at once, each on an idle wave no other sequence calls home, chained per layer to the one before, "
             "so GPU work overlaps the CPU experts (1: one at a time)");
         add("graphs", "16", "drain", "Scheduling", "int", "",
             "prepare CUDA graphs through this token count at startup or drain (0: off); admission then closes, unavailable shapes launch "
@@ -146,7 +147,7 @@ struct Config {
             "longest nap of a GPU lane (0: never nap, a spinning core; Windows: under 500 sleeps ~28 us)");
         add("model", "Qwen-3.8-Flash-Next-Q3.flashbang.zip", "restart", "Model and server", "str", "",
             "the .flashbang.zip model package (one of model/models.h; a file name alone is looked for in FLASHBANG_MODEL_PATH, "
-            "else .cache/flashbang/models in the home folder); a loose manifest.txt also works");
+            "else .cache/flashbang/models in the home folder); a loose manifest.txt also works; none: image_model alone");
         add("abliterated", "0", "live", "Model and server", "bool", "",
             "take the refusal directions in the package (a community abliteration's) out of what the model's layers write, as it runs: it "
             "then answers most of what the stock model declines, with no built-in guardrails; replies on the way go on with the change");
@@ -210,6 +211,14 @@ struct Config {
             "Flash Next: expert-stats-<id>.bin)");
         add("promote", "1", "live", "Model and server", "bool", "",
             "CPU policy: swap hot experts into the GPU cache alongside the steps (off: the same residency every run, for A/B tests)");
+        add("image_model", "", "restart", "Image generation", "str", "",
+            "the image model's package, loaded beside the language model or alone (one of model/models.h's; empty: none), found as model is");
+        add("image_gpu", "-1", "restart", "Image generation", "int", "",
+            "the GPU the image model runs on; it need not be one of gpus (-1: the one of them with the most SMs)");
+        add("image_share", "25", "live", "Image generation", "int", "",
+            "percent of its GPU's time an image gets while the language model runs there (1 to 100); alone it gets all of it");
+        add("image_max_mp", "1.6", "restart", "Image generation", "str", "",
+            "the largest image, in megapixels of 1024 x 1024 (0.25 to 4): its workspace takes about 800 MiB of VRAM a megapixel");
         add("expert_policy", "cpu", "restart", "Caches", "choice", "cpu,upload,hybrid",
             "QFN experts the GPU cache misses: computed on the CPU, uploaded to the GPU on demand, or uploaded only for steps with a "
             "long prompt segment (hybrid)");
@@ -256,7 +265,8 @@ struct Config {
             "temp folder)");
         add("kv_disk_days", "7", "live", "Caches", "int", "",
             "snapshot and page files on disk older than this are deleted, a page's age from its last use (0: no KV disk cache)");
-        add("kv_disk_gib", "64", "live", "Caches", "int", "", "the most the KV disk cache holds, GiB; the oldest files go first");
+        add("kv_disk_gib", "64", "live", "Caches", "int", "",
+            "the most the KV disk cache holds, GiB (checked at most once a minute); the oldest files go first");
         add("kv_min_tokens", "256", "live", "Caches", "int", "",
             "snapshots only of streams at least this long (0: no automatic end snapshots); explicit cache points (chat and code "
             "completion) are kept whatever their length");
@@ -506,8 +516,13 @@ struct Config {
         }
 
         f.close();
-        std::remove(path.c_str());
-        std::rename((path + ".tmp").c_str(), path.c_str());
+        std::error_code ec;   // the old file stays until the new one is whole
+        if (f)
+            std::filesystem::rename(path + ".tmp", path, ec);
+        if (!f || ec) {
+            fprintf(stderr, "cannot write %s: the settings changed hold only until the engine stops\n", path.c_str());
+            std::filesystem::remove(path + ".tmp", ec);
+        }
     }
 
     // a JSON string's contents

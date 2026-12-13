@@ -21,7 +21,7 @@ ap.add_argument("--rounds", type=int, default=1, help="repeat each stream count 
 ap.add_argument("--effort", default="none", help="reasoning effort; a model that always thinks needs the same one everywhere (GLM: low)")
 ap.add_argument("--slots", type=int, default=0, help="the streams the engine runs at once, where fewer than --n")
 ap.add_argument("--prefill", help="prompt lengths, a comma-separated list: time one stream's prompts instead")
-ap.add_argument("--model", default="current")
+ap.add_argument("--model", default="local-model")
 ap.add_argument("--label", default="")
 ap.add_argument("--out", help="append each stream count's JSON line to this file")
 a = ap.parse_args()

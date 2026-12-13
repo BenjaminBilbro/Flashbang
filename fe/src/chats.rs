@@ -5,7 +5,12 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+static WRITING: Mutex<()> = Mutex::new(()); // one save or delete at a time: two pages may have the same chat open
 
 pub fn enabled() -> bool {
     crate::paths::setting("chat_history").and_then(|v| v.as_bool()).unwrap_or(false)
@@ -78,6 +83,7 @@ pub fn write(dir: &Path, id: &str, mut chat: Value) -> Result<usize> {
     chat["id"] = json!(id);
     std::fs::create_dir_all(dir).with_context(|| format!("Cannot use {}", dir.display()))?;
     let bytes = serde_json::to_vec_pretty(&chat)?;
+    let _one = WRITING.lock().unwrap();
     let part = path.with_extension("json.part");
     std::fs::write(&part, &bytes).with_context(|| format!("Cannot write {}", part.display()))?;
     std::fs::rename(&part, &path)?;
@@ -86,6 +92,7 @@ pub fn write(dir: &Path, id: &str, mut chat: Value) -> Result<usize> {
 
 pub fn delete(dir: &Path, id: &str) -> Result<()> {
     let path = file(dir, id)?;
+    let _one = WRITING.lock().unwrap();
     head(&path).with_context(|| format!("No chat {id} in {}", dir.display()))?;
     Ok(std::fs::remove_file(&path)?)
 }

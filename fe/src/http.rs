@@ -2,6 +2,7 @@ use crate::{
     App,
     api::{self, ApiError, Result, Sampling},
     backend::{Backend, Generation, Submit, Subscription, Think, Token},
+    engine::Change,
     fim, ipc, responses,
     text::{Detokenizer, StopText, ToolText},
     vision,
@@ -30,7 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-type JsonBody = std::result::Result<Json<Value>, JsonRejection>;
+pub type JsonBody = std::result::Result<Json<Value>, JsonRejection>;
 type Output = Pin<Box<dyn Stream<Item = Result<Value>> + Send>>;
 
 pub fn router(app: Arc<App>) -> Router {
@@ -47,6 +48,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/completions", post(completions))
         .route("/v1/responses", post(responses))
         .route("/infill", post(infill))
+        .route("/v1/images/generations", post(crate::images::generate))
         .route("/ws", get(websocket))
         .route("/engine", get(engine_get).post(engine_post))
         .route("/catalog", get(catalog_get).post(catalog_post))
@@ -77,7 +79,7 @@ pub fn router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-fn body(body: JsonBody) -> Result<Value> {
+pub fn body(body: JsonBody) -> Result<Value> {
     let Json(value) = body.map_err(|_| ApiError::bad("Invalid JSON request body", ""))?;
     if !value.is_object() {
         return Err(ApiError::bad("Request body must be an object", ""));
@@ -86,7 +88,7 @@ fn body(body: JsonBody) -> Result<Value> {
 }
 
 async fn health(State(app): State<Arc<App>>) -> Response {
-    if app.backend.ready().is_ok() {
+    if app.backend.up().is_ok() {
         Json(json!({"status":"ok"})).into_response()
     } else {
         (
@@ -97,18 +99,25 @@ async fn health(State(app): State<Arc<App>>) -> Response {
     }
 }
 async fn models(State(app): State<Arc<App>>) -> Result<Json<Value>> {
-    let (session, meta) = app.backend.ready()?;
-    Ok(Json(model_list(&session.model, crate::paths::alias(), &meta["ctx"])))
+    let (session, meta) = app.backend.up()?;
+    let model = Some(session.model.as_str()).filter(|m| !m.is_empty());
+    let image = session.image.as_ref().map(|(name, _)| name.as_str());
+    Ok(Json(model_list(model, image, crate::paths::ALIASES.map(crate::paths::alias), &meta["ctx"])))
 }
-// the loaded model's name, and the alias that names whichever model is loaded; a request's model field does not
-// select a model: every request goes to the loaded one
-pub fn model_list(name: &str, alias: Option<String>, ctx: &Value) -> Value {
-    let names = std::iter::once(name.to_owned()).chain(alias.filter(|a| a != name));
-    let data: Vec<Value> = names
-        .map(|id| json!({"id":id,"object":"model","created":0,"owned_by":"flashbang","context_length":ctx,
-            "meta":{"n_ctx":ctx,"n_ctx_train":ctx}}))
-        .collect();
-    json!({"object":"list","data":data})
+// the loaded language model's name and the image model's, each with the alias that names whichever is loaded; a
+// request's model field does not select a model: every request goes to the loaded one, one for an image to the loaded
+// image model
+pub fn model_list(model: Option<&str>, image: Option<&str>, aliases: [Option<String>; 2], ctx: &Value) -> Value {
+    let [model_alias, image_alias] = aliases;
+    let names = |name: Option<&str>, alias: Option<String>| {
+        let name = name.map(str::to_owned);
+        let alias = alias.filter(|_| name.is_some()).filter(|a| Some(a) != name.as_ref());
+        name.into_iter().chain(alias)
+    };
+    let models = names(model, model_alias).map(|id| json!({"id":id,"object":"model","created":0,"owned_by":"flashbang",
+        "context_length":ctx,"meta":{"n_ctx":ctx,"n_ctx_train":ctx}}));
+    let images = names(image, image_alias).map(|id| json!({"id":id,"object":"model","created":0,"owned_by":"flashbang"}));
+    json!({"object":"list","data":models.chain(images).collect::<Vec<_>>()})
 }
 // llama.cpp's server properties, which llama.cpp-style clients read for the context length; n_predict -1: the
 // output may run to the end of the context (clients like oh-my-pi otherwise assume a 32k output limit)
@@ -118,8 +127,8 @@ async fn props(State(app): State<Arc<App>>) -> Result<Json<Value>> {
         "modalities":{"vision":meta["vision"].as_u64().unwrap_or(0) > 0}})))
 }
 
-async fn select(app: Arc<App>, model: Option<String>, restart: bool) -> Result<()> {
-    tokio::spawn(async move { app.engine.lock().await.select(model, restart).await })
+async fn select(app: Arc<App>, change: Change) -> Result<()> {
+    tokio::spawn(async move { app.engine.lock().await.select(change).await })
         .await
         .map_err(|e| ApiError::unavailable(e.to_string()))?
 }
@@ -127,20 +136,24 @@ async fn engine_get(State(app): State<Arc<App>>) -> Json<Value> {
     Json(app.engine.lock().await.state())
 }
 async fn engine_post(State(app): State<Arc<App>>, request: JsonBody) -> Result<Json<Value>> {
+    // a package's key loads it (beside the other kind's model), null unloads the language model, or the image model
     let request = body(request)?;
-    let model = request
-        .get("model")
-        .ok_or_else(|| ApiError::bad("Expected a model key or null", "model"))?;
-    if !model.is_null() && !model.is_string() {
-        return Err(ApiError::bad("Expected a model key or null", "model"));
-    }
-    select(app.clone(), model.as_str().map(str::to_owned), false).await?;
+    let image = request.get("model").is_none();
+    let change = match request.get("model").or(request.get("image")) {
+        Some(Value::Null) => Change::Unload { image },
+        Some(Value::String(key)) => Change::Load(vec![key.clone()]),
+        _ => return Err(ApiError::bad("Expected model or image: a package key or null", "model")),
+    };
+    select(app.clone(), change).await?;
     Ok(Json(app.engine.lock().await.state()))
 }
 // the model packages: the catalog with their state here; a download started or cancelled, a package deleted
 async fn catalog_get(State(app): State<Arc<App>>) -> Json<Value> {
-    let loaded = app.engine.lock().await.model.clone();
-    let mut status = crate::catalog::status(&app.downloads, loaded.as_deref());
+    let loaded = {
+        let engine = app.engine.lock().await;
+        [engine.model.clone(), engine.image.clone()]
+    };
+    let mut status = crate::catalog::status(&app.downloads, &loaded);
     status["version"] = json!(crate::update::VERSION);
     status["update"] = json!(crate::update::available().map(|r| r.version));
     Json(status)
@@ -160,9 +173,11 @@ async fn catalog_post(State(app): State<Arc<App>>, request: JsonBody) -> Result<
         Some("download") => app.downloads.start(key).map_err(|e| ApiError::bad(format!("{e:#}"), "key"))?,
         Some("cancel") => app.downloads.cancel(key),
         Some("delete") => {
-            if app.engine.lock().await.model.as_deref() == Some(key) {
+            let engine = app.engine.lock().await;
+            if [&engine.model, &engine.image].iter().any(|k| k.as_deref() == Some(key)) {
                 return Err(ApiError::bad("Unload the model before deleting its package", "key"));
             }
+            drop(engine);
             app.downloads.cancel(key);
             crate::catalog::delete(key).map_err(|e| ApiError::bad(format!("{e:#}"), "key"))?;
         }
@@ -188,9 +203,13 @@ async fn paths_post(State(app): State<Arc<App>>, request: JsonBody) -> Result<Js
     crate::paths::set(key, value).map_err(|e| ApiError::unavailable(e.to_string()))?;
     Ok(catalog_get(State(app)).await)
 }
-// the server settings (desktop.json): the port, the model alias /v1/models lists, and the Chat page's history
+// the server settings (desktop.json): the port, the aliases /v1/models lists, the models to load at the start, and the
+// Chat page's history
 async fn server_get(State(app): State<Arc<App>>) -> Json<Value> {
-    let model = app.backend.ready().ok().map(|(s, _)| s.model.clone());
+    let session = app.backend.up().ok().map(|(s, _)| s);
+    let model = session.as_ref().map(|s| &s.model).filter(|m| !m.is_empty());
+    let image = session.as_ref().and_then(|s| s.image.as_ref()).map(|(name, _)| name);
+    let [model_alias, image_alias] = crate::paths::ALIASES.map(|a| crate::paths::alias(a).unwrap_or_default());
     let config = app.engine.lock().await.config.clone();
     let mut command = vec![std::env::current_exe().unwrap_or_default()]; // what starts this app again
     let mut args = std::env::args_os().skip_while(|a| a != "--root");
@@ -201,21 +220,26 @@ async fn server_get(State(app): State<Arc<App>>) -> Json<Value> {
         command.extend(["--config".into(), config]);
     }
     Json(json!({"command":command, "port":crate::paths::port(), "serving":app.port.load(Ordering::Relaxed), "flag":app.port_flag,
-        "alias":crate::paths::alias().unwrap_or_default(), "model":model, "chat_history":crate::chats::enabled(),
+        "model_alias":model_alias, "image_alias":image_alias, "model":model, "image":image,
+        "auto_load":crate::paths::setting("auto_load") == Some(json!(true)), "chat_history":crate::chats::enabled(),
         "chats_dir":crate::chats::dir(), "chats_default":crate::paths::setting("chats_dir").is_none()}))
 }
-// an alias ("" for none); chat history on or off, its folder ("" for the default); a port, served at once (requests
-// in flight finish on the old one) unless --port holds it
+// the aliases ("" for none); auto_load on or off; chat history on or off, its folder ("" for the default); a port,
+// served at once (requests in flight finish on the old one) unless --port holds it
 async fn server_post(State(app): State<Arc<App>>, request: JsonBody) -> Result<Json<Value>> {
     let request = body(request)?;
     let save = |key, value| crate::paths::set(key, value).map_err(|e| ApiError::unavailable(e.to_string()));
-    if let Some(alias) = request.get("alias") {
-        let alias = alias.as_str().ok_or_else(|| ApiError::bad("Expected an alias", "alias"))?.trim();
-        save("model_alias", if alias == "current" { Value::Null } else { json!(alias) })?;
+    for (key, default) in crate::paths::ALIASES {
+        if let Some(alias) = request.get(key) {
+            let alias = alias.as_str().ok_or_else(|| ApiError::bad("Expected an alias", key))?.trim();
+            save(key, if alias == default { Value::Null } else { json!(alias) })?;
+        }
     }
-    if let Some(on) = request.get("chat_history") {
-        let on = on.as_bool().ok_or_else(|| ApiError::bad("Expected true or false", "chat_history"))?;
-        save("chat_history", if on { json!(true) } else { Value::Null })?;
+    for key in ["chat_history", "auto_load"] {
+        if let Some(on) = request.get(key) {
+            let on = on.as_bool().ok_or_else(|| ApiError::bad("Expected true or false", key))?;
+            save(key, if on { json!(true) } else { Value::Null })?;
+        }
     }
     if let Some(dir) = request.get("chats_dir") {
         let dir = dir.as_str().ok_or_else(|| ApiError::bad("Expected a folder", "chats_dir"))?.trim();
@@ -250,11 +274,11 @@ async fn pick_folder(request: JsonBody) -> Result<Json<Value>> {
         .map_err(|e| ApiError::unavailable(e.to_string()))?;
     Ok(Json(json!({"path":picked})))
 }
-// the selected model again (after an error: started again); {"undo":true}: first the settings it last ran with
+// the selected models again (after an error: started again); {"undo":true}: first the settings it last ran with
 // until the engine has taken the setting changes sent: between steps, after its start or a rebuild of its memory
 async fn applied(app: &App) {
     let wait = async {
-        while let Ok((session, _)) = app.backend.ready() {
+        while let Ok((session, _)) = app.backend.up() {
             let sent = session.sets.load(Ordering::Relaxed);
             let config = app.backend.lock().frames.get(&ipc::CONFIG).and_then(|r| serde_json::from_slice::<Value>(&r.body).ok());
             if sent == 0 || config.is_some_and(|c| c["applied"].as_u64() >= Some(sent)) {
@@ -267,14 +291,16 @@ async fn applied(app: &App) {
 }
 async fn restart(State(app): State<Arc<App>>, request: JsonBody) -> Result<Json<Value>> {
     applied(&app).await;
-    let model = {
+    {
         let mut engine = app.engine.lock().await;
         if request.is_ok_and(|Json(r)| r["undo"] == true) && !engine.running() {
             engine.restore().await.map_err(|e| ApiError::unavailable(format!("{e:#}")))?;
         }
-        engine.model.clone().ok_or_else(|| ApiError::unavailable("No model loaded"))?
-    };
-    select(app, Some(model), true).await?;
+        if engine.model.is_none() && engine.image.is_none() {
+            return Err(ApiError::unavailable("No model loaded"));
+        }
+    }
+    select(app, Change::Restart).await?;
     Ok(Json(json!({"ok":true})))
 }
 async fn settings_get(State(app): State<Arc<App>>) -> Json<Value> {
@@ -288,7 +314,7 @@ async fn settings_get(State(app): State<Arc<App>>) -> Json<Value> {
     )
 }
 async fn heap_snapshot(State(app): State<Arc<App>>) -> Result<Json<Value>> {
-    let (session, _) = app.backend.ready()?;
+    let (session, _) = app.backend.up()?;
     session
         .memory
         .send(ipc::HEAP, &[])
@@ -310,9 +336,9 @@ async fn tensor_sample(State(app): State<Arc<App>>, request: JsonBody) -> Result
 }
 async fn settings_post(State(app): State<Arc<App>>, request: JsonBody) -> Result<Json<Value>> {
     let request = body(request)?;
-    if ["model", "ipc"].iter().any(|k| request.get(k).is_some()) {
+    if ["model", "image_model", "ipc"].iter().any(|k| request.get(k).is_some()) {
         return Err(ApiError::bad(
-            "Select the model from the tray menu; the frontend manages the engine transport",
+            "Select the models on the Model page; the frontend manages the engine transport",
             "",
         ));
     }
@@ -339,7 +365,7 @@ async fn settings_post(State(app): State<Arc<App>>, request: JsonBody) -> Result
             return Ok(Json(json!({"ok":true})));
         }
     }
-    let (session, _) = app.backend.ready()?;
+    let (session, _) = app.backend.up()?;
     session
         .memory
         .send(
@@ -1203,7 +1229,50 @@ async fn snapshot(State(app): State<Arc<App>>) -> Result<Json<Value>> {
         .map_err(|e| ApiError::unavailable(e.to_string()))??;
     Ok(Json(result))
 }
-async fn test_query(State(app): State<Arc<App>>) -> Result<Json<Value>> {
+// a long prompt that no cache has, for one token: RUNTIME.md from a paragraph on, after a line of its own. A slow model is
+// stopped after half a minute
+fn test_prefill(app: &App) -> Result<Json<Value>> {
+    const TEXT: &str = include_str!("../../RUNTIME.md");
+    let (session, meta) = app.backend.ready()?;
+    let now = crate::unix_nanos();
+    let starts = TEXT.match_indices("\n\n").map(|(i, _)| i).collect::<Vec<_>>();
+    let (end, start) = TEXT.split_at(starts[(now / 1000) as usize % starts.len()]);
+    let prompt = session
+        .tokens
+        .render(json!([{"role":"user", "content":format!("Notes, copy {now}:{start}\n{end}")}]), Default::default())
+        .map_err(|e| ApiError::bad(e.to_string(), ""))?;
+    let mut ids = session.tokens.encode(&prompt).map_err(|e| ApiError::bad(e.to_string(), ""))?;
+    ids.truncate((meta["ctx"].as_u64().unwrap_or(0) as usize).saturating_sub(2).min(32768));
+    let sampling = Sampling::parse(&json!({"temperature":0}), session.tokens.vocab, &Value::Null)?;
+    let mut generation = app.backend.submit(
+        &session,
+        Submit {
+            ids: &ids,
+            maximum: 1,
+            sampling: &sampling,
+            stops: &[],
+            pictures: &[],
+            keep: &[ids.len() as u32 + 1], // past its end: no snapshot of it is taken
+            think: None,
+        },
+    )?;
+    let id = generation.id;
+    tokio::spawn(async move {
+        let read = async { while matches!(generation.next().await, Ok(Token::Id(_))) {} };
+        let _ = tokio::time::timeout(Duration::from_secs(30), read).await;
+    });
+    Ok(Json(json!({"id":id, "prompt":ids.len()})))
+}
+// a story, or with {"prefill":true} a long prompt, with {"image":true} a picture
+async fn test_query(State(app): State<Arc<App>>, request: JsonBody) -> Result<Json<Value>> {
+    let what = body(request).unwrap_or_default();
+    if what["image"] == true {
+        crate::images::test(app)?;
+        return Ok(Json(json!({"ok":true})));
+    }
+    if what["prefill"] == true {
+        return test_prefill(&app);
+    }
     let (session, _) = app.backend.ready()?;
     let number = app.test_number.fetch_add(1, Ordering::Relaxed);
     let ideas = [
@@ -1319,6 +1388,7 @@ fn asset(name: &str) -> Response {
         "app.js",
         "brand.js",
         "chat.js",
+        "heatmap.js",
         "markdown.js",
         "kvmap.js",
         "memory.js",

@@ -366,8 +366,8 @@ const SERIES: [u32; 3] = [0x5cc8ff, 0xf5a34a, 0xc39bff]; // tokens / s, expert c
 
 #[derive(Default)]
 struct Status {
-    model: Option<String>,
-    text: String,                // the model and its state
+    loaded: Vec<String>,         // the packages: a language model's, an image model's
+    text: String,                // the models and their state
     detail: String,              // streams and step time, or what to do
     live: Option<[f32; 3]>,      // serving: tokens / s, expert cache hits %, MTP drafts kept % (NaN: none)
     history: VecDeque<[f32; 3]>, // the last 10 s of those, oldest first
@@ -399,7 +399,7 @@ pub struct Tray {
 impl Tray {
     pub fn new(sender: mpsc::UnboundedSender<Action>) -> Result<Self> {
         let status = Arc::new(Mutex::new(Status {
-            model: None,
+            loaded: Vec::new(),
             text: "No model loaded".into(),
             detail: "Select a model from the tray menu".into(),
             ..Default::default()
@@ -438,13 +438,13 @@ impl Tray {
         }
     }
     // every 250 ms: the state, and while serving a sample for the graph
-    pub fn update(&self, model: Option<&str>, text: &str, detail: &str, sample: Option<[f32; 3]>) {
+    pub fn update(&self, loaded: Vec<String>, text: &str, detail: &str, sample: Option<[f32; 3]>) {
         let mut status = self.status.lock().unwrap();
         let tip = status.text != text;
-        if !tip && sample.is_none() && status.live.is_none() && status.model.as_deref() == model && status.detail == detail {
+        if !tip && sample.is_none() && status.live.is_none() && status.loaded == loaded && status.detail == detail {
             return;
         }
-        status.model = model.map(str::to_owned);
+        status.loaded = loaded;
         status.text = text.to_owned();
         status.detail = detail.to_owned();
         status.live = sample;
@@ -686,7 +686,7 @@ unsafe fn menu(window: HWND, state: &TrayWindow) -> Result<()> {
         let known = known();
         for (i, package) in known.iter().enumerate() {
             let mut flags = MF_STRING;
-            if status.model.as_ref() == Some(&package.key) {
+            if status.loaded.contains(&package.key) {
                 flags |= MF_CHECKED;
             }
             AppendMenuW(
@@ -697,17 +697,16 @@ unsafe fn menu(window: HWND, state: &TrayWindow) -> Result<()> {
             )?;
         }
         AppendMenuW(menu, MF_STRING, 5, w!("Load model..."))?;
-        AppendMenuW(
-            menu,
-            MF_STRING
-                | if status.model.is_none() {
-                    MF_GRAYED
-                } else {
-                    MENU_ITEM_FLAGS(0)
-                },
-            2,
-            w!("Unload model"),
-        )?;
+        // the models loaded, each with its item (with none: one, grayed)
+        let images = |key: &String| crate::engine::package(key).is_some_and(|p| p.model.image);
+        let image = status.loaded.iter().any(images);
+        if !image || status.loaded.len() > 1 {
+            let flags = if status.loaded.is_empty() { MF_GRAYED } else { MENU_ITEM_FLAGS(0) };
+            AppendMenuW(menu, MF_STRING | flags, 2, w!("Unload model"))?;
+        }
+        if image {
+            AppendMenuW(menu, MF_STRING, 8, w!("Unload image model"))?;
+        }
         AppendMenuW(menu, MF_SEPARATOR, 0, None)?;
         if let Some(r) = crate::update::available() {
             AppendMenuW(menu, MF_STRING, 7, PCWSTR(wide(format!("Update to Flashbang {}", r.version)).as_ptr()))?;
@@ -736,11 +735,12 @@ unsafe fn menu(window: HWND, state: &TrayWindow) -> Result<()> {
             }
             4 => Some(Action::Open),
             5 => Some(Action::Models),
-            2 => Some(Action::Select(None)),
+            2 => Some(Action::Unload { image: false }),
+            8 => Some(Action::Unload { image: true }),
             3 => Some(Action::Quit),
             7 => Some(Action::Update),
             c if c >= 10 && ((c - 10) as usize) < known.len() => {
-                Some(Action::Select(Some(known[(c - 10) as usize].key.clone())))
+                Some(Action::Load(known[(c - 10) as usize].key.clone()))
             }
             _ => None,
         };
@@ -770,7 +770,7 @@ unsafe fn model_menu(window: HWND, state: &TrayWindow) -> Result<()> {
         }
         let menu = CreatePopupMenu()?;
         for (i, p) in known.iter().enumerate() {
-            let loaded = status.model.as_ref() == Some(&p.key);
+            let loaded = status.loaded.contains(&p.key);
             let flags = MF_STRING | if loaded { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
             AppendMenuW(menu, flags, 10 + i, PCWSTR(wide(format!("Load {}", p.name())).as_ptr()))?;
         }
@@ -788,7 +788,7 @@ unsafe fn model_menu(window: HWND, state: &TrayWindow) -> Result<()> {
             5 => Some(Action::Cancel),
             6 => Some(Action::Models),
             c if c >= 10 && ((c - 10) as usize) < known.len() => {
-                Some(Action::Select(Some(known[(c - 10) as usize].key.clone())))
+                Some(Action::Load(known[(c - 10) as usize].key.clone()))
             }
             _ => None,
         };
@@ -1038,7 +1038,7 @@ unsafe fn paint_status(window: HWND, state: &TrayWindow) {
             0x22c55e
         } else if status.text.starts_with("Loading") {
             0xfab219
-        } else if status.model.is_some() {
+        } else if !status.loaded.is_empty() {
             0xd03b3b
         } else {
             0x7d8aab
@@ -1281,7 +1281,7 @@ mod tests {
         let tray = Tray::new(sender).unwrap();
         for i in 0..50 {
             tray.update(
-                Some("qfn"),
+                vec!["qfn-q3".into()],
                 "QFN 3.8",
                 "1 active · 0 queued · 15.0 ms per step",
                 Some([60. + i as f32 % 7., 92., if i % 9 == 0 { f32::NAN } else { 70. }]),

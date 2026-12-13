@@ -37,6 +37,11 @@ inline uint64_t now_ns() {
 #endif
 }
 
+// the GPUs' numbers (nvidia-smi's) by CUDA device, whose order is the pipeline's (head_gpu last): what people read has these
+inline vector<int> g_gpus;
+inline int gpu_no(int d) { return d < (int)g_gpus.size() ? g_gpus[d] : d; }
+inline string gpu_name(int d) { return "GPU" + to_string(gpu_no(d)); }
+
 // what a job does (telemetry and the UI show it)
 enum Kind : uint8_t {
     K_EMBED,
@@ -56,10 +61,14 @@ enum Kind : uint8_t {
     K_MTP,
     K_KVOUT,   // KV snapshots and parks: copies out of VRAM, file writes
     K_KVIN,    // copies into VRAM, file reads
+    K_ITEXT,   // an image: its prompt through the text encoder, the denoising steps, the decoder
+    K_DENOISE,
+    K_DECODE,
     K_COUNT
 };
 inline const char* kKindNames[K_COUNT] = { "embed",   "ngram", "engram", "gdn",  "qsa",  "route",  "experts",
-                                           "combine", "head",  "copy",   "load", "plan", "step", "vision", "mtp", "kv store", "kv load" };
+                                           "combine", "head",  "copy",   "load", "plan", "step", "vision", "mtp", "kv store", "kv load",
+                                           "image text", "denoise", "image decode" };
 
 // what a copy job moves (telemetry: a span's flags >> 8; the UI labels copies with these)
 enum Copy : uint8_t {

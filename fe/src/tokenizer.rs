@@ -30,7 +30,7 @@ impl Tokens {
             };
             (
                 read("tokenizer.json")?,
-                read("generation_config.json")?,
+                read("generation_config.json").unwrap_or("{\"eos_token_id\":[]}".into()), // an image model's has none
                 read("chat_template.jinja")?,
             )
         } else {

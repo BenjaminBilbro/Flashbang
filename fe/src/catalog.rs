@@ -201,8 +201,7 @@ impl Downloads {
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build();
             match runtime.map_err(anyhow::Error::from).and_then(|r| r.block_on(download(&job, &e, &dir))) {
-                Ok(()) if job.cancel.load(Ordering::Relaxed) => job.set("cancelled"),
-                Ok(()) => job.set("done"),
+                Ok(installed) => job.set(if installed { "done" } else { "cancelled" }),
                 Err(error) => job.set(format!("{error:#}")),
             }
         });
@@ -269,7 +268,8 @@ impl Cdn {
     }
 }
 
-async fn download(job: &Arc<Job>, e: &Entry, dir: &Path) -> anyhow::Result<()> {
+// (false: cancelled before it was installed)
+async fn download(job: &Arc<Job>, e: &Entry, dir: &Path) -> anyhow::Result<bool> {
     let (out, part) = (dir.join(&e.file), dir.join(format!("{}.part", e.file)));
     let meta = dir.join(format!("{}.part.json", e.file));
     let n = e.size.div_ceil(CHUNK) as usize;
@@ -343,7 +343,7 @@ async fn download(job: &Arc<Job>, e: &Entry, dir: &Path) -> anyhow::Result<()> {
     drop(file);
     result?;
     if job.cancel.load(Ordering::Relaxed) {
-        return Ok(());
+        return Ok(false);
     }
 
     // the whole file against the catalog's checksum, then its name
@@ -355,7 +355,7 @@ async fn download(job: &Arc<Job>, e: &Entry, dir: &Path) -> anyhow::Result<()> {
         let (mut h, mut buf) = (Sha256::new(), vec![0u8; 8 << 20]);
         loop {
             let k = f.read(&mut buf)?;
-            if k == 0 {
+            if k == 0 || j.cancel.load(Ordering::Relaxed) {
                 return Ok(format!("{:x}", h.finalize()));
             }
             h.update(&buf[..k]);
@@ -363,6 +363,9 @@ async fn download(job: &Arc<Job>, e: &Entry, dir: &Path) -> anyhow::Result<()> {
         }
     })
     .await??;
+    if job.cancel.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
     if sum != e.sha256 {
         let _ = std::fs::remove_file(&meta);
         let _ = std::fs::remove_file(&part);
@@ -370,7 +373,7 @@ async fn download(job: &Arc<Job>, e: &Entry, dir: &Path) -> anyhow::Result<()> {
     }
     std::fs::rename(&part, &out)?;
     let _ = std::fs::remove_file(&meta);
-    Ok(())
+    Ok(true)
 }
 
 // one chunk into the file, written and counted as it arrives
@@ -412,7 +415,7 @@ async fn fetch(client: &reqwest::Client, cdn: &Cdn, file: &File, start: u64, end
 }
 
 // the catalog with each package's state here, for the dashboard's Model page and the status window
-pub fn status(downloads: &Downloads, loaded: Option<&str>) -> Value {
+pub fn status(downloads: &Downloads, loaded: &[Option<String>]) -> Value {
     let dir = crate::paths::models();
     let (ram, vram) = machine();
     let rec = recommend().map(|e| e.key.clone());
@@ -423,8 +426,8 @@ pub fn status(downloads: &Downloads, loaded: Option<&str>) -> Value {
             let job = downloads.job(&p.key);
             let installed = p.path.is_file();
             let partial = std::fs::metadata(dir.join(format!("{}.part", p.path.file_name().unwrap().to_string_lossy()))).is_ok();
-            json!({"key":p.key, "model":p.model.id, "model_name":p.model.name, "quant":p.quant, "name":p.name(),
-                "file":p.path.file_name().map(|f| f.to_string_lossy().into_owned()), "installed":installed, "loaded":loaded == Some(p.key.as_str()),
+            json!({"key":p.key, "model":p.model.id, "model_name":p.model.name, "quant":p.quant, "name":p.name(), "image":p.model.image,
+                "file":p.path.file_name().map(|f| f.to_string_lossy().into_owned()), "installed":installed, "loaded":loaded.iter().flatten().any(|k| *k == p.key),
                 "size":e.map(|e| e.size), "core":e.map(|e| e.core), "source":e.map(|e| e.source.clone()),
                 "published":e.is_some_and(|e| !e.url.is_empty()), "fits":e.map(fits), "moe":moe(&p.key), "recommended":rec.as_deref() == Some(p.key.as_str()),
                 "partial":partial && job.is_none(),

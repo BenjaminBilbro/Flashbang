@@ -20,9 +20,12 @@ pub const TOKENS: u16 = 12;
 pub const SET: u16 = 13;
 pub const HEAP: u16 = 16;
 pub const TENSOR: u16 = 17;
+pub const IMAGE: u16 = 18;
+pub const PICTURE: u16 = 19;
 pub const SYS: u16 = 20;
 pub const SYNC: u16 = 21;
 pub const TEXT: u16 = 22;
+pub const DRAW: u16 = 23;
 
 const MAGIC: u64 = 0x314d48534246;
 const COMMANDS: usize = 4096;

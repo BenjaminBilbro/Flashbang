@@ -377,8 +377,8 @@ template <class S> int kbench(vector<qfn::PipeT<S>>& pipes, const KbenchArgs& ka
         want.push_back(x);
 
     FILE* js = ka.json.empty() ? nullptr : fopen(ka.json.c_str(), "a");
-    printf("kbench: layer %d (GDN) and %d (attention) on GPU%d, lm head on GPU%d, positions up to %d, %d reps\n", lg, la, m->g->device,
-           h->g->device, ka.pos, ka.reps);
+    printf("kbench: layer %d (GDN) and %d (attention) on GPU%d, lm head on GPU%d, positions up to %d, %d reps\n", lg, la,
+           gpu_no(m->g->device), gpu_no(h->g->device), ka.pos, ka.reps);
     printf("%-14s %4s %11s %11s %9s\n", "op", "T", "us", "us_min", "GB/s");
     std::map<int, void*> flushes;
     const size_t flush_bytes = (size_t)256 << 20;

@@ -43,7 +43,7 @@ pub fn log(name: &str) -> PathBuf {
     dir.join(name)
 }
 
-// The desktop's own settings (desktop.json in the data folder): models_dir, kv_dir, port, model_alias, ...
+// The desktop's own settings (desktop.json in the data folder): models_dir, kv_dir, port, model_alias, image_alias, ...
 pub fn setting(key: &str) -> Option<Value> {
     let mut s = SETTINGS.lock().unwrap();
     let map = s.get_or_insert_with(|| {
@@ -58,13 +58,18 @@ pub fn setting(key: &str) -> Option<Value> {
 pub fn set(key: &str, value: Value) -> std::io::Result<()> {
     setting(key);
     let mut s = SETTINGS.lock().unwrap();
-    let map = s.as_mut().unwrap();
+    let mut map = s.clone().unwrap_or_default();
     if value.is_null() {
         map.remove(key);
     } else {
         map.insert(key.into(), value);
     }
-    std::fs::write(data().join("desktop.json"), serde_json::to_vec_pretty(map)?)
+    // the file first, whole or not at all: the settings in force are the ones it has
+    let (file, part) = (data().join("desktop.json"), data().join("desktop.json.part"));
+    std::fs::write(&part, serde_json::to_vec_pretty(&map)?)?;
+    std::fs::rename(part, file)?;
+    *s = Some(map);
+    Ok(())
 }
 
 pub const PORT: u16 = 11434;
@@ -74,10 +79,12 @@ pub fn port() -> u16 {
     setting("port").and_then(|v| v.as_u64()).and_then(|n| u16::try_from(n).ok()).filter(|&n| n > 0).unwrap_or(PORT)
 }
 
-// The name /v1/models also lists for the loaded model, whichever it is: the model_alias setting, else "current";
-// empty: none
-pub fn alias() -> Option<String> {
-    let alias = setting("model_alias").map_or("current".into(), |v| v.as_str().unwrap_or("").trim().to_owned());
+// The settings with the names /v1/models also lists for the loaded language model and image model, whichever they are,
+// and their defaults; empty: none
+pub const ALIASES: [(&str, &str); 2] = [("model_alias", "local-model"), ("image_alias", "local-diffusion")];
+
+pub fn alias((key, default): (&str, &str)) -> Option<String> {
+    let alias = setting(key).map_or(default.into(), |v| v.as_str().unwrap_or("").trim().to_owned());
     (!alias.is_empty()).then_some(alias)
 }
 

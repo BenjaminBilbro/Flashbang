@@ -10,6 +10,7 @@ mod desktop;
 mod engine;
 mod fim;
 mod http;
+mod images;
 mod ipc;
 mod metrics;
 mod paths;
@@ -35,7 +36,8 @@ use std::{
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 pub enum Action {
-    Select(Option<String>),
+    Load(String), // a package, beside the other kind's
+    Unload { image: bool },
     Update,           // install the newer release
     Cancel,           // the download in flight
     Open,
@@ -61,8 +63,8 @@ pub struct App {
 struct Options {
     #[arg(long, help = "Serve on this port instead of the port setting (11434 by default)")]
     port: Option<u16>,
-    #[arg(long)]
-    model: Option<String>,
+    #[arg(long, help = "Load this model at the start, e.g. qfn-q3 (once more for an image model)")]
+    model: Vec<String>,
     #[arg(long)]
     root: Option<PathBuf>,
     #[arg(long)]
@@ -154,6 +156,15 @@ fn serve(
     (stop, server)
 }
 
+// a change of models from the tray or at the start; its error is the engine's
+async fn select(app: Arc<App>, change: engine::Change) {
+    let mut engine = app.engine.lock().await;
+    if let Err(error) = engine.select(change).await {
+        engine.error = error.message;
+        engine.publish();
+    }
+}
+
 #[tokio::main(worker_threads = 2)]
 async fn main() {
     if let Err(error) = run().await {
@@ -179,9 +190,9 @@ async fn run() -> Result<()> {
                 .engine_args
                 .chunks_exact(2)
                 .all(|p| p[0].starts_with("--")
-                    && !["model", "ipc", "config", "mode"]
+                    && !["model", "image_model", "ipc", "config", "mode"]
                         .contains(&p[0][2..].replace('-', "_").as_str())),
-        "Engine settings must be --key value pairs; the frontend owns model, transport, config and mode"
+        "Engine settings must be --key value pairs; the frontend owns the models, transport, config and mode"
     );
     let root = options.root.unwrap_or_else(root).canonicalize()?;
     paths::init(root.clone());
@@ -202,7 +213,7 @@ async fn run() -> Result<()> {
     });
     engine::load_models(&executable)
         .with_context(|| format!("Cannot read the model list from {}", executable.display()))?;
-    if let Some(model) = &options.model {
+    for model in &options.model {
         ensure!(
             engine::package(model).is_some(),
             "Unknown model {model}, or no installed package of it; packages: {}",
@@ -270,8 +281,13 @@ async fn run() -> Result<()> {
     });
     let url = || format!("http://127.0.0.1:{}/", app.port.load(Ordering::Relaxed));
     println!("Flashbang on {} — select a model from the tray menu", url());
-    if let Some(model) = options.model {
-        let _ = actions.send(Action::Select(Some(model)));
+    let start = if options.model.is_empty() && paths::setting("auto_load") == Some(true.into()) {
+        engine::last()
+    } else {
+        options.model
+    };
+    if !start.is_empty() {
+        tokio::spawn(select(app.clone(), engine::Change::Load(start)));
     }
     let mut clock = tokio::time::interval(Duration::from_millis(250));
     let mut browser = None::<tokio::task::JoinHandle<()>>;
@@ -289,15 +305,19 @@ async fn run() -> Result<()> {
                         "error" => format!("{} stopped", state["label"].as_str().filter(|l| !l.is_empty()).unwrap_or("The engine")),
                         _ => "No model loaded".into(),
                     };
-                    let (stats, experts) = {
+                    let (stats, experts, drawing) = {
                         let b = backend.lock();
                         (b.frames.get(&ipc::STATS).and_then(|r| serde_json::from_slice::<serde_json::Value>(&r.body).ok()).unwrap_or_default(),
-                         b.meta.as_ref().is_some_and(|m| m["memory"]["expert_bytes"].as_u64().unwrap_or(0) > 0))
+                         b.meta.as_ref().is_some_and(|m| m["memory"]["expert_bytes"].as_u64().unwrap_or(0) > 0), b.drawing())
                     };
                     let ready = state["status"] == "ready";
-                    let detail = if ready {
-                        format!("{} active · {} queued · {:.1} ms per step", stats["active"].as_u64().unwrap_or(0),
-                            stats["queued"].as_u64().unwrap_or(0), stats["step_ms"].as_f64().unwrap_or(0.))
+                    let images = format!("{drawing} image{}", if drawing == 1 { "" } else { "s" });
+                    let detail = if ready && state["model"].is_null() {
+                        if drawing > 0 { images } else { "Waiting for an image request".into() }
+                    } else if ready {
+                        let streams = format!("{} active · {} queued · {:.1} ms per step", stats["active"].as_u64().unwrap_or(0),
+                            stats["queued"].as_u64().unwrap_or(0), stats["step_ms"].as_f64().unwrap_or(0.));
+                        if drawing > 0 { format!("{images} · {streams}") } else { streams }
                     } else if state["status"] == "loading" {
                         match state["phase"].as_str() { Some(p) if !p.is_empty() => format!("Loading the model: {p}…"), _ => "Loading the model…".into() }
                     }
@@ -307,7 +327,8 @@ async fn run() -> Result<()> {
                     let f = |k: &str| stats[k].as_f64().unwrap_or(0.) as f32;
                     let sample = ready.then(|| [f("gen_s"), if experts && f("steps_s") > 0. { f("expert_hit") } else { f32::NAN },
                         if f("drafts_s") > 0. { f("mtp_accept") } else { f32::NAN }]);
-                    tray.update(state["model"].as_str(), &label, &detail, sample);
+                    let loaded = ["model", "image"].iter().filter_map(|k| state[*k].as_str().map(str::to_owned)).collect();
+                    tray.update(loaded, &label, &detail, sample);
                     tray.progress(download_bar(&app.downloads), hint(&app.downloads));
                     if browser.as_ref().is_some_and(|t| t.is_finished()) { browser = None; tray.dashboard_ready(); }
                 }
@@ -338,13 +359,8 @@ async fn run() -> Result<()> {
                     let _ = stop.send(());
                     (stop, server) = serve(listener, router.clone());
                 }
-                Some(Action::Select(model)) => {
-                    let app = app.clone();
-                    tokio::spawn(async move {
-                        let mut engine = app.engine.lock().await;
-                        if let Err(error) = engine.select(model, false).await { engine.error = error.message; engine.publish(); }
-                    });
-                }
+                Some(Action::Load(key)) => { tokio::spawn(select(app.clone(), engine::Change::Load(vec![key]))); }
+                Some(Action::Unload { image }) => { tokio::spawn(select(app.clone(), engine::Change::Unload { image })); }
             }
         }
     }

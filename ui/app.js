@@ -1,18 +1,20 @@
-// Flashbang UI: batched telemetry over /ws; timeline up to 30 Hz, KV/streams 10 Hz, load 2 Hz, status 4 Hz, Memory 1 Hz.
+// Flashbang UI: batched telemetry over /ws; timeline and expert misses up to 30 Hz, KV/streams 10 Hz, load 2 Hz, status 4 Hz, Memory 1 Hz.
 import { st, setHello, clearStyle, FAMILIES, fmtBytes, fmtNum, nowT } from "./state.js";
 import { timeline, firstFrom } from "./timeline.js";
 import { strip, accumulate, pruneLoad, resetLoad } from "./strip.js";
+import { heatmap } from "./heatmap.js";
 import { kvmap } from "./kvmap.js";
 import { streams } from "./streams.js";
 import { settings } from "./settings.js";
 import { brand } from "./brand.js";
 import { memory } from "./memory.js";
+import { gpuOf, layerSplit } from "./memory-plan.js";
 import { tensorView } from "./tensors.js";
 import { modelsView } from "./models.js";
 import { speedTest } from "./speed.js";
 import { chatView } from "./chat.js";
 
-const F_HELLO = 1, F_EVENTS = 2, F_STATS = 3, F_MEM = 4, F_STEP = 5, F_SEQ = 6, F_CONFIG = 7, F_HEAP = 16, F_SYS = 20, F_SYNC = 21, F_TEXT = 22;
+const F_HELLO = 1, F_EVENTS = 2, F_STATS = 3, F_MEM = 4, F_STEP = 5, F_SEQ = 6, F_CONFIG = 7, F_HEAP = 16, F_SYS = 20, F_SYNC = 21, F_TEXT = 22, F_DRAW = 23;
 const $ = (id) => document.getElementById(id), tipOf = (cv) => cv.parentElement.querySelector(".tip");
 
 const el = (tag, cls, text) => {
@@ -25,15 +27,16 @@ const el = (tag, cls, text) => {
 brand($("brand"));
 const tl = timeline($("tl"), tipOf($("tl")), () => layout());
 const sp = strip($("strip"), tipOf($("strip")), $("strip-legend"), $("strip-sub"));
+const hm = heatmap($("heat"), tipOf($("heat")));
 const km = kvmap($("pt"), tipOf($("pt")));
 const sv = streams($("streams"), $("streams-sub"), $("stream-modes"));
 const mem = memory();
 const model = tensorView($("tensor-view"));
-const models = modelsView($("models-view"));
+const models = modelsView($("language-section"), $("image-section"));
 const speed = speedTest();
 const chat = chatView($("chat-view"));
 const sets = settings();
-const legend = () => $("legend").replaceChildren(...FAMILIES.map((f) => {   // again after a hello: the model names a family
+const legend = () => $("legend").replaceChildren(...FAMILIES.filter((f) => f.id !== "image" || st.hello?.image).map((f) => {   // again after a hello: the model names a family
   const s = el("span"), i = el("i");
   i.style.background = `var(${f.color})`;
   s.append(i, f.name);
@@ -43,7 +46,26 @@ legend();
 
 // ---- frames ----
 const dec = new TextDecoder(), hist = [];   // the last 2 s of stats frames (one per 250 ms)
-const avg = (k) => (hist.length ? hist.reduce((a, s) => a + (s[k] || 0), 0) / hist.length : 0);
+const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+const avg = (k) => mean(hist.map((s) => s[k] || 0));
+
+// the big number: tokens generated / s over the last second, or half of it when the rate just changed, so it rises and falls
+// at once; and the highest it has shown (kept in this browser until Reset)
+const recent = [];
+let rate = 0, best = JSON.parse(localStorage.getItem("fb.record") || "null");   // best: { rate, model, at }
+
+function clock(v) {
+  if (!v && !st.seqs.size) recent.length = 0;   // the last stream ended
+  recent.push(v);
+  if (recent.length > 4) recent.shift();
+  if (Math.abs(mean(recent.slice(-2)) - mean(recent)) > 0.25 * mean(recent) + 4) recent.splice(0, recent.length - 2);
+  rate = mean(recent);
+  if (recent.length > 1 && rate > (best?.rate || 0)) {
+    best = { rate, model: st.sys?.engine?.label || "", at: Date.now() };
+    localStorage.setItem("fb.record", JSON.stringify(best));
+  }
+  showRate();
+}
 
 function onFrame(buf, offset) {
   const dv = new DataView(buf, offset), n = dv.getUint32(0, true), type = dv.getUint16(4, true);
@@ -52,12 +74,15 @@ function onFrame(buf, offset) {
     setHello(json());
     st.helloOf = st.sys?.engine?.model;
     legend();
+    sp.legend();
     mem.reset();
     model.reset();
-    hist.length = 0;
+    hist.length = recent.length = rate = 0;
     resetLoad();
     sv.reset();
     setPause(false);
+    hm.hello();
+    heatCard();
     km.reset();
     km.legend($("pt-legend"));
     layout();
@@ -66,6 +91,7 @@ function onFrame(buf, offset) {
     if (st.stats.t) st.latestT = Math.max(st.latestT, st.stats.t / 1e6);
     hist.push(st.stats);
     if (hist.length > 8) hist.shift();
+    clock(st.stats.gen_s || 0);
     if (!st.samples.length && st.stats.t) st.offset = st.stats.t / 1e6 - performance.now();   // the clock before any event
   } else if (type === F_MEM) st.mem = json();
   else if (type === F_HEAP) mem.snapshot(json());
@@ -88,8 +114,12 @@ function onFrame(buf, offset) {
     });
     sv.sync(j.tails);
     sv.queued(j.queued);
-  } else if (type === F_CONFIG) sets.set(json());
-  else if (type === F_TEXT) {
+  } else if (type === F_CONFIG) {
+    const j = json();
+    policy = j.items.find((s) => s.key === "expert_policy")?.value;
+    sets.set(j);
+    heatCard();
+  } else if (type === F_TEXT) {
     const j = json();
     for (const [id, count] of Object.entries(j.gen || {})) onGenerated(+id, count);
     for (const [id, ps] of Object.entries(j.s))
@@ -97,7 +127,8 @@ function onFrame(buf, offset) {
     for (const [id, r] of Object.entries(j.end))
       sv.end(+id, r);
     if (j.queued) sv.queued(j.queued);
-  } else if (type === F_EVENTS && st.rows.length) onEvents(dv, n);
+  } else if (type === F_DRAW) sv.draw(json());
+  else if (type === F_EVENTS && st.rows.length) onEvents(dv, n);
 }
 
 function onEvents(dv, n) {
@@ -122,6 +153,7 @@ function onEvents(dv, n) {
     if (r.open && r.open.step === e.step) r.open = null;
     r.ev.push(e);
     accumulate(e, r);
+    if (r.name === "experts misses") hm.miss(e);
     if (e.kind === kStep) stepDone(e.step);
   }
 }
@@ -131,6 +163,7 @@ function onStep(j) {
   st.steps.set(j.id, { w: j.w, T: j.T, pre: j.pre, seg: j.seg, at: now });
   if (st.steps.size > 4000) st.steps.delete(st.steps.keys().next().value);
   st.waveStep[j.w] = j;
+  hm.step(j);
   for (const [slot, rid, nt, p0, prompt] of j.seg) {
     // a prompt's chunks run on whichever waves are idle: the stream keeps its own wave (and its pages their color)
     const s = st.slots[slot], q = st.seqs.get(rid), w = prompt ? {} : { w: j.w };
@@ -150,6 +183,7 @@ function onGenerated(id, count) {
 
 function stepDone(id) {
   const si = st.steps.get(id), now = performance.now();
+  hm.done(id);
   if (!si) return;
   si.done = true;
   for (const [slot] of si.seg) {
@@ -206,8 +240,8 @@ function conn() {
   const engine = st.sys?.engine;
   if (wsOpen && engine) {
     p.textContent = engine.status === "unloaded" ? "no model loaded · choose one on the Model page" :
-      engine.status === "loading" ? `loading ${engine.label}${engine.phase ? " · " + engine.phase : ""}…` : engine.status === "error" ? "engine stopped · see the Model page" : `${engine.label} · live`;
-    p.title = engine.error || "";
+      engine.status === "loading" ? `loading ${engine.label}${engine.phase ? " · " + engine.phase : ""}…` : engine.status === "error" ? "engine stopped · see the Model page" : `${engine.label} · live on port ${location.port || 80}`;
+    p.title = engine.error || p.textContent;
   }
   p.classList.toggle("live", up);
   p.classList.toggle("down", wsOpen && !up);
@@ -218,7 +252,8 @@ function conn() {
   }
   if (!up && (st.stats || st.seqs.size || st.steps.size)) {
     st.stats = null;
-    hist.length = 0;
+    hist.length = recent.length = rate = 0;
+    showRate();
     st.seqs.clear();
     st.steps.clear();
     st.slots.fill(null);
@@ -287,16 +322,40 @@ $("navbtn").onclick = () => setSide("nav", !document.body.classList.contains("na
 $("panelbtn").onclick = () => setSide("panel", !document.body.classList.contains("panel-open"));
 
 const dash = document.querySelector(".dash");
-const side = () => !dash.classList.contains("wide-tl");   // Compute load and the KV page table shown
+const side = () => !dash.classList.contains("wide-tl");   // the right column shown
+const open = (id) => side() && !$(id).closest(".card").matches(".folded, [hidden]");   // a card of it unrolled
 
 function layout() {
   if (page() !== "dashboard" && location.hash) return;
   tl.layout();
   tl.draw();
-  if (!side()) return;
-  sp.resize(parseFloat($("tl").style.height) * 2 / 9);
-  km.resize();
-  sp.draw(); km.draw(performance.now());
+  if (open("strip")) { sp.resize(parseFloat($("tl").style.height) * 2 / 9); sp.draw(); }
+  if (open("heat")) { hm.resize(); hm.draw(); }
+  if (open("pt")) { km.resize(); km.draw(performance.now()); }
+}
+
+// the cards that roll up to their header (this browser only)
+document.querySelectorAll(".card[data-fold]").forEach((card) => {
+  const key = `fb.fold.${card.dataset.fold}`, b = card.querySelector(".fold");
+  const fold = (on) => {
+    card.classList.toggle("folded", on);
+    b.setAttribute("aria-expanded", String(!on));
+  };
+  fold((localStorage.getItem(key) ?? (card.classList.contains("folded") ? "1" : "0")) === "1");
+  b.onclick = () => {
+    fold(!card.classList.contains("folded"));
+    localStorage.setItem(key, card.classList.contains("folded") ? "1" : "0");
+    layout();
+  };
+});
+
+// the misses' heatmap: with a mixture of experts whose misses the CPU computes (uploaded ones send no marks)
+let policy;   // the expert_policy setting
+
+function heatCard() {
+  const m = st.hello?.memory, was = $("heat-card").hidden;
+  $("heat-card").hidden = !m?.expert_bytes || (m.kind === "qfn" && ["upload", "hybrid"].includes(policy));
+  if (was !== $("heat-card").hidden) layout();
 }
 
 new ResizeObserver(() => layout()).observe($("main"));
@@ -306,6 +365,7 @@ window.addEventListener("hashchange", route);
 function setPause(p) {
   tl.pause(p);
   sp.pause(p);
+  hm.pause(p);
   $("pause").classList.toggle("on", p);
   $("pause").textContent = p ? "▶" : "⏸";
   $("pause").title = p ? "Resume timeline" : "Pause timeline";
@@ -328,7 +388,7 @@ const snapBtn = $("wavesnap");
 snapBtn.classList.toggle("on", tl.snapped());
 snapBtn.onclick = () => { tl.setSnap(!tl.snapped()); snapBtn.classList.toggle("on", tl.snapped()); };
 
-// the timeline full width, Compute load and the KV page table hidden (this browser only)
+// the timeline full width, the right column hidden (this browser only)
 function setWide(on) {
   dash.classList.toggle("wide-tl", on);
   $("tlwide").classList.toggle("on", on);
@@ -338,11 +398,14 @@ function setWide(on) {
 }
 setWide(localStorage.getItem("fb.tlwide") === "1");
 $("tlwide").onclick = () => setWide(side());
-// a test query, run by the front end (each click adds one more stream)
-$("test").onclick = async () => {
-  const r = await fetch("/test", { method: "POST" }).then((x) => x.json()).catch(() => ({ error: { message: "The front end did not answer" } }));
+// a test query, prompt or image, run by the front end (each click adds one more)
+async function test(what) {
+  const r = await fetch("/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(what) }).then((x) => x.json()).catch(() => ({ error: { message: "The front end did not answer" } }));
   if (r.error) sets.say(st.sys?.engine?.status === "loading" ? "The model is still loading" : r.error.message);
-};
+}
+$("test").onclick = () => test({});
+$("test-prefill").onclick = () => test({ prefill: true });
+$("test-image").onclick = () => test({ image: true });
 
 // the UI font (this browser only), on the Settings page
 const FONTS = [["Verdana", "Verdana, sans-serif"], ["System", 'system-ui, -apple-system, "Segoe UI", sans-serif'],
@@ -380,15 +443,38 @@ function meter(k, frac, v, cls = "") {
 
 function rows(pairs) {
   const d = el("div", "kv-rows");
-  for (const [k, v] of pairs)
-    d.append(el("span", "k", k), el("span", "v", v));
+  for (const [k, v] of pairs) {
+    const r = el("div", "kv");
+    r.append(el("span", "k", k), el("span", "v", v));
+    d.append(r);
+  }
   return d;
+}
+
+// the panel's numbers are drawn anew four times a second, its buttons stay: a click on one replaced between the press and the
+// release would be lost
+const hero = el("div", "hero"), speeds = el("div"), record = el("div", "record"), more = el("div"), forget = el("button", "", "Reset");
+forget.title = "Forget the speed record";
+forget.onclick = () => {
+  best = null;
+  localStorage.removeItem("fb.record");
+  showRate();
+};
+$("panel").append(el("div", "ph", "Throughput"), hero, el("div", "hero-l", "tokens generated / s"), speeds, record, more, speed.element);
+showRate();
+
+function showRate() {
+  hero.textContent = fmtNum(rate, 1);
+  const r = rows([["speed record", best ? `${fmtNum(best.rate, 1)} / s` : "—"]]);
+  if (best) r.title = `${best.model}, ${new Date(best.at).toLocaleString()}`;
+  forget.disabled = !best;
+  if (record.firstChild) record.firstChild.replaceWith(r);
+  else record.append(r, forget);
 }
 
 function panel() {
   const s = st.stats || {}, y = st.sys, h = st.hello || {}, out = [];
-  out.push(el("div", "ph", "Throughput, last 2 s"), el("div", "hero", fmtNum(avg("gen_s"), 1)), el("div", "hero-l", "tokens generated / s"));
-  out.push(rows([["tokens processed / s", fmtNum(avg("tok_s"))], ["prefill tokens / s", fmtNum(avg("prefill_s"))],
+  speeds.replaceChildren(rows([["tokens processed / s", fmtNum(avg("tok_s"))], ["prefill tokens / s", fmtNum(avg("prefill_s"))],
     ["steps / s", avg("steps_s").toFixed(1)], ["step latency", `${avg("step_ms").toFixed(1)} ms`]]));
   out.push(el("div", "ph", "Streams"));
   out.push(el("div", "hero", String(st.seqs.size)), el("div", "hero-l", "active streams"));
@@ -403,12 +489,12 @@ function panel() {
     engine.push(["n-gram cache hits", n ? `${(100 * caches.ngram_hits / n).toFixed(1)}%` : "—"]);
   }
   engine.push(["MTP drafts", avg("drafts_s") > 0 ? `${avg("drafts_s").toFixed(0)}/s, ${avg("mtp_accept").toFixed(0)}% kept` : "none"],
-    ["layer split", h.bounds ? h.bounds.slice(1).map((b, i) => `${h.bounds[i]}–${b - 1}`).join(" | ") : ""]);
+    ["layer split", layerSplit(h)]);
   out.push(rows(engine));
   // a GPU whose graph cache ran out of VRAM launches kernels one by one: much slower on Windows (a shape the sealed
   // cache was not given at startup, as Inkling's chained prompt chunks of up to `graphs` tokens, launches directly too)
   (s.graphs || []).forEach((g, d) => {
-    if (g.blocked) out.push(el("div", "warn", `GPU${d} (engine order): no VRAM left for CUDA graphs, ${g.direct} kernel launches without one; slow. Raise its reserve_mib or lower its vram_limit_mib.`));
+    if (g.blocked) out.push(el("div", "warn", `GPU${gpuOf(h, d)}: no VRAM left for CUDA graphs, ${g.direct} kernel launches without one; slow. Raise its reserve_mib or lower its vram_limit_mib.`));
   });
   out.push(el("div", "ph", "GPUs"));
   (y ? y.gpus : []).forEach((g, i) => {
@@ -430,7 +516,7 @@ function panel() {
     out.push(d);
   }
   speed.render();
-  $("panel").replaceChildren(...out, speed.element);
+  more.replaceChildren(...out);
 }
 
 function tables() {
@@ -443,6 +529,12 @@ function tables() {
 function kvSummary() {
   const h = st.hello;
   if (!h) return;
+  const alone = !h.slots;   // an image model without a language model: no KV cache
+  $("pt").closest(".card").hidden = alone;
+  if (alone) {
+    $("navfoot").textContent = `${h.mode} · images on GPU${h.memory?.devices?.[0]?.gpu ?? 0}`;
+    return;
+  }
   const parked = [...st.seqs.values()].filter((q) => q.phase === "parked").length;
   const kept = km.kept();
   $("pt-sub").textContent = `${km.used()} of ${h.kv_pages} pages in use${kept ? `, ${kept} kept` : ""} · ${h.kv_page_tokens} tokens, ${fmtBytes(h.kv_page_tokens * h.kv_token_bytes)} a page` +
@@ -480,8 +572,9 @@ let lastStrip = 0, lastKv = 0;
   const active = visible && (st.seqs.size > 0 || st.rows.some((r) => r.open || r.ev.at(-1)?.t1 > shown) || st.sys?.engine?.status === "loading");
   if (visible) requestAnimationFrame((now) => {
     tl.draw();
-    if (now - lastStrip >= 500 && side()) { sp.draw(); lastStrip = now; }
-    if (now - lastKv >= 100) { if (side()) km.draw(now); sv.frame(now); lastKv = now; }
+    if (open("heat")) hm.draw();
+    if (now - lastStrip >= 500 && open("strip")) { sp.draw(); lastStrip = now; }
+    if (now - lastKv >= 100) { if (open("pt")) km.draw(now); sv.frame(now); lastKv = now; }
   });
   setTimeout(frame, active ? 1000 / 30 : 500);
 })();

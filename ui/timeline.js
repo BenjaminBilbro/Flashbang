@@ -16,6 +16,7 @@ const short = (r) => {
   if (r.group === "steps") return waveName(+s.replace(/^wave /, ""));
   return { h2d: "up", d2h: "down" }[s] ?? s;
 };
+const card = (group) => st.hello?.memory?.devices?.find((d) => `GPU${d.gpu}` === group)?.name.match(/(RTX )?(PRO )?\S*\d\S*( Ti)?( SUPER)?/)?.[0];   // RTX 4090
 const bluer = (hex) => {   // the "down" lane's copies: a step toward blue
   const n = parseInt(hex.slice(1), 16), m = (s, b) => Math.round(((n >> s) & 255) * 0.62 + b * 0.38);
   return `rgb(${m(16, 64)}, ${m(8, 120)}, ${m(0, 255)})`;
@@ -153,6 +154,10 @@ export function timeline(cv, tip, onLayout) {
         ctx.textAlign = "right";
         if (r.copy) ctx.font = `10px ${css("--font")}`;
         ctx.fillText(short(r), LABEL_W - 8, r.y + r.h / 2);
+        if (r.name.endsWith("h2d")) {   // the card under its GPU's number
+          ctx.textAlign = "left";
+          ctx.fillText(card(r.group) || "", 20, r.y + r.h / 2, LABEL_W - 48);
+        }
         ctx.font = `11px ${css("--font")}`;
         ctx.textAlign = "left";
       }
@@ -327,7 +332,8 @@ export function timeline(cv, tip, onLayout) {
       showTip(tip, x, y, fmtDur(dur), lines, cv.parentElement);
       return;
     }
-    const lines = [`${label(hit)} · ${r.name}`, `wave ${waveName(hit.wave)} · step ${hit.step}`];
+    const image = ["image text", "denoise", "image decode"].includes(k);
+    const lines = [`${label(hit)} · ${r.name}`, image ? `step ${hit.step}` : `wave ${waveName(hit.wave)} · step ${hit.step}`];
     if (r.group.startsWith("GPU") && hit.aux && k !== "layer") lines.push(`${fmtBytes(hit.aux)} · ${(hit.aux / (dur * 1e6)).toFixed(1)} GB/s`);
     if (r.group === "CPU") lines.push(`work item ${hit.aux}`);
     const si = (frozen ? frozen.steps : st.steps).get(hit.step);

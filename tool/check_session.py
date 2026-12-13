@@ -105,7 +105,7 @@ def ask(label, history, expected, stream=True):
         engine = log.read().decode(errors='replace')
     reuse = re.search(r'the first (\d+) from a snapshot', engine)
     source = re.search(r'restored from (DRAM|disk)', engine)
-    result = dict(label=label, tokens=usage['prompt_tokens'], cached=int(reuse[1]) if reuse else 0,
+    result = dict(label=label, tokens=usage['prompt_tokens'], cached=int(reuse[1]) if reuse and source else 0,
                   source=source[1] if source else None, first=first, seconds=elapsed, fragments=fragments,
                   args=args, reasoning=reasoning, content=content, calls=calls)
     results.append(result)

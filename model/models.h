@@ -7,12 +7,15 @@
 #include "deepseek-v4.1-flash.h"
 #include "inkling-2-mini.h"
 #include "glm-5.3-flash.h"
+#include "flux-3-image-klein.h"
 #include <cstdio>
 #include <string>
 
 inline constexpr const ModelInfo* kModels[] = {
     &qwen38_flash_next, &qwen4_35b, &qwen38_27b, &qwen35_9b, &deepseek41_flash, &inkling2_mini, &glm53_flash
 };
+
+inline constexpr const ImageInfo* kImageModels[] = { &flux3_klein };
 
 // the registered model with this architecture, width and layer count (null: not supported)
 inline const ModelInfo* find_model(Arch arch, int width, int layers) {
@@ -22,14 +25,25 @@ inline const ModelInfo* find_model(Arch arch, int width, int layers) {
     return nullptr;
 }
 
-// the list for the front end (flashbang --mode models): [{"id", "name", "stem"}, ...]
+inline const ImageInfo* find_image_model(ImageArch arch, int width, int layers) {
+    for (const ImageInfo* m : kImageModels)
+        if (m->arch == arch && m->width == width && m->layers == layers)
+            return m;
+    return nullptr;
+}
+
+// the list for the front end (flashbang --mode models): [{"id", "name", "stem"}, ...], an image model's with "image": true
 inline std::string models_json() {
     std::string j = "[";
-    for (const ModelInfo* m : kModels) {
+    auto add = [&](const auto* m, const char* more) {
         if (j.size() > 1)
             j += ",";
-        j += std::string("{\"id\":\"") + m->id + "\",\"name\":\"" + m->name + "\",\"stem\":\"" + m->stem + "\"}";
-    }
+        j += std::string("{\"id\":\"") + m->id + "\",\"name\":\"" + m->name + "\",\"stem\":\"" + m->stem + "\"" + more + "}";
+    };
+    for (const ModelInfo* m : kModels)
+        add(m, "");
+    for (const ImageInfo* m : kImageModels)
+        add(m, ",\"image\":true");
 
     return j + "]";
 }
