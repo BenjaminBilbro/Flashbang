@@ -273,7 +273,8 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
 
     const uint8_t* preloaded(int l, int e) const { return host_layer[l] + (size_t)e * L[l].bytes; }
 
-    // the reads as spans of step `step`, a thread's on rows row0 .. row0 + nrow - 1 (the IO workers', idle meanwhile)
+    // as many threads as IO workers, shared by the domains; the reads as spans of step `step`, a thread's on rows row0 ..
+    // row0 + nrow - 1 (the IO workers', idle meanwhile)
     void preload_all(Spaces& spaces, const vector<CpuList>& cpus, uint32_t step, int row0, int nrow) {
         for (int l = 0; l < NL; l++) {
             const size_t n = NE * L[l].bytes;
@@ -285,9 +286,10 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
         }
 
         vector<thread> threads;
-        for (size_t d = 0; d < cpus.size(); d++) {
-            auto next = make_shared<atomic<int>>((int)d);
-            for (auto& t : spawn(4, cpus[d], false, [this, next, nd = (int)cpus.size(), step, row0, nrow, k0 = 4 * (int)d](int i) {
+        const int nd = (int)cpus.size(), per = (nrow + nd - 1) / nd;
+        for (int d = 0; d < nd; d++) {
+            auto next = make_shared<atomic<int>>(d);
+            for (auto& t : spawn(per, cpus[d], false, [this, next, nd, step, row0, nrow, k0 = per * d](int i) {
                      for (int e; (e = next->fetch_add(nd)) < NE;) {
                          const uint64_t t0 = now_ns();
                          for (int l = 0; l < NL; l++) {

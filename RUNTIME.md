@@ -731,7 +731,7 @@ layer (the 35B's blk.40) goes on the last GPU with its experts while it drafts (
   it, down to 1 GiB, since a snapshot it drops is still on disk), filled by IO reads (`fio::BlobLru`).
   `preload` fills them at startup with the hottest non-resident experts, on their domain's CPUs (first touch); in the
   background its reads wait while a step's are in flight (`reading`), so a prompt that comes meanwhile has the drive.
-  `expert_preload_all` instead loads every bundle into one immutable store (no cache). Under the cpu policy:
+  `expert_preload_all` instead loads every bundle into one immutable store (no cache), on as many threads as IO workers. Under the cpu policy:
   - A miss of a step with prompt tokens evicts the lowest DRAM score (`drec`: the residency score with each step's
     units divided by its 1 + T / 32, so what a copy saves per unit of time), in order from a scan's 32 lowest. A
     prompt chunk uses nearly every expert of a layer, so an LRU cycles through them all; this way a prompt's experts
