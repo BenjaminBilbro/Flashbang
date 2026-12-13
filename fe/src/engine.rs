@@ -384,11 +384,13 @@ impl Engine {
             self.publish();
             return Ok(());
         }
-        // the expert routing statistics (the engine keeps them next to the package: QFN's expert-stats.bin, DSF's
-        // expert-stats-dsf.bin): an installed app's seed the first time, so its expert cache starts from known hot experts
+        // the expert routing statistics (the engine keeps them next to the package: QFN's expert-stats.bin, the others'
+        // expert-stats-<id>.bin): an installed app's seed the first time, so its expert cache starts from known hot experts
         let name = match model.as_deref().and_then(|k| k.split('-').next()) {
             Some("qfn") => Some("expert-stats.bin"),
+            Some("35b") => Some("expert-stats-35b.bin"),
             Some("dsf") => Some("expert-stats-dsf.bin"),
+            Some("glm") => Some("expert-stats-glm.bin"),
             _ => None,
         };
         if let (Some(name), Some(package)) = (name, &package) {

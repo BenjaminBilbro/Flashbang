@@ -88,7 +88,7 @@ main#main { min-width: 0; overflow-y: auto; padding: 14px; display: flex; flex-d
 .dash { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 3fr); gap: 14px; align-items: start; }
 .dash > .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .dash > .wide { grid-column: 1 / -1; }
-.dash.wide-tl > .col:first-child { grid-column: 1 / -1; }   /* the timeline full width, Compute load and the KV page table hidden */
+.dash.wide-tl > .col:first-child { grid-column: 1 / -1; }   /* the timeline full width, the right column hidden */
 .dash.wide-tl > .side { display: none; }
 @media (max-width: 1000px) { .dash { grid-template-columns: minmax(0, 1fr); } }
 
@@ -98,6 +98,13 @@ main#main { min-width: 0; overflow-y: auto; padding: 14px; display: flex; flex-d
 .card-h h2 { font-size: 14px; font-weight: 600; margin: 0; }
 .card-h .sub { color: var(--text-muted); }
 .card-h .right { margin-left: auto; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+button.fold { border: 0; background: none; box-shadow: none; padding: 0; color: inherit; font-weight: inherit; }   /* a card's name, which rolls it up */
+button.fold::before { content: "▾"; display: inline-block; width: 20px; font-size: 20px; line-height: 14px; vertical-align: -1px; text-align: left; color: var(--text-secondary); }
+.folded button.fold::before { content: "▸"; }
+.card.folded { padding-bottom: 10px; }
+.card.folded > .card-h { margin-bottom: 0; }
+.card.folded > :not(.card-h), .card.folded .sub { display: none; }
+#heat-card .sub { font-size: 11px; }   /* beside its long name */
 .legend { display: flex; gap: 6px 14px; color: var(--text-secondary); flex-wrap: wrap; margin-bottom: 8px; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend i { width: 18px; height: 15px; border-radius: 3px; display: inline-block; }
@@ -584,19 +591,23 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
           <div class="card">
             <div class="card-h"><h2>Timeline</h2>
               <div class="right"><button data-win="10">10 ms</button><button data-win="50" class="on">50 ms</button><button data-win="200">200 ms</button>
-                <button data-win="1000">1 s</button><button id="wavesnap" title="Anchor the left edge at a step start on the lowest running wave">snap to wave</button><button id="tlwide" aria-pressed="false" title="Hide Compute load and the KV page table, the timeline full width">full width</button><button id="pause" aria-label="Pause timeline" title="Pause timeline">⏸</button></div></div>
+                <button data-win="1000">1 s</button><button id="wavesnap" title="Anchor the left edge at a step start on the lowest running wave">snap to wave</button><button id="tlwide" aria-pressed="false" title="Hide the column beside it, the timeline full width">full width</button><button id="pause" aria-label="Pause timeline" title="Pause timeline">⏸</button></div></div>
             <div class="legend" id="legend"></div>
             <div class="cv"><canvas id="tl" aria-label="Timeline of job spans per lane"></canvas><div class="tip"></div></div>
           </div>
         </div>
         <div class="col side">
-          <div class="card">
-            <div class="card-h"><h2>Compute load</h2><span class="sub" id="strip-sub"></span></div>
+          <div class="card" data-fold="load">
+            <div class="card-h"><h2><button class="fold">Compute load</button></h2><span class="sub" id="strip-sub"></span></div>
             <div class="legend" id="strip-legend"></div>
             <div class="cv"><canvas id="strip" aria-label="Compute load over time, stacked by job family (right-click for options)"></canvas><div class="tip"></div></div>
           </div>
-          <div class="card">
-            <div class="card-h"><h2>KV page table</h2><span class="sub" id="pt-sub">the KV cache pages in VRAM</span></div>
+          <div class="card folded" data-fold="heat" id="heat-card" hidden>
+            <div class="card-h"><h2><button class="fold">Expert cache miss heatmap</button></h2><span class="sub">cache misses by layer</span></div>
+            <div class="cv"><canvas id="heat" aria-label="Expert cache misses: a row per layer, layer 0 on top, a column per step"></canvas><div class="tip"></div></div>
+          </div>
+          <div class="card" data-fold="kv">
+            <div class="card-h"><h2><button class="fold">KV page table</button></h2><span class="sub" id="pt-sub">the KV cache pages in VRAM</span></div>
             <div class="legend" id="pt-legend"></div>
             <div class="cv"><canvas id="pt" aria-label="KV cache cells per slot, colored by wave"></canvas><div class="tip"></div></div>
           </div>

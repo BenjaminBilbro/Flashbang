@@ -1,7 +1,8 @@
-// Flashbang UI: batched telemetry over /ws; timeline up to 30 Hz, KV/streams 10 Hz, load 2 Hz, status 4 Hz, Memory 1 Hz.
+// Flashbang UI: batched telemetry over /ws; timeline and expert misses up to 30 Hz, KV/streams 10 Hz, load 2 Hz, status 4 Hz, Memory 1 Hz.
 import { st, setHello, clearStyle, FAMILIES, fmtBytes, fmtNum, nowT } from "./state.js";
 import { timeline, firstFrom } from "./timeline.js";
 import { strip, accumulate, pruneLoad, resetLoad } from "./strip.js";
+import { heatmap } from "./heatmap.js";
 import { kvmap } from "./kvmap.js";
 import { streams } from "./streams.js";
 import { settings } from "./settings.js";
@@ -26,6 +27,7 @@ const el = (tag, cls, text) => {
 brand($("brand"));
 const tl = timeline($("tl"), tipOf($("tl")), () => layout());
 const sp = strip($("strip"), tipOf($("strip")), $("strip-legend"), $("strip-sub"));
+const hm = heatmap($("heat"), tipOf($("heat")));
 const km = kvmap($("pt"), tipOf($("pt")));
 const sv = streams($("streams"), $("streams-sub"), $("stream-modes"));
 const mem = memory();
@@ -79,6 +81,8 @@ function onFrame(buf, offset) {
     resetLoad();
     sv.reset();
     setPause(false);
+    hm.hello();
+    heatCard();
     km.reset();
     km.legend($("pt-legend"));
     layout();
@@ -110,8 +114,12 @@ function onFrame(buf, offset) {
     });
     sv.sync(j.tails);
     sv.queued(j.queued);
-  } else if (type === F_CONFIG) sets.set(json());
-  else if (type === F_TEXT) {
+  } else if (type === F_CONFIG) {
+    const j = json();
+    policy = j.items.find((s) => s.key === "expert_policy")?.value;
+    sets.set(j);
+    heatCard();
+  } else if (type === F_TEXT) {
     const j = json();
     for (const [id, count] of Object.entries(j.gen || {})) onGenerated(+id, count);
     for (const [id, ps] of Object.entries(j.s))
@@ -145,6 +153,7 @@ function onEvents(dv, n) {
     if (r.open && r.open.step === e.step) r.open = null;
     r.ev.push(e);
     accumulate(e, r);
+    if (r.name === "experts misses") hm.miss(e);
     if (e.kind === kStep) stepDone(e.step);
   }
 }
@@ -154,6 +163,7 @@ function onStep(j) {
   st.steps.set(j.id, { w: j.w, T: j.T, pre: j.pre, seg: j.seg, at: now });
   if (st.steps.size > 4000) st.steps.delete(st.steps.keys().next().value);
   st.waveStep[j.w] = j;
+  hm.step(j);
   for (const [slot, rid, nt, p0, prompt] of j.seg) {
     // a prompt's chunks run on whichever waves are idle: the stream keeps its own wave (and its pages their color)
     const s = st.slots[slot], q = st.seqs.get(rid), w = prompt ? {} : { w: j.w };
@@ -173,6 +183,7 @@ function onGenerated(id, count) {
 
 function stepDone(id) {
   const si = st.steps.get(id), now = performance.now();
+  hm.done(id);
   if (!si) return;
   si.done = true;
   for (const [slot] of si.seg) {
@@ -311,16 +322,40 @@ $("navbtn").onclick = () => setSide("nav", !document.body.classList.contains("na
 $("panelbtn").onclick = () => setSide("panel", !document.body.classList.contains("panel-open"));
 
 const dash = document.querySelector(".dash");
-const side = () => !dash.classList.contains("wide-tl");   // Compute load and the KV page table shown
+const side = () => !dash.classList.contains("wide-tl");   // the right column shown
+const open = (id) => side() && !$(id).closest(".card").matches(".folded, [hidden]");   // a card of it unrolled
 
 function layout() {
   if (page() !== "dashboard" && location.hash) return;
   tl.layout();
   tl.draw();
-  if (!side()) return;
-  sp.resize(parseFloat($("tl").style.height) * 2 / 9);
-  km.resize();
-  sp.draw(); km.draw(performance.now());
+  if (open("strip")) { sp.resize(parseFloat($("tl").style.height) * 2 / 9); sp.draw(); }
+  if (open("heat")) { hm.resize(); hm.draw(); }
+  if (open("pt")) { km.resize(); km.draw(performance.now()); }
+}
+
+// the cards that roll up to their header (this browser only)
+document.querySelectorAll(".card[data-fold]").forEach((card) => {
+  const key = `fb.fold.${card.dataset.fold}`, b = card.querySelector(".fold");
+  const fold = (on) => {
+    card.classList.toggle("folded", on);
+    b.setAttribute("aria-expanded", String(!on));
+  };
+  fold((localStorage.getItem(key) ?? (card.classList.contains("folded") ? "1" : "0")) === "1");
+  b.onclick = () => {
+    fold(!card.classList.contains("folded"));
+    localStorage.setItem(key, card.classList.contains("folded") ? "1" : "0");
+    layout();
+  };
+});
+
+// the misses' heatmap: with a mixture of experts whose misses the CPU computes (uploaded ones send no marks)
+let policy;   // the expert_policy setting
+
+function heatCard() {
+  const m = st.hello?.memory, was = $("heat-card").hidden;
+  $("heat-card").hidden = !m?.expert_bytes || (m.kind === "qfn" && ["upload", "hybrid"].includes(policy));
+  if (was !== $("heat-card").hidden) layout();
 }
 
 new ResizeObserver(() => layout()).observe($("main"));
@@ -330,6 +365,7 @@ window.addEventListener("hashchange", route);
 function setPause(p) {
   tl.pause(p);
   sp.pause(p);
+  hm.pause(p);
   $("pause").classList.toggle("on", p);
   $("pause").textContent = p ? "▶" : "⏸";
   $("pause").title = p ? "Resume timeline" : "Pause timeline";
@@ -352,7 +388,7 @@ const snapBtn = $("wavesnap");
 snapBtn.classList.toggle("on", tl.snapped());
 snapBtn.onclick = () => { tl.setSnap(!tl.snapped()); snapBtn.classList.toggle("on", tl.snapped()); };
 
-// the timeline full width, Compute load and the KV page table hidden (this browser only)
+// the timeline full width, the right column hidden (this browser only)
 function setWide(on) {
   dash.classList.toggle("wide-tl", on);
   $("tlwide").classList.toggle("on", on);
@@ -536,8 +572,9 @@ let lastStrip = 0, lastKv = 0;
   const active = visible && (st.seqs.size > 0 || st.rows.some((r) => r.open || r.ev.at(-1)?.t1 > shown) || st.sys?.engine?.status === "loading");
   if (visible) requestAnimationFrame((now) => {
     tl.draw();
-    if (now - lastStrip >= 500 && side()) { sp.draw(); lastStrip = now; }
-    if (now - lastKv >= 100) { if (side()) km.draw(now); sv.frame(now); lastKv = now; }
+    if (open("heat")) hm.draw();
+    if (now - lastStrip >= 500 && open("strip")) { sp.draw(); lastStrip = now; }
+    if (now - lastKv >= 100) { if (open("pt")) km.draw(now); sv.frame(now); lastKv = now; }
   });
   setTimeout(frame, active ? 1000 / 30 : 500);
 })();

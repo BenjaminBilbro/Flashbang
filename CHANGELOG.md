@@ -26,6 +26,11 @@ settings, packages or the engine protocol.
   of the previews a client asks for and of the finished picture.
 - **Test prefill** and **Test image** in the header, beside Test query: a prompt of up to 32K tokens that no cache has,
   for one token of output, and a 512 x 512 cat, another one each time.
+- **Expert cache miss heatmap** on the Dashboard, under Compute load, for mixture-of-experts models: a row per layer,
+  layer 0 on top, and a column per step, black where every expert was in VRAM and from red to white the more of them
+  missed. It stands still while nothing runs; point at it for the layer, the step and the count. It starts rolled up.
+- Compute load, the heatmap and KV page table roll up to their header with a click on their name (kept in the
+  browser).
 - A speed record in the status panel, the highest tokens / s the Dashboard has shown in this browser, with a Reset button.
 
 ### Changed
@@ -37,6 +42,13 @@ settings, packages or the engine protocol.
 - A long prompt alone on two GPUs runs about 21% faster where every expert fits in VRAM: its next chunk also starts on the
   wave it calls home, which waited for the chunk on the other wave, with the second GPU idle meanwhile. The 35B Q4 on an
   RTX 4090 and a 3090 reads 22,016 tokens in 5.2 s instead of 6.2 (`--mode bench --streams 1 --gen 64`).
+- A fresh install of the 35B or GLM starts with the experts that coding uses most in VRAM, as Flash Next and DeepSeek
+  already started from statistics of theirs, instead of arbitrary ones until the cache has adapted. Where not every
+  expert fits, the first request is faster: the 35B Q4 on an RTX 3090 with a quarter of its experts in VRAM takes 3.1 s
+  instead of 4.4 for a coding prompt of 1.3K tokens and 16 tokens of reply, and 2.0 instead of 3.0 with half of them;
+  GLM Q2 on the 3090 2.9 s instead of 4.6 for a short one, 25 instead of 27 for one of 1.2K tokens. Later requests run
+  as before. Statistics already beside a package are kept. Thanks to u/nasone32 on Reddit, whose post about expert
+  cache misses by layer led to this.
 - The timeline shows the handoff between GPUs (`residual`) as long as its copy takes, without its wait in the driver.
 - The status panel's tokens / s follow a change within half a second, instead of averaging two.
 - The header says which port Flashbang serves on.

@@ -708,8 +708,9 @@ layer (the 35B's blk.40) goes on the last GPU with its experts while it drafts (
 
 - **Residency**: after the split is fixed, each GPU's expert capacity is filled greedily with the hottest experts of
   its layers, from routing counts saved in `expert-stats.bin` (Flash Next's; another model's `expert-stats-<id>.bin`)
-  next to the model, or `stats`; an installed app copies the ones it ships there before QFN first loads,
-  `installer/expert-stats.bin`. Per layer a slab of fixed-size slots (one format per layer), `slot[expert]` and its
+  next to the model, or `stats`; an installed app copies the ones it ships (`installer/`: Flash Next's, the 35B's,
+  DSF's and GLM's) there before the model first loads. Without any, a GPU's layers get the same number of slots each, for
+  their lowest-numbered experts. Per layer a slab of fixed-size slots (one format per layer), `slot[expert]` and its
   device copy `dslot`.
 - **cpu policy** (default): misses compute on the CPU. Residency follows a score per (layer, expert): the CPU time a
   resident copy saves, one read of its weights in every step that uses it plus 0.45 of that per routed row (a
@@ -990,8 +991,11 @@ tokens.
   embedding, SwiGLU clamped at 10; q8_0 weights made f16 when placed), a 2 x 2 merge and a clamped SwiGLU MLP to 4096.
 - **UI** (`ui/`, plain JS modules, Canvas 2D / WebGL 2, no build step; the front end embeds the files at build
   time): timeline of every lane, the experts' marks and the KV store's copies and files, load strip (right-click: the
-  pinned category, the span), KV page table (the first 1024 pages, widened while higher ones are in use or kept;
-  "full width" hides it and the load strip), streams (token bands or 80x25 consoles, and the images being made: their
+  pinned category, the span), expert cache miss heatmap (a mixture of experts' only: a row per layer, a column per step of a
+  wave, so it stands still while nothing runs; black when every expert the step used was in VRAM, else a black body's
+  colors by how many missed, red to bluish white, on a log scale; hidden with the upload policies, whose misses send no
+  marks), KV page table (the first 1024 pages, widened while higher ones are in use or kept); these three roll up to
+  their headers, and "full width" hides them; streams (token bands or 80x25 consoles, and the images being made: their
   steps and a thumbnail of each picture that goes to the client, its previews and the finished one, which stays 15 s),
   the status panel (tokens / s over the last second, or half of it after a jump; the speed record is the highest that
   showed, kept in the browser until Reset), Memory page (bars; redrawn once a
