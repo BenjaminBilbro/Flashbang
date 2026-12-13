@@ -1,7 +1,7 @@
-// The settings (F_CONFIG: rt/config.h), changed with POST /settings and saved to flashbang.yaml at once. The Model page,
-// above its model list, has the loaded model's: its GPUs, memory, formats, drafts and images, saved in its section of the
-// file, and the image model's. The Settings page has the machine's and the server's: the front end's own (/server: the port, the model alias, the
-// models loaded at start, the chat history; /paths: the folders), the CPU, the prompt cache, and the command line that starts the app with all of it.
+// The settings (F_CONFIG: rt/config.h), changed with POST /settings and saved to flashbang.yaml at once. The Model page has
+// the loaded models', each under its list: the language model's GPUs, memory, formats, drafts and images, saved in its
+// section of the file, and the image model's. The Settings page has the machine's and the server's: the front end's own (/server: the port, the models'
+// aliases, the models loaded at start, the chat history; /paths: the folders), the CPU, the prompt cache, and the command line that starts the app with all of it.
 // A setting at its default shows "Auto": the runtime decides (a default is written commented out, so a new default reaches
 // it). The rest are only in the file and on the command line; those not at their default are listed, to put back. Restart
 // settings apply after "Restart engine", in the header while some wait; drain ones rebuild the memory between steps (a dense
@@ -166,16 +166,20 @@ export function settings() {
     apply.onclick = () => { if (!apply.disabled) { editing = false; server({ port: +port.value }); } };
     ports.append(port, apply);
     const auto = flip(s.auto_load, "Load models at start", () => server({ auto_load: !s.auto_load }));
-    const alias = field(el("input", "wide"), "Model alias");
-    alias.value = s.alias;
-    alias.placeholder = "none";
-    alias.onkeydown = (k) => { if (k.key === "Enter") alias.blur(); };
-    alias.onchange = () => { editing = false; server({ alias: alias.value }); };
+    const alias = (key, label) => {
+      const i = field(el("input", "wide"), label);
+      i.value = s[key];
+      i.placeholder = "none";
+      i.onkeydown = (k) => { if (k.key === "Enter") i.blur(); };
+      i.onchange = () => { editing = false; server({ [key]: i.value }); };
+      return i;
+    };
     return card("Server", "globe", [
       plain("Port", ports, s.flag ? `This run serves on ${s.serving}, set by --port; a change here is saved for when the app starts without it.`
         : `The API (http://127.0.0.1:${s.serving}/v1 for coding clients) and this dashboard. A change moves both at once: requests in flight finish on the old port, this page follows, and clients need the new address. Default: 11434.`),
-      plain("Model alias", alias, `A second name /v1/models lists for the loaded model, whichever it is (now ${s.model || "none: no model loaded"}), ` +
-        "so a client set up with it keeps working when the model changes. Requests go to the loaded model whatever name they give. Empty: no alias. Default: current."),
+      plain("Model alias", alias("model_alias", "Model alias"), `A second name /v1/models lists for the loaded language model, whichever it is (now ${s.model || "none: no model loaded"}), ` +
+        "so a client set up with it keeps working when the model changes. Requests go to the loaded model whatever name they give. Empty: no alias. Default: local-model."),
+      plain("Image model alias", alias("image_alias", "Image model alias"), `The same for the loaded image model (now ${s.image || "none: no image model loaded"}). Empty: no alias. Default: local-diffusion.`),
       plain("Load models at start", auto, "Starts with the language model and the image model that were loaded when Flashbang last ran; one unloaded by hand is not loaded again. " +
         "Off: it starts without a model, until one is loaded on the Model page. With --model on the command line only what that names is loaded. Default: off."),
     ]);
@@ -205,7 +209,7 @@ export function settings() {
     };
     bar.append(copy, seg({ value: allFlags ? "all" : "changed" }, [["all", "Every option"], ["changed", "Only those changed"]], (v) => { allFlags = v === "all"; render(); }));
     c.append(el("div", "seth", "Starts Flashbang with the settings shown here and on the Model page, and the loaded models. A flag holds for that run, over the " +
-      "file, for whichever model is loaded. Quit the running app first: a second one only brings up the first. The model alias, the folders and the " +
+      "file, for whichever model is loaded. Quit the running app first: a second one only brings up the first. The aliases, the folders and the " +
       "chat history have no flags; they are in desktop.json."), text, bar);
     return c;
   }
@@ -305,7 +309,7 @@ export function settings() {
 
   // a switch and a VRAM budget per GPU of the machine
   function gpuRows() {
-    const it = item("gpus"), set = gpuSet(), limits = devices().length ? gpuLimits(values(), h(), st.sys, st.mem || []) : [];
+    const it = item("gpus"), set = gpuSet(), limits = h().bounds ? gpuLimits(values(), h(), st.sys, st.mem || []) : [];
     const rows = gpus().map((gpu, g) => {
       const on = set.includes(g), d = devices().findIndex((x) => x.gpu === g), box = el("div", "stack"), b = el("button", `switch${on ? " on" : ""}`);
       b.setAttribute("role", "switch");
@@ -314,7 +318,7 @@ export function settings() {
       b.disabled = on && set.length === 1;   // one at least
       b.onclick = () => post("gpus", (on ? set.filter((x) => x !== g) : [...set, g].sort((x, y) => x - y)).join(","));
       box.append(b);
-      if (on && d >= 0 && limits[d].max >= limits[d].min) box.append(budget(g, d, limits));
+      if (on && limits[d]?.max >= limits[d]?.min) box.append(budget(g, d, limits));
       const own = d < 0 ? 0 : (st.mem || []).filter((s) => s.device === d).reduce((n, s) => n + s.cap, 0);
       return row(it, gpuName(g), () => box, `${fmtBytes(gpu.mem_total)}${gpu.display_active ? ", a display attached" : ""}. ` +
         (own && !on ? `Only the image model runs there, in ${fmtBytes(own)}.`
@@ -481,7 +485,7 @@ export function settings() {
         ["vision", "Image input", toggle, "Loads the vision encoder (about 1 GiB of VRAM), so chat requests can carry images."],
       ]],
       ["Refusals", "chat", [
-        ["abliterated", "Abliterated", (it) => (ready() && !h().abliteration ? el("span", "set-now", "not in this package: download it again") : toggle(it)),
+        ["abliterated", "Refusal override", (it) => (ready() && !h().abliteration ? el("span", "set-now", "not in this package: download it again") : toggle(it)),
           "Takes the direction that makes the model refuse out of what its layers write, with a community abliteration in the package: it answers most of what the stock model declines, and has no built-in guardrails. Its other answers change little. Switches at once, without a reload."],
       ]],
       ["RAM", "experts", [
@@ -499,7 +503,7 @@ export function settings() {
 
   // the image model's, on the Model page
   const IMAGE = () => [
-    ["Image generation", "image", [
+    ["Image model", "image", [
       ["image_gpu", "GPU", (it) => seg(it, [[it.default, "Auto"], ...gpus().map((_, g) => [String(g), `GPU${g}`, gpuName(g)])]),
         "Where the image model runs; the language model need not use that GPU. Auto: the fastest of the language model's GPUs. What it takes there the language model gives up, first of its context and streams: a GPU with room to spare leaves it more, and is slower."],
       ["image_share", "Share beside replies", (it) => auto(it, { min: 5, max: 100, step: 5, cur: +it.default, fmt: (n) => `${n}% of its GPU` }),
@@ -679,30 +683,30 @@ export function settings() {
     button.title = cfg.restart.length ? `Load the model again with the changed settings: ${waiting()}` : "Start the stopped engine again";
     const focus = document.activeElement?.getAttribute("aria-label");
 
-    // the Model page: the selected models' settings
-    const page = $("model-config");
-    page.hidden = !selected;
+    // the Model page: what is loaded, why it stopped or what waits for a restart on top; the language model's settings under
+    // its list, the image model's under its own
+    const head = $("model-head"), page = $("model-config"), draws = $("image-config");
+    head.hidden = !selected;
+    page.hidden = !selected || cfg.model !== e.model?.split("-")[0];   // (while it starts, the settings may still be the last one's)
+    draws.hidden = !selected || !e.image;
     if (selected) {
-      const head = el("div", "card set-head"), top = el("div", "card-h"), seen = new Set(["gpus"]);
+      const top = el("div", "card-h");
       top.append(el("h2", "", e.label), el("span", "sub", e.status === "loading" ? `loading: ${e.phase || "starting"}…` : summary()));
-      const name = e.models?.find((p) => p.id === e.model)?.name;
-      head.append(top, el("div", "hint", `Saved at once${name ? ` for ${name.replace(/ Q\d$/, "")}, whatever its quant${e.image ? " (the image model's for any)" : ""}` : ""}. Those marked “restart” wait for ` +
-        "Restart engine; the others take effect now, some after a pause of a few seconds. The Memory page shows what they take."), ...banner());
-      page.replaceChildren(head);
-      const image = e.image ? cards(IMAGE(), seen) : [];
-      if (!e.model) {
-        const basic = el("div", "setcols");
-        basic.append(...image);
-        page.append(basic);
-      } else if (cfg.model === e.model.split("-")[0]) {   // (while it starts, the settings may still be the last one's)
-        const basic = el("div", "setcols"), rest = el("div", "setcols"), box = el("details", "set-more");
-        basic.append(...cards(MODEL(), seen), ...image);
-        rest.append(...cards(MORE(), seen), ...outside(true, seen));
-        box.open = more;
-        box.ontoggle = () => (more = box.open);
-        box.append(el("summary", "", "More settings: scheduling, drafting, long context"), rest);
-        page.append(basic, box);
-      }
+      head.replaceChildren(top, ...banner());
+    }
+    if (!page.hidden) {
+      const basic = el("div", "setcols"), rest = el("div", "setcols"), box = el("details", "set-more"), seen = new Set(["gpus"]);
+      basic.append(...cards(MODEL(), seen));
+      rest.append(...cards(MORE(), seen), ...outside(true, seen));
+      box.open = more;
+      box.ontoggle = () => (more = box.open);
+      box.append(el("summary", "", "More settings: scheduling, drafting, long context"), rest);
+      page.replaceChildren(basic, box);
+    }
+    if (!draws.hidden) {
+      const cols = el("div", "setcols");
+      cols.append(...cards(IMAGE(), new Set()));
+      draws.replaceChildren(cols);
     }
 
     // the Settings page: the machine's

@@ -1,8 +1,8 @@
-// Model page: the language models and the image models, a row per model with a cell per package (quant: its size,
-// whether it fits this machine, installed, loaded or downloading), and the selected package's details and actions
-// beside them (download with progress, cancel, resume, load / unload / delete; a click on a cell pulses the one it
-// asks for next), from the front end's /catalog. A language model and an image model can be loaded together. The
-// loaded models' settings above them: settings.js
+// Model page: the language models and, below their settings, the image models: each list a row per model with a cell per
+// package (quant: its size, whether it fits this machine, installed, loaded or downloading), and its selected package's
+// details and actions beside it (download with progress, cancel, resume, load / unload / delete; a click on a cell
+// pulses the one it asks for next), from the front end's /catalog. A language model and an image model can be loaded
+// together. The loaded models' settings under their lists: settings.js
 import { st } from "./state.js";
 
 const ABOUT = {   // a model's tagline and its description
@@ -38,16 +38,19 @@ const shown = (p) => p.published || p.installed || again(p) || !!p.job;
 const PULSE = 2700;   // ms the next action pulses after a click on a cell (three beats)
 const fitText = (p) => (p.fits ? (p.moe ? "fits in RAM + VRAM" : "fits in VRAM") : p.moe ? "larger than RAM + VRAM: slower" : "too large for VRAM");
 
-export function modelsView(host) {
-  let data = null, busy = false, message = "", sel = null, picked = false, drawn = "", held = false;
+export function modelsView(...hosts) {   // the language models' section and the image models': a place for the list, one for the details
+  let data = null, busy = false, drawn = "", held = false;
+  let message = "", where = 0;   // an action's error, and the list it is shown in
+  const sel = [null, null], picked = [false, false];   // the selected package of each list, and whether a click chose it
   let pulse = null;   // [the package last clicked, when]
 
   // a redraw replaces the buttons: not between a press and its release, which would lose the click
-  host.addEventListener("pointerdown", () => (held = true));
+  for (const host of hosts) host.addEventListener("pointerdown", () => (held = true));
   window.addEventListener("pointerup", () => { if (held) { held = false; setTimeout(draw); } });
 
-  async function act(fn) {
+  async function act(fn, list) {
     message = "";
+    where = list;
     try { const j = await fn(); if (j?.packages) data = j; } catch (e) { message = e.message; }
     draw();
     refresh();
@@ -78,11 +81,11 @@ export function modelsView(host) {
     return box;
   }
 
-  function button(label, fn, primary, id = label) {
+  function button(label, fn, primary, list = 0) {
     const b = el("button", label);
-    b.id = `mdl-act-${id}`;   // a redraw gives the focus back by it
+    b.id = `mdl-act-${list}-${label}`;   // a redraw gives the focus back by it
     if (primary) b.className = "on";
-    b.onclick = () => act(fn);
+    b.onclick = () => act(fn, list);
     return b;
   }
 
@@ -112,7 +115,7 @@ export function modelsView(host) {
   }
 
   function cell(p) {
-    const on = p.key === sel;
+    const list = +p.image, on = p.key === sel[list];
     const c = el("button", undefined, "mdl-cell" + (p.installed ? " have" : "") + (p.loaded ? " live" : "") + (on ? " sel" : ""));
     c.id = `mdl-${p.key}`;
     c.setAttribute("aria-pressed", String(on));
@@ -122,7 +125,7 @@ export function modelsView(host) {
     if (p.recommended) top.append(el("span", "★", "mdl-star"));
     top.append(el("span", p.size ? gb(p.size) : "—", "mdl-sz" + (p.fits == null ? "" : p.fits ? " ok" : " no")));   // its color: the fit
     c.append(top, state(p));
-    c.onclick = () => { sel = p.key; picked = true; pulse = [p.key, performance.now()]; draw(); };
+    c.onclick = () => { sel[list] = p.key; picked[list] = true; pulse = [p.key, performance.now()]; draw(); };
     return c;
   }
 
@@ -158,7 +161,7 @@ export function modelsView(host) {
       u.append(button("Update", () => post("/update", {}), true));
       card.append(u);
     }
-    if (message) card.append(el("div", message, "mdl-err"));
+    if (message && !where) card.append(el("div", message, "mdl-err"));
     const legend = el("div", undefined, "mdl-legend");
     for (const [mark, text] of [[el("span", "GB", "mdl-sz ok"), "runs at full speed here"], [el("span", "GB", "mdl-sz no"), "slower here, or too large"],
       [el("span", "★", "mdl-star"), "recommended"], [el("span", undefined, "mdl-swatch have"), "installed"], [el("span", undefined, "mdl-swatch"), "on the Hub"]]) {
@@ -173,7 +176,9 @@ export function modelsView(host) {
   function images(list, columns) {
     const card = el("div", undefined, "card"), h = el("div", undefined, "card-h");
     h.append(el("h2", "Image generation"));
-    card.append(h, el("div", "Runs beside the language model, which can then draw in the chat, or alone.", "mdl-lead"), table(list, columns));
+    card.append(h, el("div", "Runs beside the language model, which can then draw in the chat, or alone.", "mdl-lead"));
+    if (message && where) card.append(el("div", message, "mdl-err"));
+    card.append(table(list, columns));
     return card;
   }
 
@@ -196,26 +201,26 @@ export function modelsView(host) {
     if (p.file) fact("file", p.file);
     card.append(facts);
 
-    const acts = el("div", undefined, "mdl-acts"), notes = [];
+    const acts = el("div", undefined, "mdl-acts"), notes = [], act = (label, fn, primary) => button(label, fn, primary, +p.image);
     const loaded = data.packages.filter((x) => x.loaded && x !== p), same = loaded.find((x) => x.image === p.image), beside = loaded.find((x) => x.image !== p.image);
     const load = () => post("/engine", { [p.image ? "image" : "model"]: p.key }), unload = () => post("/engine", { [p.image ? "image" : "model"]: null });
     if (stopped) {
-      acts.append(button("Load again", load, true), button("Unload", unload));
+      acts.append(act("Load again", load, true), act("Unload", unload));
     } else if (p.loaded) {
-      acts.append(button("Unload", unload), button("Reload", () => post("/restart", {})));
+      acts.append(act("Unload", unload), act("Reload", () => post("/restart", {})));
     } else if (p.installed) {
-      acts.append(button("Load", load, true),
-        button("Delete", () => confirm(`Delete ${p.file}?`) && post("/catalog", { action: "delete", key: p.key })));
+      acts.append(act("Load", load, true),
+        act("Delete", () => confirm(`Delete ${p.file}?`) && post("/catalog", { action: "delete", key: p.key })));
       if (same) notes.push(el("div", `Loading it unloads ${same.name}.`, "hint"));
     } else if (running(p)) {
       card.append(progress(p.job));
-      acts.append(button("Cancel", () => post("/catalog", { action: "cancel", key: p.key })));
+      acts.append(act("Cancel", () => post("/catalog", { action: "cancel", key: p.key })));
     } else if (!p.published) {
       notes.push(el("div", "Not published yet.", "hint"));
     } else {
       if (failed(p)) notes.push(el("div", `The download stopped: ${p.job.state}`, "mdl-err"));
-      acts.append(button(again(p) ? "Resume" : "Download", () => post("/catalog", { action: "download", key: p.key }), p.recommended || again(p)));
-      if (again(p)) acts.append(button("Discard", () => post("/catalog", { action: "delete", key: p.key })));
+      acts.append(act(again(p) ? "Resume" : "Download", () => post("/catalog", { action: "download", key: p.key }), p.recommended || again(p)));
+      if (again(p)) acts.append(act("Discard", () => post("/catalog", { action: "delete", key: p.key })));
       else if (p.size && data.free < p.size) notes.push(el("div", `It needs ${gb(p.size)} free; the models folder has ${gb(data.free)}.`, "warn"));
     }
     if (beside && (p.loaded || p.installed)) notes.push(el("div", `${p.loaded ? "Unloading" : "Loading"} it starts ${beside.name} again: the engine divides the memory between the two.`, "hint"));
@@ -231,13 +236,15 @@ export function modelsView(host) {
 
   function draw() {
     if (!data) {
-      host.replaceChildren(el("div", "Reading the model catalog…", "card"));
+      hosts[0].querySelector(".mdl-list").replaceChildren(el("div", "Reading the model catalog…", "card"));
       return;
     }
-    const visible = data.packages.filter(shown);
     // until one is picked: the loaded package, a download, the recommended one, an installed one
-    if (!picked || !visible.some((p) => p.key === sel))
-      sel = (visible.find((p) => p.loaded) || visible.find(running) || visible.find((p) => p.recommended) || visible.find((p) => p.installed) || visible[0])?.key;
+    const lists = [false, true].map((image) => data.packages.filter((p) => p.image === image && shown(p)));
+    lists.forEach((list, i) => {
+      if (!picked[i] || !list.some((p) => p.key === sel[i]))
+        sel[i] = (list.find((p) => p.loaded) || list.find(running) || list.find((p) => p.recommended) || list.find((p) => p.installed) || list[0])?.key;
+    });
     const key = JSON.stringify([data, sel, pulse, message, st.sys?.engine?.status, st.sys?.engine?.error]);
     if (held || key === drawn) return;
     drawn = key;
@@ -247,14 +254,14 @@ export function modelsView(host) {
       groups.get(p.model).push(p);
     }
     const list = [...groups].filter(([, packages]) => packages.some(shown)), draws = list.filter(([, packages]) => packages[0].image), talks = list.filter((x) => !draws.includes(x));
-    const focus = host.contains(document.activeElement) ? document.activeElement.id : "";
-    const layout = el("div", undefined, "mdl-layout"), lists = el("div", undefined, "mdl-lists"), p = visible.find((x) => x.key === sel);
+    const focus = hosts.some((host) => host.contains(document.activeElement)) ? document.activeElement.id : "";
     const columns = Math.max(quantsOf(talks).length, quantsOf(draws).length);
-    lists.append(language(talks, columns));
-    if (draws.length) lists.append(images(draws, columns));
-    layout.append(lists);
-    if (p) layout.append(detail(p));
-    host.replaceChildren(layout);
+    [language(talks, columns), images(draws, columns)].forEach((card, i) => {
+      const p = lists[i].find((x) => x.key === sel[i]);
+      hosts[i].querySelector(".mdl-list").replaceChildren(card);
+      hosts[i].querySelector(".mdl-details").replaceChildren(...(p ? [detail(p)] : []));
+    });
+    hosts[1].hidden = !draws.length;
     if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
   }
 

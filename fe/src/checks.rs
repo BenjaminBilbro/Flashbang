@@ -663,17 +663,25 @@ fn chat_cache_survives_omitted_reasoning() {
     }
 }
 
-// /v1/models: the loaded model's name, then the alias unless it is none or the same name
+// /v1/models: each loaded model's name, then its alias unless it is none or the same name; only language models
+// have a context
 #[test]
-fn model_alias() {
-    let ids = |alias: Option<&str>| {
-        let list = http::model_list("Qwen-3.8-Flash-Next-Q3", alias.map(str::to_owned), &json!(32768));
-        assert!(list["data"].as_array().unwrap().iter().all(|m| m["context_length"] == 32768));
-        list["data"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+fn model_aliases() {
+    let (model, image) = ("Qwen-3.8-Flash-Next-Q3", "FLUX-3-Image-Klein-Q4");
+    let ids = |model: Option<&str>, image: Option<&str>, aliases: [&str; 2]| {
+        let aliases = aliases.map(|a| (!a.is_empty()).then(|| a.to_owned()));
+        let list = http::model_list(model, image, aliases, &json!(32768));
+        let list = list["data"].as_array().unwrap();
+        let contexts = list.iter().filter(|m| m["context_length"] == 32768).count();
+        (list.iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>().join(" "), contexts)
     };
-    assert_eq!(ids(Some("current")), ["Qwen-3.8-Flash-Next-Q3", "current"]);
-    assert_eq!(ids(None), ["Qwen-3.8-Flash-Next-Q3"]);
-    assert_eq!(ids(Some("Qwen-3.8-Flash-Next-Q3")), ["Qwen-3.8-Flash-Next-Q3"]);
+    let defaults = crate::paths::ALIASES.map(|(_, default)| default);
+    let both = format!("{model} local-model {image} local-diffusion");
+    assert_eq!(ids(Some(model), Some(image), defaults), (both, 2));
+    assert_eq!(ids(Some(model), None, defaults), (format!("{model} local-model"), 2));
+    assert_eq!(ids(None, Some(image), defaults), (format!("{image} local-diffusion"), 0));
+    assert_eq!(ids(Some(model), Some(image), ["", ""]), (format!("{model} {image}"), 1));
+    assert_eq!(ids(Some(model), Some(image), [model, image]), (format!("{model} {image}"), 1));
 }
 
 #[test]

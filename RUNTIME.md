@@ -899,8 +899,8 @@ tokens.
   `%LOCALAPPDATA%\Flashbang`, which updates and uninstalls leave alone. The models folder is `models_dir`, else
   `FLASHBANG_MODEL_PATH`, else `.cache/flashbang/models` in the home folder (the engine looks there for a `model`
   given as a file name alone, and the tools default to it). `models_dir` and `kv_dir` (passed to the engine as
-  `--kv-dir`; `/paths`), `port`, `model_alias`, `auto_load`, `chat_history` and `chats_dir` (`/server`) are set on the
-  Settings page.
+  `--kv-dir`; `/paths`), `port`, `model_alias`, `image_alias`, `auto_load`, `chat_history` and `chats_dir` (`/server`)
+  are set on the Settings page.
 - **Saved chats** (`fe/src/chats.rs`): while `chat_history` is on (off by default; the Chat and Settings pages switch
   it), the Chat page saves each chat as `<id>.json` in `chats_dir`, else `chats` in the data folder: its
   options, its messages, their attachments (images as data URLs, text files as text) and the pictures drawn, the whole
@@ -957,7 +957,7 @@ tokens.
   `/server`, `/restart`, `/snapshot`, `/heap`, `/tensor`, `/test`, `/speed-test`, `/ws` (telemetry for the UI),
   `/chats` (saved chats, above), `/chat/tokens` (a chat request's prompt tokens, its images' included, and the
   context: the Chat page's meter); any other path is a JSON 404 naming it. No grammar constraints, logprobs or `n > 1`. `/v1/models` lists the loaded package's name and `model_alias`
-  (`current` by default, empty for none), which names whichever model is loaded; a request's `model` selects
+  (`local-model` by default, empty for none), which names whichever model is loaded; a request's `model` selects
   nothing, every request goes to the loaded model, and replies carry its name.
 - **Images API** (`fe/src/images.rs`): `/v1/images/generations` on the image model. `size` `<w>x<h>` (multiples of 16
   from 64 to 8192, up to `image_max_mp`) or auto, `n` up to 10 (one after the other), `quality` low, medium or high (4,
@@ -966,7 +966,7 @@ tokens.
   is). Beyond OpenAI's: `steps` (1 - 100), `seed` (an image's comes back with it; the same one gives the same
   picture), and with `progress` true a stream has an `image_generation.progress` event a step. A transparent
   background is refused, and `/v1/images/edits` is not there. `/v1/models` lists the image model after the language
-  model.
+  model, and `image_alias` (`local-diffusion` by default, empty for none), which names whichever image model is loaded.
 - **Reasoning budget** (`api::reasoning_budget`, `Seq::think`): a share of the output limit by reasoning effort (the
   `reasoning_budget` settings), or a request's `reasoning_budget_tokens` as in llama.cpp. Past it, at the end of a
   character, the engine forces a close in the model's voice and `</think>` instead of samples, so the turn still
@@ -991,16 +991,23 @@ tokens.
 - **UI** (`ui/`, plain JS modules, Canvas 2D / WebGL 2, no build step; the front end embeds the files at build
   time): timeline of every lane, the experts' marks and the KV store's copies and files, load strip (right-click: the
   pinned category, the span), KV page table (the first 1024 pages, widened while higher ones are in use or kept;
-  "full width" hides it and the load strip), streams (token bands or 80x25 consoles), Memory page (bars; redrawn once a
-  second, and when a memory report arrives), Model (the loaded models' settings, section 10; the language models
-  and the image models, a row per model with a cell per package: size colored by fit, installed, loaded (lit) or a
-  download's progress; the selected package's details and actions: download, cancel, resume, load, unload, reload,
-  delete, the one a click on a cell asks for next pulsing; updates), Tensors (tensor viewer), Chat (below), Settings
-  (the machine's and the server's, section 10). While settings wait for a restart, or the engine stopped, the header
-  has Restart engine on every page. During startup the conductor keeps the telemetry going while a helper thread runs the long phases (`expert_preload_all`'s reads, a
-  span per expert on the IO rows; building the stages), so the timeline moves. Telemetry arrives batched over
-  `/ws?batch=1`; a browser that connects gets the latest machine metrics, hello, memory report, stats and settings,
-  in that order (the metrics are sampled only while a browser watches, so they can be the oldest).
+  "full width" hides it and the load strip), streams (token bands or 80x25 consoles, and the images being made: their
+  steps and a thumbnail of each picture that goes to the client, its previews and the finished one, which stays 15 s),
+  the status panel (tokens / s over the last second, or half of it after a jump; the speed record is the highest that
+  showed, kept in the browser until Reset), Memory page (bars; redrawn once a
+  second, and when a memory report arrives), Model (what is loaded, why it stopped or what waits for a restart; the
+  language models, then the loaded one's settings, section 10; the image models, then the loaded one's: a row per
+  model with a cell per package: size colored by fit, installed, loaded (lit) or a download's progress; beside each
+  list its selected package's details and actions: download, cancel, resume, load, unload, reload, delete, the one a
+  click on a cell asks for next pulsing; updates), Tensors (tensor viewer), Chat (below), Settings (the machine's and
+  the server's, section 10). While settings wait for a restart, or the engine stopped, the header has Restart engine
+  on every page; it also has Test query (`/test`: a story of 600 tokens), Test prefill (`{"prefill":true}`: up to 32K
+  tokens of this file, which no cache has or keeps, for one token, or 30 s of it) and Test image (`{"image":true}`: a
+  512 x 512 cat, its coat, scene and style drawn by lot). During startup the conductor keeps the telemetry going while
+  a helper thread runs the long phases (`expert_preload_all`'s reads, a span per expert on the IO rows; building the
+  stages), so the timeline moves. Telemetry arrives batched over `/ws?batch=1`; a browser that connects gets the
+  latest machine metrics, hello, memory report, stats and settings, in that order (the metrics are sampled only while
+  a browser watches, so they can be the oldest).
 - **Chat page** (`ui/chat.js`, `ui/markdown.js`): a conversation with the loaded model over `/v1/chat/completions`
   (streamed; Stop drops the request, which cancels it), for quick questions and to see that a model works. Each chat
   has its own system prompt, reasoning effort and temperature. Attachments, by the button, pasting or dropping: PNG,
@@ -1034,10 +1041,11 @@ setting at its default, the model's own (`model/*.h`) included, stays commented 
 restarts the engine; one changed back no longer waits for it). Every setting's help text is in the table in
 `rt/config.h`.
 
-The UI (`ui/settings.js`) has the per-model settings on the Model page, above the models while one is loaded, loading
-or stopped: a switch and a VRAM budget per GPU, the layer split, context, KV cache, streams, formats, drafts, image
-input, the abliteration, the RAM caches and the image model's (its GPU, its share beside replies, the largest
-picture), with scheduling, drafting and long context folded below. The Settings page has the rest: server, loading at
+The UI (`ui/settings.js`) has the per-model settings on the Model page, under the language models while one is loaded,
+loading or stopped: a switch and a VRAM budget per GPU, the layer split, context, KV cache, streams, formats, drafts,
+image input, the abliteration (Refusal override) and the RAM caches, with scheduling, drafting and long context folded
+below; and under the image models the loaded one's (its GPU, its share beside replies, the largest picture). The
+Settings page has the rest: server, loading at
 start, folders, CPU, prompt cache, serving, and the command line that starts the app with the values shown (every
 setting, or those changed; `/server` gives the executable). A setting at its default shows as Auto, with what it came
 to (choosing Auto writes the default, which the file keeps commented out), and restart settings are marked.

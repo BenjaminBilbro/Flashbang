@@ -42,7 +42,7 @@ The following models are supported. Weights are on Hugging Face, with a range of
 - **Inkling 2 Mini**, a 26B looping mixture-of-experts model, also runs on GPU only.
 
 Every one of these packages also holds a community abliteration of its model (most refusals removed): a switch in the
-model's settings, off by default, that takes effect at once.
+model's settings (Refusal override), off by default, that takes effect at once.
 
 One image model is supported, loaded beside any of them or alone:
 
@@ -86,7 +86,7 @@ For Windows (an NVIDIA RTX 30 series GPU or newer, driver 575 or newer):
    and run it.
 2. Flashbang starts in the system tray. Double-click the icon to open the status window, then click **Model** to open
    the dashboard's Model page.
-3. Once the model is loaded, point your client at `http://127.0.0.1:11434/v1`. No API key is needed. The model name 'current' always resolves to whichever model is loaded.
+3. Once the model is loaded, point your client at `http://127.0.0.1:11434/v1`. No API key is needed. The model name `local-model` always resolves to whichever language model is loaded, and `local-diffusion` to the image model.
 
 With an image model loaded too, ask for a picture on the Chat page ("draw me a cat"): the language model writes the
 prompt and calls the image model. Clients use `/v1/images/generations`. The order the two are loaded in does not matter:

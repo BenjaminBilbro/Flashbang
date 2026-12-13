@@ -4,6 +4,8 @@ use crate::{
     tokenizer::Tokens,
     vision::Picture,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{ImageBuffer, Rgb, codecs::jpeg::JpegEncoder, imageops};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -44,6 +46,7 @@ pub struct Session {
 struct Canvas {
     sender: mpsc::UnboundedSender<Shot>,
     rgb: Vec<u8>, // the parts of a picture so far
+    facts: Value, // what the dashboards know of it (ipc::DRAW), for one that connects later
 }
 
 struct Browser {
@@ -130,11 +133,26 @@ impl State {
             3 => Shot::Failed("The image was cancelled".into()),
             _ => Shot::Failed("The engine refused the image request".into()),
         };
-        let last = matches!(shot, Shot::Done(_) | Shot::Failed(_));
+        let end = match shot {
+            Shot::Done(_) => Some("done"),
+            Shot::Failed(_) => Some("failed"),
+            _ => None,
+        };
         let _ = canvas.sender.send(shot);
-        if last {
+        if let Some(end) = end {
             self.canvases.remove(&id);
+            Backend::broadcast(self, &Record::json(ipc::DRAW, &json!({"id":id, "end":end})));
+        } else {
+            self.tell(id, "done", json!(word(2)));
         }
+    }
+
+    // a fact about an image in the making, to the dashboards
+    fn tell(&mut self, id: u32, key: &str, value: Value) {
+        if let Some(canvas) = self.canvases.get_mut(&id) {
+            canvas.facts[key] = value.clone();
+        }
+        Backend::broadcast(self, &Record::json(ipc::DRAW, &json!({"id":id, key:value})));
     }
 
     // the images being made and waiting
@@ -528,6 +546,7 @@ impl Backend {
             })
             .collect();
         replay.push(Record::json(ipc::SYNC, &json!({"seqs":state.seqs.values().collect::<Vec<_>>(), "tails":tails, "queued":state.waiting.values().collect::<Vec<_>>()})).frame());
+        replay.extend(state.canvases.values().map(|c| Record::json(ipc::DRAW, &c.facts).frame()));
         let id = self.next_browser.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = mpsc::channel(64);
         let bytes = Arc::new(AtomicUsize::new(0));
@@ -670,18 +689,38 @@ impl Backend {
         let words = [id, draw.width, draw.height, draw.steps, draw.previews, draw.seed as u32, (draw.seed >> 32) as u32];
         let body: Vec<u8> = words.iter().chain(draw.ids).flat_map(|w| w.to_le_bytes()).collect();
         let (sender, receiver) = mpsc::unbounded_channel();
-        state.canvases.insert(id, Canvas { sender, rgb: Vec::new() });
+        let facts = json!({"id":id, "w":draw.width, "h":draw.height, "steps":draw.steps});
+        let record = Record::json(ipc::DRAW, &facts);
+        state.canvases.insert(id, Canvas { sender, rgb: Vec::new(), facts });
         if let Err(error) = session.memory.send(ipc::IMAGE, &body) {
             state.canvases.remove(&id);
             return Err(ApiError::unavailable(error.to_string()));
         }
+        Self::broadcast(&mut state, &record);
         Ok(Drawing { id, receiver, backend: self.clone(), session: session.clone() })
+    }
+
+    // an image's picture so far, small, to the dashboards
+    pub fn show(&self, id: u32, rgb: &[u8], w: u32, h: u32) {
+        const SIDE: u32 = 384;
+        if !self.watched() {
+            return;
+        }
+        let Some(picture) = ImageBuffer::<Rgb<u8>, _>::from_raw(w, h, rgb) else {
+            return;
+        };
+        let side = w.max(h).max(SIDE);
+        let small = imageops::thumbnail(&picture, (w * SIDE / side).max(1), (h * SIDE / side).max(1));
+        let mut jpeg = Vec::new();
+        if JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&small).is_ok() {
+            self.lock().tell(id, "jpeg", json!(STANDARD.encode(jpeg)));
+        }
     }
 }
 
 // an image in the making; dropped, it is cancelled
 pub struct Drawing {
-    id: u32,
+    pub id: u32,
     receiver: mpsc::UnboundedReceiver<Shot>,
     backend: Arc<Backend>,
     session: Arc<Session>,
@@ -697,8 +736,10 @@ impl Drawing {
 }
 impl Drop for Drawing {
     fn drop(&mut self) {
-        if self.backend.lock().canvases.remove(&self.id).is_some() {
+        let mut state = self.backend.lock();
+        if state.canvases.remove(&self.id).is_some() {
             let _ = self.session.memory.send(ipc::CANCEL, &self.id.to_le_bytes());
+            Backend::broadcast(&mut state, &Record::json(ipc::DRAW, &json!({"id":self.id, "end":"cancelled"})));
         }
     }
 }

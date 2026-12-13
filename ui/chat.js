@@ -330,7 +330,7 @@ export function chatView(host) {
   }
 
   function request(messages) {
-    const r = { model: "current", messages };
+    const r = { model: "local-model", messages };
     if (chat.reasoning) r.reasoning_effort = chat.reasoning;
     if (chat.temperature !== null) r.temperature = chat.temperature;
     if (draws()) r.tools = TOOLS;

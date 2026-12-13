@@ -55,13 +55,15 @@ button.icon { padding: 4px 8px; line-height: 1; }
 /* top bar */
 header.top { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 12px;
   background: linear-gradient(180deg, #071029, #050b18); border-bottom: 1px solid var(--border); }
-.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand { display: flex; flex: none; align-items: center; gap: 10px; }
 .brand svg { flex: none; filter: drop-shadow(0 0 6px var(--accent-glow)); }
 #wordmark { display: block; height: 22px; }
 .pill { color: var(--text-muted); border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; white-space: nowrap; }
 .pill.live { color: var(--text-secondary); }
 .pill.down { color: var(--warning); border-color: rgba(250, 178, 25, 0.45); }
 .pill.live::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--good); box-shadow: 0 0 6px var(--good); vertical-align: 1px; }
+#conn { min-width: 0; overflow: hidden; text-overflow: ellipsis; }   /* what gives way in a narrow window */
+header.top > button, #running { flex: none; white-space: nowrap; }
 .spacer { flex: 1; }
 #topmsg { color: var(--text-muted); max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -128,12 +130,15 @@ pre { background: var(--surface-3); border: 1px solid var(--border); border-radi
 
 /* status panel */
 .ph { color: var(--text-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; margin: 14px 0 6px; }
-.ph:first-child { margin-top: 0; }
+#panel > .ph:first-child { margin-top: 0; }
 .hero { font-size: 60px; font-weight: 600; line-height: 1.05; }
 .hero-l { color: var(--text-secondary); margin-bottom: 6px; }
 .kv-rows { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; }
-.kv-rows .k { color: var(--text-secondary); }
-.kv-rows .v { font-variant-numeric: tabular-nums; text-align: right; }
+.kv-rows .kv { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 10px; }   /* each row with the room it needs */
+.kv-rows .k { color: var(--text-secondary); white-space: nowrap; }
+.kv-rows .v { font-variant-numeric: tabular-nums; text-align: right; min-width: 0; }
+.record { margin-top: 3px; text-align: right; }
+.record button { margin-top: 5px; padding: 2px 10px; font-size: 12px; }
 .dev { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
 .dev .name { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: var(--text-secondary); }
 .dev .name b { color: var(--text-primary); font-weight: 600; }
@@ -194,6 +199,13 @@ pre { background: var(--surface-3); border: 1px solid var(--border); border-radi
   background: var(--surface-2); border: 1px solid var(--border); }
 .console-mode .srow .scount, .console-mode .srow .swhere { display: none; }
 .console-mode .terminal-thumb { grid-column: 1 / -1; width: 100%; margin: 4px 0 0; }
+.spic { grid-column: 2 / -1; margin: 4px 0; }   /* an image's picture */
+.spic.none { display: none; }
+.spic img { display: block; max-width: 100%; max-height: 120px; border-radius: 4px; }
+.console-mode .spic { display: block; grid-column: 1 / -1; margin: 4px 0 0; padding: 4px; background: #000; border: 1px solid var(--border); border-radius: 4px; }
+.console-mode .spic div { aspect-ratio: 720 / 400; }
+.console-mode .spic img { width: 100%; height: 100%; max-height: none; object-fit: contain; border-radius: 0; }
+.console-mode .spic.none img { visibility: hidden; }
 .stream-dialog { width: min(1000px, calc(100vw - 32px)); max-width: none; max-height: calc(100vh - 32px);
   box-sizing: border-box; padding: 18px; border: 1px solid var(--border); border-radius: 12px;
   background: var(--surface-1); color: var(--text-primary); box-shadow: 0 16px 80px #0009; }
@@ -246,7 +258,8 @@ button.primary { background: var(--accent); color: #fff; border-color: var(--acc
   background: var(--surface-2); color: var(--text-primary); font: 12px/1.5 Consolas, "Cascadia Mono", monospace; overflow-wrap: anywhere; }
 #set-command .inline { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding-bottom: 8px; }
 .setcols { columns: 470px 3; column-gap: 14px; }
-#model-config > .card { margin-bottom: 14px; }
+#model-head .card-h:last-child { margin-bottom: 0; }
+#image-config { margin-top: 14px; }
 .setcard { break-inside: avoid; margin-bottom: 14px; padding: 12px 16px 6px; container-type: inline-size; }
 .setcard > .card-h { margin-bottom: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
 .setcard > .card-h svg { color: var(--cyan); flex: none; }
@@ -327,10 +340,9 @@ input[type=range] { width: 100%; padding: 0; border: 0; background: none; accent
 .tensor-dialog canvas, .tensor-dialog img { display: block; width: 100%; aspect-ratio: 2 / 1; }
 .tensor-dialog [hidden] { display: none; }
 .tensor-stats { display: flex; flex-wrap: wrap; gap: 10px 24px; margin-top: 12px; font-variant-numeric: tabular-nums; }
-/* Model page: the language models and the image models, a row per model with a cell per package, the selected package's details and actions beside them */
-#models-view { display: flex; flex-direction: column; gap: 14px; container-type: inline-size; }
+/* Model page: the language models and the image models, a row per model with a cell per package, each list's selected package's details and actions beside it (the image model's settings under its list) */
+.mdl-section { container-type: inline-size; }
 .mdl-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); gap: 14px; align-items: start; }
-.mdl-lists { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .mdl-lead { color: var(--text-secondary); }
 .mdl-update { display: flex; align-items: center; gap: 12px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px; color: var(--text-primary); }
 .mdl-models { margin-top: 10px; }
@@ -548,6 +560,8 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
   <button id="restart" class="primary" hidden>Restart engine</button>
   <span id="running" class="sub">0 running</span>
   <button id="test" title="Start a test query (the front end runs it; each click adds one more stream)">Test query</button>
+  <button id="test-prefill" title="Have the model read a long new prompt, up to 32K tokens, and write one token: prefill alone (at most 30 seconds of it)">Test prefill</button>
+  <button id="test-image" title="Draw a test picture, a 512 x 512 cat, with the image model (it shows under Streams on the Dashboard)">Test image</button>
   <button class="icon" id="panelbtn" aria-label="Toggle status panel" title="System status">
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M10 2.5v11"/></svg>
   </button>
@@ -610,7 +624,15 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
       </details>
       </div>
     </section>
-    <section class="page" data-page="model"><div id="model-config" hidden></div><div id="models-view"></div></section>
+    <section class="page" data-page="model">
+      <div class="card set-head" id="model-head" hidden></div>
+      <div class="mdl-section" id="language-section"><div class="mdl-layout"><div class="mdl-list"></div><div class="mdl-details"></div></div></div>
+      <div id="model-config" hidden></div>
+      <div class="mdl-section" id="image-section" hidden><div class="mdl-layout">
+        <div><div class="mdl-list"></div><div id="image-config" hidden></div></div>
+        <div class="mdl-details"></div>
+      </div></div>
+    </section>
     <section class="page" data-page="tensors"><div class="card" id="tensor-view"></div></section>
     <section class="page" data-page="settings">
       <div class="card set-head">

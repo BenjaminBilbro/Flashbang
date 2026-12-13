@@ -2,10 +2,12 @@
 // the wave's color, lit while a step with the stream runs), its slot, prefill progress, counts, rate and, on a second
 // line, a token band; or in console mode a grid of cards, each with a terminal thumbnail (F_TEXT from the front end).
 // Finished streams fade out after four seconds; an open terminal popover keeps its final screen and stats until closed.
+// An image being made is a row or a card too, with its steps and its picture (F_DRAW: the previews its client asked for,
+// then the finished one, which stays a while).
 import { st, waveName, waveColor } from "./state.js";
 import { Terminal, TerminalRenderer, terminalView } from "./terminal.js";
 
-const KEEP = 90, LINGER = 4000;
+const KEEP = 90, LINGER = 4000, PICTURE = 15000;   // ms a finished stream and a finished picture stay
 const REASON = { 1: "stop", 2: "length", 3: "cancelled", 4: "context full", 5: "engine disconnected" };
 
 const el = (tag, cls, text) => {
@@ -27,7 +29,7 @@ const svg = (tag, attrs) => {
 // status icon: decode (green dot), prefill / reprefill (a ring filling with the progress), queued (hollow), parked
 // (pause bars), done (by reason)
 function icon(row, state, frac, reason) {
-  const key = `${state}:${state === "prefill" || state === "reprefill" ? Math.round(frac * 40) : 0}:${reason || 0}`;
+  const key = `${state}:${frac ? Math.round(frac * 40) : 0}:${reason || 0}`;
   if (row.iconKey === key) return;
   row.iconKey = key;
   const s = svg("svg", { width: 16, height: 16, viewBox: "0 0 16 16", "aria-hidden": "true" });
@@ -42,6 +44,7 @@ function icon(row, state, frac, reason) {
   if (state === "decode") s.append(svg("circle", { cx: 8, cy: 8, r: 5, fill: "var(--good)" }));
   else if (state === "prefill") ring("var(--cyan)");
   else if (state === "reprefill") ring("var(--k-lens)");
+  else if (state === "drawing") ring("var(--k-image)");
   else if (state === "queued") s.append(svg("circle", { cx: 8, cy: 8, r: 5, fill: "none", stroke: "var(--text-muted)", "stroke-width": 1.5 }));
   else if (state === "parked") s.append(svg("path", { d: "M5.5 4.5v7M10.5 4.5v7", stroke: "var(--text-secondary)", "stroke-width": 2.2, "stroke-linecap": "round" }));
   else if (reason === 1) s.append(svg("path", { d: "M3.5 8.5l3 3 6-7", fill: "none", stroke: "var(--good)", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }));
@@ -56,6 +59,7 @@ function icon(row, state, frac, reason) {
 
 export function streams(host, sub, modes) {
   const rows = new Map();   // request id -> row
+  const images = new Map();   // request id -> an image's row
   let waiting = new Map();  // request id -> [id, prompt tokens, max new]: submitted to the front end, no slot yet
   let mode = "tokens", renderer, selected;
   const observer = new IntersectionObserver((entries) => {
@@ -74,7 +78,7 @@ export function streams(host, sub, modes) {
     if (e.target === dialog && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom)) dialog.close();
   });
 
-  function reset() { dialog.close(); selected = null; observer.disconnect(); rows.clear(); waiting.clear(); host.replaceChildren(); }
+  function reset() { dialog.close(); selected = null; observer.disconnect(); rows.clear(); images.clear(); waiting.clear(); host.replaceChildren(); }
 
   function details() {
     if (!selected) return;
@@ -167,6 +171,44 @@ export function streams(host, sub, modes) {
     r.last = now;
   }
 
+  // an image: its size and steps, then each as it comes: steps done, its picture (a small JPEG), its end
+  function draw(j) {
+    let r = images.get(j.id);
+    if (!r) {
+      if (!j.w) return;   // over before this page connected
+      const d = el("div", "srow"), chip = el("span", "swave"), ph = el("span", "sph"), phase = el("span", "sphase"), bar = el("span", "sbar"),
+        fill = el("i"), time = el("span", "srate"), pic = el("div", "spic"), frame = el("div"), img = el("img");
+      r = { d, icon: el("span", "sicon"), phase, bar, fill, time, pic, img, t0: performance.now(), ended: 0 };
+      chip.style.background = "var(--k-image)";
+      chip.title = "an image";
+      img.alt = `Image #${j.id}`;
+      bar.append(fill);
+      ph.append(phase, bar);
+      frame.append(img);
+      pic.append(frame);
+      d.append(r.icon, chip, el("span", "sid", `#${j.id}`), el("span", "swhere", "image"), ph, el("span", "scount", `${j.w} × ${j.h}`), time, pic);
+      images.set(j.id, r);
+      host.append(d);
+    }
+    if (j.done >= 0 && r.done === undefined) r.t0 = performance.now();   // its turn
+    if (j.end) r.ended = performance.now();
+    if (j.jpeg) r.img.src = `data:image/jpeg;base64,${j.jpeg}`;
+    Object.assign(r, { steps: j.steps ?? r.steps, done: j.done ?? r.done, end: j.end ?? r.end });
+    paint(r, performance.now());
+  }
+
+  function paint(r, now) {
+    const frac = r.end === "done" ? 1 : (r.done || 0) / r.steps, stay = r.end === "done" ? PICTURE : LINGER;
+    icon(r, r.ended ? "done" : r.done === undefined ? "queued" : "drawing", frac, r.end === "done" ? 1 : r.end === "cancelled" ? 3 : 5);
+    r.phase.textContent = r.end ? { done: "drawn", cancelled: "cancelled", failed: "failed" }[r.end] : r.done === undefined ? "queued" : `step ${r.done} of ${r.steps}`;
+    r.bar.style.display = r.ended || r.done === undefined ? "none" : "";
+    r.fill.style.width = `${(frac * 100).toFixed(1)}%`;
+    r.time.textContent = r.done === undefined ? "" : `${(((r.ended || now) - r.t0) / 1000).toFixed(1)} s`;
+    r.pic.classList.toggle("none", !r.img.src);
+    r.d.style.opacity = r.ended ? String(Math.max(0.15, Math.min(1, (r.ended + stay - now) / LINGER))) : "";
+    return !r.ended || now - r.ended < stay;
+  }
+
   function end(id, reason, gen) {
     const r = row(id);
     r.ended ||= performance.now();
@@ -243,8 +285,16 @@ export function streams(host, sub, modes) {
       r.rate.textContent = q.first && q.gen - q.gen0 > 1 ? `${((q.gen - q.gen0) / ((now - q.first) / 1000)).toFixed(1)}/s` : "";
     }
 
+    for (const [id, r] of images) {
+      if (paint(r, now)) continue;
+      r.d.remove();
+      images.delete(id);
+    }
+    const drawing = [...images.values()].filter((r) => !r.ended).length;
+
     details();
     sub.textContent = (live ? `${live} running` : "no streams") + (waiting.size ? ` · ${waiting.size} queued` : "") +
+      (drawing ? ` · ${drawing} image${drawing > 1 ? "s" : ""}` : "") +
       (live ? mode === "console" ? " · click a console to expand" : " · newest token on the right" : "");
   }
 
@@ -274,5 +324,5 @@ export function streams(host, sub, modes) {
     if (selected && !rows.has(selected.id)) renderer.draw(selected.terminal, [screen]);
   }
 
-  return { text, end, sync, queued, update, frame, reset };
+  return { text, end, sync, queued, draw, update, frame, reset };
 }

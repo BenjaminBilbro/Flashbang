@@ -20,13 +20,27 @@ settings, packages or the engine protocol.
 - **Load models at start** (Settings, `auto_load`; off by default): starts with the language model and the image model
   that were loaded when Flashbang last ran.
 - The Model page lists the image models in a section of their own, Image generation, under the language models.
+- An image model alias (`image_alias`, `local-diffusion` by default, empty for none), which `/v1/models` lists beside
+  the loaded image model's name as it does the model alias.
+- The Dashboard's Streams show the images being made beside the language model's streams: the steps done and a thumbnail,
+  of the previews a client asks for and of the finished picture.
+- **Test prefill** and **Test image** in the header, beside Test query: a prompt of up to 32K tokens that no cache has,
+  for one token of output, and a 512 x 512 cat, another one each time.
+- A speed record in the status panel, the highest tokens / s the Dashboard has shown in this browser, with a Reset button.
 
 ### Changed
 
+- The model alias (`model_alias`) is `local-model` by default instead of `current`. Requests that still say `current`
+  work: a request's model name selects nothing.
+- The Model page has what is loaded on top, then the language models, the loaded one's settings, the image models and
+  theirs. Each list has its own selected package beside it.
 - A long prompt alone on two GPUs runs about 21% faster where every expert fits in VRAM: its next chunk also starts on the
   wave it calls home, which waited for the chunk on the other wave, with the second GPU idle meanwhile. The 35B Q4 on an
   RTX 4090 and a 3090 reads 22,016 tokens in 5.2 s instead of 6.2 (`--mode bench --streams 1 --gen 64`).
 - The timeline shows the handoff between GPUs (`residual`) as long as its copy takes, without its wait in the driver.
+- The status panel's tokens / s follow a change within half a second, instead of averaging two.
+- The header says which port Flashbang serves on.
+- The switch for the abliteration is called Refusal override (Abliterated before); its key is still `abliterated`.
 - GPU numbers are `nvidia-smi`'s everywhere. With `head_gpu` set, the log, the timeline, the layer split and the
   warning about CUDA graphs without VRAM counted the GPUs in the order the layers run over them, so GPU0 could be
   another card there than in the settings and on the Memory page. The timeline's rows stay in that order, each with its
@@ -35,6 +49,9 @@ settings, packages or the engine protocol.
 
 ### Fixed
 
+- With only an image model loaded, a setting changed that waits for a restart shows so (the Model page stopped updating).
+- The status panel's labels no longer wrap beside a long value, and a click on its Speed test button is not lost when the
+  panel is redrawn under it.
 - The engine read a stream's memory after freeing it whenever a reply ended by itself, which could have crashed it.
 - A setting that rebuilds the memory (slots, context pages, KV format, VRAM budgets), changed just as a stream's
   snapshot was done, could give a slot or a page of the KV cache to two streams.

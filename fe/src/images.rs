@@ -185,7 +185,12 @@ pub async fn generate(State(app): State<Arc<App>>, request: JsonBody) -> Result<
                     Shot::Done(rgb) => ("completed", rgb),
                     Shot::Failed(_) => unreachable!(),
                 };
-                let file = tokio::task::spawn_blocking(move || format.encode(&rgb, w, h))
+                let (backend, id) = (app.backend.clone(), drawing.id);
+                let encode = move || {
+                    backend.show(id, &rgb, w, h);
+                    format.encode(&rgb, w, h)
+                };
+                let file = tokio::task::spawn_blocking(encode)
                     .await
                     .map_err(|e| ApiError::unavailable(e.to_string()))?
                     .map_err(|e| ApiError::unavailable(e.to_string()))?;
@@ -223,6 +228,40 @@ pub async fn generate(State(app): State<Arc<App>>, request: JsonBody) -> Result<
         response[key] = common[key].clone();
     }
     Ok(Json(response).into_response())
+}
+
+// the dashboard's Test image: a 512 x 512 cat, its coat, what it does and the style drawn by lot
+pub fn test(app: Arc<App>) -> Result<()> {
+    const CATS: [&str; 16] = [
+        "ginger tabby cat", "black cat", "fluffy white cat", "grey tabby cat", "calico cat", "Siamese cat", "tuxedo cat", "Maine Coon cat",
+        "Russian Blue cat", "tortoiseshell cat", "hairless Sphynx cat", "Bengal cat", "Persian cat", "Scottish Fold cat", "tiny ginger kitten",
+        "chubby orange cat",
+    ];
+    const SCENES: [&str; 28] = [
+        "asleep in a basket of warm laundry", "captaining a small wooden sailboat in a storm", "kneading dough in a village bakery at dawn",
+        "floating in a space station, the Earth in the window", "reading a newspaper in a Paris cafe", "peeking out of a cardboard box",
+        "leaping after a butterfly in a wildflower meadow", "playing a grand piano on a concert stage", "riding a scooter through Rome",
+        "wearing a detective's hat under a street lamp in the fog", "sitting on a throne in a velvet cape and a crown",
+        "watching the rain from a windowsill full of plants", "on a surfboard on a huge turquoise wave", "in a wizard's library among floating candles",
+        "fishing from a pier at sunset", "curled up on top of a warm old television", "exploring a jungle temple with a lantern",
+        "in a knitted scarf in falling snow", "at the controls of a steam locomotive", "painting at an easel in a messy studio",
+        "walking along a neon lit Tokyo alley at night", "in a hot air balloon over green valleys", "serving noodles at a street food stall",
+        "in a field of giant sunflowers", "as an astronaut planting a flag on the moon", "guarding a pile of gold coins like a dragon",
+        "in a bathtub full of bubbles with a rubber duck", "on a mossy rock beside a waterfall",
+    ];
+    const STYLES: [&str; 12] = [
+        "A photo", "A cinematic film still, dramatic light,", "A loose watercolor painting", "A thick oil painting in the Dutch Golden Age manner",
+        "A Japanese woodblock print", "16-bit pixel art", "A children's book illustration", "A claymation still", "A 1930s travel poster",
+        "A stained glass window", "A charcoal sketch", "A cheerful 3D animated film frame",
+    ];
+    if app.backend.up()?.0.image.is_none() {
+        return Err(ApiError::unavailable("No image model is loaded"));
+    }
+    let lot = uuid::Uuid::new_v4().into_bytes();
+    let pick = |from: &[&'static str], i: usize| from[lot[i] as usize % from.len()];
+    let prompt = format!("{} of a {} {}", pick(&STYLES, 0), pick(&CATS, 1), pick(&SCENES, 2));
+    tokio::spawn(generate(State(app), Ok(Json(json!({"prompt":prompt, "size":"512x512"})))));
+    Ok(())
 }
 
 fn sse(events: impl Stream<Item = Result<Value>> + Send + 'static) -> Response {

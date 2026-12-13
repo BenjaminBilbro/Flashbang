@@ -43,7 +43,7 @@ pub fn log(name: &str) -> PathBuf {
     dir.join(name)
 }
 
-// The desktop's own settings (desktop.json in the data folder): models_dir, kv_dir, port, model_alias, ...
+// The desktop's own settings (desktop.json in the data folder): models_dir, kv_dir, port, model_alias, image_alias, ...
 pub fn setting(key: &str) -> Option<Value> {
     let mut s = SETTINGS.lock().unwrap();
     let map = s.get_or_insert_with(|| {
@@ -79,10 +79,12 @@ pub fn port() -> u16 {
     setting("port").and_then(|v| v.as_u64()).and_then(|n| u16::try_from(n).ok()).filter(|&n| n > 0).unwrap_or(PORT)
 }
 
-// The name /v1/models also lists for the loaded model, whichever it is: the model_alias setting, else "current";
-// empty: none
-pub fn alias() -> Option<String> {
-    let alias = setting("model_alias").map_or("current".into(), |v| v.as_str().unwrap_or("").trim().to_owned());
+// The settings with the names /v1/models also lists for the loaded language model and image model, whichever they are,
+// and their defaults; empty: none
+pub const ALIASES: [(&str, &str); 2] = [("model_alias", "local-model"), ("image_alias", "local-diffusion")];
+
+pub fn alias((key, default): (&str, &str)) -> Option<String> {
+    let alias = setting(key).map_or(default.into(), |v| v.as_str().unwrap_or("").trim().to_owned());
     (!alias.is_empty()).then_some(alias)
 }
 
