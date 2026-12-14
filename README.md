@@ -42,13 +42,13 @@ The following models are supported. Weights are on Hugging Face, with a range of
 - **Qwen 3.8 27B** and **Qwen 3.5 9B** are dense models that run on GPU only.
 - **Inkling 2 Mini**, a 26B looping mixture-of-experts model, also runs on GPU only.
 
-Every one of these packages also holds a community abliteration of its model (most refusals removed): a switch in the
-model's settings (Refusal override), off by default, that takes effect at once.
+All models include abliterated versions that can be activated by toggling "refusal override" in the model settings.
 
-One image model is supported, loaded beside any of them or alone:
+Flashbang also supports image diffusion, and exactly one model so far:
 
-- **FLUX 3 Image Klein**, text to image, about 5 GiB of VRAM (Q4) on one GPU. Its license allows non-commercial use,
-  and commercial use only to those it calls Qualifying Users.
+- **FLUX 3 Image Klein**, text to image, about 5 GiB of VRAM (Q4) on one GPU. Its license allows non-commercial use.
+
+You can have an LLM and an image model loaded at the same time. 
 
 ## Performance
 
@@ -79,6 +79,10 @@ This timeline shows one forward pass of QFN 3.8.
 - The most commonly used experts are kept in VRAM, but others must be handled by the CPU, which you can see in red above. In the meantime, the GPU is stalled.
 - Hot DRAM experts are promoted to the cache over time, asynchronously.
 
+This is what it looks like running (click to play the animated GIF if it's not moving):
+
+![QFN in motion](./misc/timeline-snap.gif)
+
 ## Getting started
 
 For Windows (an NVIDIA RTX 30 series GPU or newer, driver 575 or newer):
@@ -89,16 +93,12 @@ For Windows (an NVIDIA RTX 30 series GPU or newer, driver 575 or newer):
    the dashboard's Model page.
 3. Once the model is loaded, point your client at `http://127.0.0.1:11434/v1`. No API key is needed. The model name `local-model` always resolves to whichever language model is loaded, and `local-diffusion` to the image model.
 
-With an image model loaded too, ask for a picture on the Chat page ("draw me a cat"): the language model writes the
-prompt and calls the image model. Clients use `/v1/images/generations`. The order the two are loaded in does not matter:
-loading the second starts the engine again and divides the memory between them.
+Image clients use `/v1/images/generations`.
 
 LoRAs change what the image model draws: a style, a character. The Model page searches [Civitai](https://civitai.com)
 for those made for FLUX 3 Klein and downloads them (many need a free account's API key), or put `.safetensors` files
 into `loras` in the models folder. Switch on one or several and set how strongly each works: the next picture has
 them. Each comes with a license of its own.
-
-To have the same models loaded whenever Flashbang starts, turn on **Load models at start** on the Settings page.
 
 Settings, logs and downloaded models are stored in `%LOCALAPPDATA%\Flashbang`.
 
