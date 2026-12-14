@@ -1592,9 +1592,11 @@ int main(int argc, char** argv) {
     vector<int> bnd;   // layer ranges, GPU d: bnd[d] to bnd[d + 1] - 1
 
     // GPU d's VRAM outside the arenas: reserve_mib, else room for the graphs of its layers and of QFN's MTP chain (they grew by at
-    // most 88% of this) and the 128 MiB below which none are captured (rt/graphs.h), 1 GiB where a display takes its share. An
-    // image model beside the language model's layers fills GPUs that had room to spare: a reserve_mib set without one is then too
-    // small, so it is at least this
+    // most 88% of this) and the 128 MiB below which none are captured (rt/graphs.h). Where a display is attached 1 GiB stays free
+    // for other programs, beside what the driver and the kernels take (driver; the slack below has room for it): with less Windows
+    // pages VRAM, and the whole GPU stops for 300 ms at a time. An image model beside the language model's layers fills GPUs that
+    // had room to spare: a reserve_mib set without one is then too small, so it is at least this
+    int driver = 1024;   // MiB (720 - 800 at the start, 150 - 300 more later)
     auto reserve = [&](int d) {
         const int64_t set = reserve_mib.empty() ? -1 : (int64_t)per_gpu(reserve_mib, d, 0) << 20;
         if (set >= 0 && (!image_model || extra))
@@ -1603,7 +1605,7 @@ int main(int argc, char** argv) {
         const int chain =
             moe && has_mtp && qfn::mtp_depth > 1 && bnd[d + 1] == A::NL ? 40 + 12 * qfn::mtp_depth * (std::min(qfn::mtp_chain, 8) - 1) : 0;
         const int graphs = (int)(waves * (32 + (moe ? 0.5 : 0.36) * graph_max * (bnd[d + 1] - bnd[d]) + chain));
-        return std::max(set, (int64_t)(graphs + (gpu_info(gperm[d]).display ? 1024 : 128)) << 20);
+        return std::max(set, (int64_t)(graphs + (gpu_info(gperm[d]).display ? 1024 + driver : 128)) << 20);
     };
     auto usable = [&](int d) {   // its free VRAM less the reserve, within its limit
         const int64_t f = (int64_t)freeb[d] - reserve(d), lim = (int64_t)per_gpu(vram_limit, d, 0) << 20;
@@ -1717,6 +1719,7 @@ int main(int argc, char** argv) {
     auto size_whole = [&](bool tight) {
         bool ok = false;
         slack = tight ? 256ll << 20 : 1ll << 30;
+        driver = tight ? 1024 : 0;
         if (tight) {
             for (int c = 32768; c >= 4096 && !ok; c /= 2)
                 ok = layout(c, 2, 0);
@@ -1740,6 +1743,7 @@ int main(int argc, char** argv) {
     // a tenth of the VRAM, 12 a slot at least; a GPU without room for that: shorter contexts, fewer slots
     function<int64_t(int)> room;   // GPU d's VRAM for experts
     auto size_part = [&] {
+        driver = 1024;
         int64_t all = 0;
         for (int d = 0; d < ndev; d++)
             all += usable(d);
