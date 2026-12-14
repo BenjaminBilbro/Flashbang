@@ -6,6 +6,21 @@ settings, packages or the engine protocol.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-14
+
+### Added
+
+- Residual view's projection for the 35B and FLUX 3 Image Klein is a download of 184 MB in its section of the status
+  panel, which also says what else is missing: the image model loaded beside the 35B, and DFlash2 drafts (`dflash`). It
+  goes into the models folder, where the engine finds it when it starts with those (`dream_map` names another), and takes
+  as much VRAM on the image model's GPU.
+
+### Changed
+
+- **In mind is called Residual view**, and says that it is an experiment. It shows only with the 35B loaded, the one model
+  there is a projection for, and is rolled up in the status panel and on the Dashboard until it is opened. Its setting
+  (`dream`) is still off by default, and the eyes in Streams show only while it is on.
+
 ## [0.12.1] - 2026-12-14
 
 ### Added
@@ -44,7 +59,7 @@ settings, packages or the engine protocol.
   0.9 s, and one stream runs at 154 instead of 162 tok/s.
 - **Expert cache miss heatmap** on the Dashboard, beside Compute load, for mixture-of-experts models: a row per layer,
   layer 0 on top, and a column per step, black where every expert was in VRAM and from red to white the more of them
-  missed. It stands still while nothing runs; point at it for the layer, the step and the count. It starts rolled up.
+  missed. It stands still while nothing runs; point at it for the layer, the step and the count.
 - Compute load, the heatmap and KV page table roll up to their header with a click on their name (kept in the
   browser).
 - A speed record in the status panel, the highest tokens / s the Dashboard has shown in this browser, with a Reset button.

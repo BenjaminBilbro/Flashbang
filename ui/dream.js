@@ -1,7 +1,8 @@
-// In mind: pictures of what the language model has in mind while it replies (the dream settings; F_DRAW frames with `dream`, the
-// stream's id). The newest in the status panel, rolled up while there is none, and on a Dashboard card beside its controls; a
-// click opens it over the page, where it stays while newer ones come and the arrows lead through the last KEEP.
-// Only with a projection loaded (the hello's dream).
+// Residual view, an experiment: pictures of the language model's internal state while it replies (the dream settings; F_DRAW
+// frames with `dream`, the stream's id). The newest in the status panel and, with a projection loaded (the hello's dream), on a
+// Dashboard card beside its controls, both rolled up until someone opens them; a click opens it over the page, where it stays
+// while newer ones come and the arrows lead through the last KEEP. Only with the 35B, the model there is a projection for: the
+// panel's section says what else is missing, and downloads the projection.
 import { st } from "./state.js";
 
 const KEEP = 100;
@@ -13,7 +14,10 @@ const el = (tag, cls, text) => {
   return e;
 };
 
-const post = (values) => fetch("/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(values) });
+const EXPERIMENT = "Experimental: FLUX paints the model's internal state while it replies, not its words. An impression, not a readout of its thoughts.";
+
+const send = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const post = (values) => send("/settings", values);
 
 // the controls: key, name, what it does, then a choice's [value, name] .. or a slider's range
 const CONTROLS = [
@@ -43,11 +47,12 @@ export function dreams(panelHost, card, { words, followed }) {
   let count = 0, viewed = null, mode = "off", on = false;   // on: the models loaded have pictures
 
   // ---- a place that shows the newest picture, each fading into the next
-  function place(empty) {
-    const b = el("button", "mind-f"), note = el("span", "", empty);
+  function place() {
+    const b = el("button", "mind-f"), note = el("span");
+    b.say = (text) => { note.textContent = text; };   // until there is a picture
     b.append(note);
     b.title = "Look at it, and at the ones before";
-    b.setAttribute("aria-label", "What the model has in mind: look at it, and at the pictures before");
+    b.setAttribute("aria-label", "The model's state as a picture: look at it, and at the ones before");
     b.disabled = true;
     b.onclick = () => view(b.frame);
     b.show = (f) => {
@@ -67,29 +72,52 @@ export function dreams(panelHost, card, { words, followed }) {
     return b;
   }
 
-  // ---- the status panel's section: rolled up until there is a picture, then as it was left; what is missing, with models
-  // that have none, only to who opens it
-  const fold = el("button", "fold", "In mind"), small = place(""), head = el("div", "ph"), section = el("div", "mind-panel"),
-    why = el("div", "hint", "Pictures of what the model has in mind while it replies. They need Qwen4 35B A3B with DFlash2 drafts (dflash in Settings) and FLUX 3 Image Klein loaded together, and a projection file fitted for the two (dream_map).");
-  let shut = localStorage.getItem("fb.fold.mind-panel") === "1", asked = false;
+  // ---- the status panel's section: the newest picture, or what is missing for one
+  const fold = el("button", "fold", "Residual view"), small = place(), head = el("div", "ph"), section = el("div", "mind-panel"),
+    needs = el("div", "hint mind-needs");
+  let open = localStorage.getItem("fb.fold.residual-panel") === "0", dflash = false, asked = "";
   head.append(fold);
-  section.append(head, small, why);
+  section.append(head, small, el("div", "hint", EXPERIMENT), needs);
   panelHost.append(section);
   const roll = () => {
-    const open = asked || (on && frames.length > 0 && !shut);
     section.classList.toggle("folded", !open);
     fold.setAttribute("aria-expanded", String(open));
+    missing();
   };
   fold.onclick = () => {
-    const open = !section.classList.contains("folded");
-    asked = !open;
-    if (on) localStorage.setItem("fb.fold.mind-panel", (shut = open) ? "1" : "0");
+    open = !open;
+    localStorage.setItem("fb.fold.residual-panel", open ? "0" : "1");
     roll();
   };
-  roll();
+
+  async function missing() {
+    if (!open || on || section.hidden) return;
+    let view;
+    try { view = (await (await fetch("/catalog")).json()).residual_views[0]; } catch { return; }   // the front end is restarting
+    const e = st.sys?.engine || {}, job = view.job, going = ["downloading", "verifying"].includes(job?.state), rows = [];
+    const row = (text, name, act) => rows.push([text, name, act]);
+    const load = (action) => () => send("/catalog", { action, key: view.key }).then(missing);
+    if (!e.image?.startsWith("flux3k")) row("Load FLUX 3 Image Klein beside this model, on the Model page.");
+    if (!dflash) row("Turn on DFlash2 drafts in this model's settings, on the Model page.");
+    if (going) row(`Downloading the projection: ${Math.round(100 * job.done / job.total)}%`, "Cancel", load("cancel"));
+    else if (!view.installed) row(`Download the projection, the file that turns this model's state into pictures.${job && !["cancelled", "done"].includes(job.state) ? ` The last try stopped: ${job.state}` : ""}`,
+      `Download (${Math.round(view.size / 1e6)} MB)`, load("download"));
+    if (!rows.length && e.status === "loading") row("The models are loading.");
+    if (!rows.length) row("Everything is here. The engine finds it when it starts again.", "Restart engine", () => send("/restart", {}));
+    const now = JSON.stringify(rows.map((r) => r.slice(0, 2)));
+    if (now === asked) return;   // no button replaced under the pointer
+    asked = now;
+    needs.replaceChildren("To see it:", ...rows.map(([text, name, act]) => {
+      const r = el("div", "", text), b = el("button", "", name);
+      b.onclick = act;
+      if (name) r.append(b);
+      return r;
+    }));
+  }
+  setInterval(missing, 1500);
 
   // ---- the Dashboard's card: the picture and its controls
-  const large = place("Pictures come while the model replies"), side = el("div", "mind-c"), body = el("div", "mind");
+  const large = place(), side = el("div", "mind-c"), body = el("div", "mind");
   const controls = CONTROLS.map((c) => {
     const row = el("label", "mind-row"), name = el("span", "k", c.name), value = el("span", "v"), input = el(c.choices ? "select" : "input");
     row.title = c.help;
@@ -116,7 +144,7 @@ export function dreams(panelHost, card, { words, followed }) {
   reset.title = "The pictures' settings as they come, the mode and the GPU share left as they are";
   side.append(reset);
   body.append(large, side);
-  card.append(body);
+  card.append(el("div", "hint", EXPERIMENT), body);
 
   // ---- one picture over the page
   const dialog = el("dialog", "stream-dialog mind-dialog"), top = el("div", "card-h"), title = el("h2"), close = el("button", "right", "Close"),
@@ -128,7 +156,7 @@ export function dreams(panelHost, card, { words, followed }) {
   next.title = "The next one (→)";
   prev.setAttribute("aria-label", "The picture before");
   next.setAttribute("aria-label", "The next picture");
-  big.alt = "What the model had in mind";
+  big.alt = "The model's state as a picture";
   top.append(title, close);
   stage.append(prev, big, next);
   dialog.append(top, stage, said, facts);
@@ -169,6 +197,10 @@ export function dreams(panelHost, card, { words, followed }) {
   function config(items) {
     const get = (k) => items.find((s) => s.key === k);
     mode = get("dream")?.value || "off";
+    dflash = get("dflash")?.value === "1";
+    small.say(mode === "off" ? "Off: choose a mode in Residual view on the Dashboard" : "Pictures come while the model replies");
+    large.say(mode === "off" ? "Off: choose a mode" : "Pictures come while the model replies");
+    st.pictures = on && mode !== "off";
     for (const c of controls) {
       const s = get(c.key);
       c.row.classList.toggle("none", !s);
@@ -182,11 +214,18 @@ export function dreams(panelHost, card, { words, followed }) {
   }
 
   function hello() {
-    if (on !== !!st.hello?.dream) asked = false;
     on = !!st.hello?.dream;
+    st.pictures = on && mode !== "off";
     small.hidden = card.hidden = !on;
-    why.hidden = on;
-    roll();
+    needs.hidden = on;
+    engine();
+  }
+
+  function engine() {   // the models changed, or may have
+    const hide = !st.sys?.engine?.model?.startsWith("35b-");
+    if (section.hidden === hide) return;
+    section.hidden = hide;
+    missing();
   }
 
   function show(j) {
@@ -197,9 +236,10 @@ export function dreams(panelHost, card, { words, followed }) {
     large.show(f);
     number();
     followed(f.id);
-    if (frames.length === 1) roll();
   }
 
+  section.hidden = true;
   hello();
-  return { config, hello, show };
+  roll();
+  return { config, hello, engine, show };
 }

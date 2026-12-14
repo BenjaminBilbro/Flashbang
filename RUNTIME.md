@@ -464,8 +464,9 @@ with q, k and v as one matrix, three at once) PSNR is 25 - 33 dB, 32 without any
 time a step on an RTX 3090 and three (ranks 32, 32 and 64) 32%; a 1024 x 1024 picture in 16 steps on a 4090 5.8 and
 6.5 s instead of 4.8.
 
-**In mind** (`dream`; `rt/dream.h`, `rt/mind.h`): pictures of what the language model has in mind while it replies, of
-its state and not of its words. The 35B's DFlash2 drafter reads the inputs of five of its layers (the taps, 2.1: 10240
+**Residual view** (`dream`, off by default; `rt/dream.h`, `rt/mind.h`), an experiment: pictures of the language model's
+internal state while it replies, not of its words. It needs the 35B with `dflash` 1 and a projection, the only one so far
+`residual-view-35b-flux3k.bin` (a download of the app's, section 9); `dream_map` names another. The 35B's DFlash2 drafter reads the inputs of five of its layers (the taps, 2.1: 10240
 floats a token); a small causal transformer on the image model's GPU turns those of the last 72 tokens into rows of FLUX
 3's projected prompt (3072 floats each), and FLUX runs on them in place of a prompt's. `dream_map` is that network, a
 file fitted for one language model and one image model: "DRM2", eight int32 (the taps' width K, the rows' D, the text's
@@ -974,7 +975,8 @@ tokens.
   since the Hub allows 3000 redirects in 5 minutes), written into a preallocated `.part` file as they arrive. A
   connection silent for 30 s is dropped and its chunk asked for again (20 tries; a chunk that runs out stops the
   download). Finished chunks are kept in `.part.json` (a cancelled or broken download resumes), then the whole file's
-  SHA-256 is checked before it takes the package's name.
+  SHA-256 is checked before it takes the package's name. The catalog's `residual_views` are Residual view's projections
+  (2.8), `residual-view-<language model>-<image model>.bin`, downloaded the same way.
 - **LoRAs** (`fe/src/loras.rs`) for the image model: the `.safetensors` files in the models folder and, with its
   folders, its `loras` folder. Only their headers are read: the names that the checkpoint, Diffusers and kohya's
   trainer give the matrices (a block's q, k and v also as one), `lora_A` / `lora_B` or `lora_down` / `lora_up`, and
@@ -1070,13 +1072,14 @@ tokens.
   pinned category, the span), expert cache miss heatmap (a mixture of experts' only: a row per layer, a column per step of a
   wave, so it stands still while nothing runs; black when every expert the step used was in VRAM, else a black body's
   colors by how many missed, red to bluish white, on a log scale; hidden with the upload policies, whose misses send no
-  marks), KV page table (the first 1024 pages, widened while higher ones are in use or kept), In mind (2.8;
-  `ui/dream.js`: the newest picture beside its settings, with a projection loaded; also in the status panel, rolled up
-  until there is one (what is missing, with other models, is inside); a click opens it over the page, where it stays
-  while newer ones come and the arrows lead through the last 100, each with the words it was painted at); these roll up
-  to their headers, and "full width" hides the two on the right; streams (an eye in each row: whose mind the pictures
-  show, a click keeps them there; token bands or 80x25 consoles, and the images being made: their steps and a thumbnail
-  of each picture that goes to the client, its previews and the finished one, which stays 15 s),
+  marks), KV page table (the first 1024 pages, widened while higher ones are in use or kept), Residual view (2.8;
+  `ui/dream.js`, with the 35B only: the newest picture beside its settings, with a projection loaded, and in the status
+  panel, where it says what is missing for one and downloads the projection; rolled up until it is opened; a click on
+  the picture opens it over the page, where it stays while newer ones come and the arrows lead through the last 100, each
+  with the words it was painted at); these roll up to their headers, and "full width" hides the two on the right; streams
+  (with Residual view on an eye in each row: whose state the pictures show, a click keeps them there; token bands or
+  80x25 consoles, and the images being made: their steps and a thumbnail of each picture that goes to the client, its
+  previews and the finished one, which stays 15 s),
   the status panel (tokens / s over the last second, or half of it after a jump; the speed record is the highest that
   showed, kept in the browser until Reset), Memory page (bars; redrawn once a
   second, and when a memory report arrives), Model (what is loaded, why it stopped or what waits for a restart; the

@@ -1199,7 +1199,7 @@ int main(int argc, char** argv) {
     // ---- the image model: beside the language model, or alone (RUNTIME.md 2.8)
     const ImageInfo* image_info = nullptr;
     unique_ptr<img::Model> image_model;
-    img::Dreamer* dreamer = nullptr;   // it, when it paints what the language model has in mind (dream_map)
+    img::Dreamer* dreamer = nullptr;   // it, when it paints the language model's state (Residual view, dream_map)
     size_t image_bytes = 0, image_ram = 0, image_free = 0;   // its VRAM and pinned RAM; what was free on its GPU
     string image_json, image_loras;                          // for the hello; its LoRAs (rt/lora.h)
     if (images) {
@@ -1210,13 +1210,18 @@ int main(int argc, char** argv) {
             return 1;
         }
 
-        if (const string map = cfg.s("dream_map"); !map.empty() && (mode == "dream" || !alone) && image_info->arch == ImageArch::FLUX3) {
+        string map = cfg.s("dream_map");
+        if (map.empty() && cfg.b("dflash")) {   // the app's download
+            const auto file = std::filesystem::path(path).parent_path() / ("residual-view-" + cfg.model + "-" + image_info->id + ".bin");
+            map = std::filesystem::exists(file) ? file.string() : "";
+        }
+        if (!map.empty() && (mode == "dream" || !alone) && image_info->arch == ImageArch::FLUX3) {
             auto d = make_unique<img::Dreamer>();
             if (d->map(map) && d->load(path, direct)) {
                 dreamer = d.get();
                 image_model = std::move(d);
             } else {
-                fprintf(stderr, "%s: not a projection for %s (dream_map)\n", map.c_str(), image_info->name);
+                fprintf(stderr, "%s: not a projection for %s\n", map.c_str(), image_info->name);
             }
         }
 
@@ -1413,7 +1418,7 @@ int main(int argc, char** argv) {
     if (dreamer) {
         g_mind.ready = A::qfn && !dense && has_df && g_mind.K == dfl::NT * A::D;
         if (!g_mind.ready)
-            printf("dream: %s is for another model, or dflash is off: no pictures\n", cfg.s("dream_map").c_str());
+            printf("Residual view: the projection is for another model, or dflash is off: no pictures\n");
     }
     if (cfg.b("mtp") && mode != "kbench" && A::qfn && !has_df) {
         const string nx = "blk." + to_string(dense ? dn::NL : A::NL);

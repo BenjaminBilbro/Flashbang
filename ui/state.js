@@ -51,6 +51,7 @@ export const st = {
   seqs: new Map(),         // request id -> sequence in flight
   done: [],                // recently finished sequences
   slots: [],               // per slot: { id, w, prompt, kv, gen, lit (local ms until), admitted, released }
+  pictures: false,         // Residual view paints (dream.js)
   onEvent: [],             // listeners (e, row) for each closed span
   onStep: [],              // listeners (step info) for each planned step
 };

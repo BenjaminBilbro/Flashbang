@@ -57,7 +57,7 @@ function icon(row, state, frac, reason) {
     : state === "parked" ? "parked in host memory at a page boundary, waiting for its turn" : state;
 }
 
-// pin(id): have the pictures of what the model has in mind (ui/dream.js) follow stream id (0: as set)
+// pin(id): have Residual view's pictures (ui/dream.js) follow stream id (0: as set)
 export function streams(host, sub, modes, pin) {
   const rows = new Map();   // request id -> row
   const images = new Map();   // request id -> an image's row
@@ -167,8 +167,8 @@ export function streams(host, sub, modes, pin) {
       r.eye.classList.toggle("on", on);
       r.eye.classList.toggle("pinned", held);
       r.eye.setAttribute("aria-pressed", String(held));
-      r.eye.title = held ? "The pictures show what this stream has in mind, until it ends: click to let them go on" :
-        on ? "The pictures show what this stream has in mind now: click to keep them here" : "Show what this stream has in mind";
+      r.eye.title = held ? "Residual view shows this stream until it ends: click to let it go on" :
+        on ? "Residual view shows this stream now: click to keep it here" : "Show this stream in Residual view";
       r.eye.setAttribute("aria-label", r.eye.title);
     }
   }
@@ -275,7 +275,7 @@ export function streams(host, sub, modes, pin) {
   // twice a second: the columns, from the sequences the backend reported
   function update() {
     const now = performance.now();
-    host.classList.toggle("mind", !!st.hello?.dream);
+    host.classList.toggle("mind", st.pictures);
     for (const q of st.seqs.values())
       row(q.id);
     let live = 0;

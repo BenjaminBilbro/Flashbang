@@ -67,6 +67,13 @@ tokenizer.
 |---|---|---|
 {rows}
 
+## Residual view
+
+`residual-view-35b-{model}.bin` (184 MB) is for an experiment in Flashbang: pictures painted from the internal state of
+Qwen4 35B A3B while it replies, instead of from a prompt. It holds a small network (91 million weights, bf16) that turns
+that state into rows of this model's projected prompt, fitted to what this model's text encoder says of the same words.
+The app offers it under Residual view, from version 0.13.0 on. The license below covers it too.
+
 ## License
 
 {recipes[0]["assets"][-1]["text"]}

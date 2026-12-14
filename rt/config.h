@@ -219,7 +219,7 @@ struct Config {
         add("image_share", "25", "live", "Image generation", "int", "",
             "percent of its GPU's time an image gets while the language model runs there (1 to 100); alone it gets all of it");
         add("dream", "off", "live", "Image generation", "choice", "off,continuous,snapshots",
-            "pictures of what the language model has in mind while it replies, of one reply at a time, with dream_map: one picture "
+            "Residual view, an experiment: pictures of the language model's internal state while it replies, of one reply at a time: one picture "
             "that goes on changing (continuous) or a new one each time (snapshots); on the image model's GPU, within image_share");
         add("dream_follow", "stay", "live", "Image generation", "choice", "stay,newest,longest",
             "which reply dream follows, of those past their prompts: one to its end, then the newest (stay), always "
@@ -238,8 +238,9 @@ struct Config {
             "how far dream's pictures are pushed away from lettering, which the model's state otherwise mostly becomes (0 to 5; 0: not "
             "at all)");
         add("dream_map", "", "restart", "Image generation", "str", "",
-            "the projection for dream: a file fitted for this language model with dflash and this image model (empty: none); as much "
-            "VRAM as the file on the image model's GPU");
+            "the projection for dream: a file fitted for this language model with dflash and this image model (empty: "
+            "residual-view-<language model>-<image model>.bin beside the image model's package, the app's download, if it is there); "
+            "as much VRAM as the file on the image model's GPU");
         add("image_max_mp", "1.6", "restart", "Image generation", "str", "",
             "the largest image, in megapixels of 1024 x 1024 (0.25 to 4): its workspace takes about 800 MiB of VRAM a megapixel");
         add("image_loras", "", "restart", "Image generation", "str", "",

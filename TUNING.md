@@ -55,7 +55,7 @@ tool\checks.bat                                    unit checks (C++, CUDA, JS); 
   the language model may wait. The same request gives the same picture, to the bit, whatever else runs. LoRAs:
   `--image-loras <file>`, the list the front end writes to `local/flashbang/loras.txt`; compare with Diffusers'
   picture after `W += strength * alpha / rank * B @ A` on its weights.
-- **In mind** (RUNTIME.md 2.8): the file of `--mode dream` has a line each for a prompt to encode (`enc <token ids>`: its
+- **Residual view** (RUNTIME.md 2.8): the file of `--mode dream` has a line each for a prompt to encode (`enc <token ids>`: its
   projected rows, f32 `[rows][3072]`, go to the end of `<file>.ctx`) and for a picture from such rows (`pic <out.ppm> <w>
   <h> <steps> <from> <seed> <rows file> <first row> <rows>`; `from` above 0: the last picture goes on from that step's
   noise).

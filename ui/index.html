@@ -209,16 +209,19 @@ pre { background: var(--surface-3); border: 1px solid var(--border); border-radi
   background: var(--surface-2); border: 1px solid var(--border); }
 .console-mode .srow .scount, .console-mode .srow .swhere { display: none; }
 .console-mode .terminal-thumb { grid-column: 1 / -1; width: 100%; margin: 4px 0 0; }
-.streams.mind .srow { grid-template-columns: 16px 20px 44px 52px minmax(0, 1fr) auto 48px 22px; }   /* with an eye: whose mind the pictures show */
+.streams.mind .srow { grid-template-columns: 16px 20px 44px 52px minmax(0, 1fr) auto 48px 22px; }   /* with an eye: whose state Residual view shows */
 .streams.mind.console-mode .srow { grid-template-columns: 16px 20px 44px minmax(0, 1fr) 48px 22px; }
 .seye { display: none; border: 0; background: none; padding: 0; height: 18px; color: var(--text-muted); opacity: 0.45; }
 .streams.mind .seye { display: flex; align-items: center; justify-content: center; }
 .seye:hover { opacity: 1; }
 .seye.on { color: var(--k-image); opacity: 1; box-shadow: none; }
 .seye.pinned { background: var(--surface-3); box-shadow: 0 0 0 1px var(--k-image); border-radius: 4px; }
-.ph button.fold { text-transform: inherit; letter-spacing: inherit; font-size: inherit; }   /* what the model has in mind */
+.ph button.fold { text-transform: inherit; letter-spacing: inherit; font-size: inherit; }   /* Residual view (dream.js) */
 .mind-panel.folded :is(.mind-f, .hint), .mind-panel [hidden] { display: none; }
 .mind-panel .hint { font-size: 12px; line-height: 1.5; }
+.mind-needs div { margin-top: 6px; color: var(--text-secondary); }
+.mind-needs button { display: block; margin-top: 4px; padding: 2px 10px; font-size: 12px; }
+#mind-card > .hint { margin: 0 0 10px; }
 .mind-f { display: grid; place-items: center; position: relative; width: 100%; aspect-ratio: 1; padding: 0; background: #000; border-radius: 8px; overflow: hidden; cursor: zoom-in; }
 .mind-f:disabled { cursor: default; opacity: 1; }
 .mind-f span { padding: 0 14%; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
@@ -701,8 +704,8 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
             <div class="legend" id="pt-legend"></div>
             <div class="cv"><canvas id="pt" aria-label="KV cache cells per slot, colored by wave"></canvas><div class="tip"></div></div>
           </div>
-          <div class="card" data-fold="mind" id="mind-card" hidden>
-            <div class="card-h"><h2><button class="fold">In mind</button></h2><span class="sub">what the model is thinking of, as a picture</span></div>
+          <div class="card folded" data-fold="residual" id="mind-card" hidden>
+            <div class="card-h"><h2><button class="fold">Residual view</button></h2><span class="sub">the model's state, as a picture</span></div>
           </div>
         </div>
         <div class="card wide">

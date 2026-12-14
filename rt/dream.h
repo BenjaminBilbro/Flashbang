@@ -1,5 +1,5 @@
 #pragma once
-// Pictures of what a language model has in mind: its DFlash2 taps (rt/mind.h) projected onto FLUX's prompt rows
+// Residual view, pictures of a language model's state: its DFlash2 taps (rt/mind.h) projected onto FLUX's prompt rows
 // (flux::Model::ctx), in place of a prompt's, by a small transformer fitted on replies the text encoder read too (dream_map).
 // While a reply runs, frames follow one another (dream): new pictures (snapshots), or the last picture with most of its
 // noise back (continuous).
@@ -101,7 +101,7 @@ struct Dreamer : flux::Model {
         lora_copy(r);
         if (t.phase) {
             if (t.dream == 2 && t.phase > 1 && t.phase < t.steps - 1)
-                state(f, r);   // what it has in mind by now
+                state(f, r);   // the model's state by now
             step(t, t.phase - 1, r);
             if (t.phase == t.steps) {
                 decode(t, sigma(t, t.phase), r);

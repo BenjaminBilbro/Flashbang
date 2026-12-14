@@ -74,7 +74,7 @@ pub struct State {
     sent_waiting: Vec<Value>,
     requests: HashMap<u32, mpsc::UnboundedSender<Token>>,
     canvases: HashMap<u32, Canvas>,
-    dream: Vec<u8>, // the parts so far of a frame of what the model has in mind
+    dream: Vec<u8>, // the parts so far of a frame of Residual view
     browsers: HashMap<u32, Browser>,
     pub recording: Option<Recording>,
     pub missed: u64,
@@ -111,7 +111,7 @@ pub struct Think {
 }
 
 impl State {
-    // a part of a frame of what the language model has in mind (rt/dream.h; an answer about an image, state 5, its id the
+    // a part of a frame of Residual view (rt/dream.h; an answer about an image, state 5, its id the
     // sequence's): id, the tokens it had run, width, height and the picture, once it is whole
     fn dreamt(&mut self, body: &[u8]) -> Option<(u32, u32, u32, u32, Vec<u8>)> {
         let (head, part) = body.split_at_checked(32)?;

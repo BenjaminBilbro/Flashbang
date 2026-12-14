@@ -108,6 +108,7 @@ function onFrame(buf, offset) {
     conn();
     looping(!!st.sys.stories);
     sets.engine();
+    dreams.engine();
   } else if (type === F_STEP) onStep(json());
   else if (type === F_SEQ) onSeq(json());
   else if (type === F_SYNC) {

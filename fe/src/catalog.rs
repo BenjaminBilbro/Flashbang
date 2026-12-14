@@ -33,6 +33,8 @@ pub struct Entry {
 #[derive(Deserialize)]
 struct Catalog {
     packages: Vec<Entry>,
+    #[serde(default)]
+    residual_views: Vec<Entry>, // Residual view's projections: residual-view-<language model>-<image model>
 }
 
 // the built-in catalog, or one in the data folder (to try a catalog without building the app)
@@ -42,7 +44,7 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
 });
 
 pub fn entry(key: &str) -> Option<&'static Entry> {
-    CATALOG.packages.iter().find(|e| e.key == key)
+    CATALOG.packages.iter().chain(&CATALOG.residual_views).find(|e| e.key == key)
 }
 
 // RAM and VRAM in bytes, read once
@@ -462,11 +464,16 @@ pub fn status(downloads: &Downloads, loaded: &[Option<String>]) -> Value {
                 "job":job.map(|j| j.json())})
         })
         .collect();
+    let views: Vec<Value> = CATALOG
+        .residual_views
+        .iter()
+        .map(|e| json!({"key":e.key, "size":e.size, "installed":dir.join(&e.file).is_file(), "job":downloads.job(&e.key).map(|j| j.json())}))
+        .collect();
     let kv = crate::paths::setting("kv_dir").and_then(|v| v.as_str().map(PathBuf::from));
     let kv_shown = kv.clone().unwrap_or_else(|| std::env::temp_dir().join("flashbang-kv"));
     json!({"models_dir":dir, "free":free(&dir), "models_default":crate::paths::setting("models_dir").is_none(),
         "kv_dir":kv_shown, "kv_free":free(&kv_shown), "kv_default":kv.is_none(),
-        "ram":ram, "vram":vram, "recommended":rec, "packages":list})
+        "ram":ram, "vram":vram, "recommended":rec, "packages":list, "residual_views":views})
 }
 
 // a package out of the models folder (and its partial download)

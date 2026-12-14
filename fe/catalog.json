@@ -225,5 +225,16 @@
       "core": 6428914828,
       "source": "unsloth/flux-3-image-klein-GGUF flux-3-image-klein-Q8_0"
     }
+  ],
+  "residual_views": [
+    {
+      "key": "residual-view-35b-flux3k",
+      "file": "residual-view-35b-flux3k.bin",
+      "url": "https://huggingface.co/StuartRiffle/FLUX-3-Image-Klein-Flashbang/resolve/b1f26db5cbcd66cdeb9bd555181fbcf38efbc551/residual-view-35b-flux3k.bin",
+      "size": 183969828,
+      "sha256": "28df15bd4264a796ac5645b8d93480055b33add7eb52fadfcfb6a0c90d04c1b1",
+      "core": 183969828,
+      "source": ""
+    }
   ]
 }

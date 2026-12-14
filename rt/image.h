@@ -18,7 +18,7 @@ struct Task {
     int steps = 16;
     int previews = 0;   // pictures of the unfinished image on the way
     float from = 1;     // where on the way from noise to picture its steps start (FLUX 3's sigma)
-    int dream = 0;      // a frame of what the language model has in mind (rt/dream.h): 1 a new picture, 2 from the last one
+    int dream = 0;      // a frame of Residual view (rt/dream.h): 1 a new picture, 2 from the last one
     int upto = 0;       // dream: the tokens its sequence had run
     uint64_t seed = 0;
     vector<float> noise;   // the initial latents instead of the seed's (tests)
