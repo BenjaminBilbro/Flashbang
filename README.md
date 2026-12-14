@@ -78,7 +78,8 @@ This timeline shows one forward pass of QFN 3.8.
 - The most commonly used experts are kept in VRAM, but others must be handled by the CPU, which you can see in red above. In the meantime, the GPU is stalled.
 - Hot DRAM experts are promoted to the cache over time, asynchronously.
 
-This is what it looks like running:
+This is what it looks like running (click to play the animated GIF if it's not moving):
+
 ![QFN in motion](./misc/timeline-snap.gif)
 
 ## Getting started
