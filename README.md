@@ -43,7 +43,7 @@ The following models are supported. Weights are on Hugging Face, with a range of
 
 All models include abliterated versions that can be activated by toggling "refusal override" in the model settings.
 
-Flashbang also supports image diffusion, and supports exactly one model so far.
+Flashbang also supports image diffusion, and exactly one model so far:
 
 - **FLUX 3 Image Klein**, text to image, about 5 GiB of VRAM (Q4) on one GPU. Its license allows non-commercial use.
 
