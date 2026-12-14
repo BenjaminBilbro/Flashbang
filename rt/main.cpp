@@ -4368,9 +4368,9 @@ int main(int argc, char** argv) {
         // the image's next step; its kernels share a GPU of the language model's while that has work
         if (imager) {
             imager->lane->shared = !extra && (!act.empty() || !vsteps.empty());
-            if (dreamer && g_mind.ready) {   // frames of a reply, from its prompt on: the chosen one's, else dream_follow's
+            if (dreamer && g_mind.ready) {   // frames of a reply: the chosen one's, else dream_follow's, a prompt's only while none is written
                 auto rank = [&](const qfn::Seq& q) {
-                    return std::tuple(q.id == dream_pin, dream_follow == 0 && q.id == g_mind.id, dream_follow == 2 ? q.toks.size() : 0, q.id);
+                    return std::tuple(q.id == dream_pin, q.gen > 0, dream_follow == 0 && q.id == g_mind.id, dream_follow == 2 ? q.toks.size() : 0, q.id);
                 };
                 qfn::Seq* f = nullptr;
                 for (auto& q : act)

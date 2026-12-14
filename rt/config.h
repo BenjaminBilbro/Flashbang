@@ -222,8 +222,8 @@ struct Config {
             "pictures of what the language model has in mind while it replies, of one reply at a time, with dream_map: one picture "
             "that goes on changing (continuous) or a new one each time (snapshots); on the image model's GPU, within image_share");
         add("dream_follow", "stay", "live", "Image generation", "choice", "stay,newest,longest",
-            "which reply dream follows: one to its end, then the newest (stay), always the newest, or the one with the most tokens; a "
-            "stream chosen on the Dashboard goes first");
+            "which reply dream follows, of those past their prompts: one to its end, then the newest (stay), always "
+            "the newest, or the one with the most tokens; a stream chosen on the Dashboard goes first");
         add("dream_size", "512", "live", "Image generation", "choice", "256,384,512,768,1024",
             "dream's pictures, pixels a side (image_max_mp at most)");
         add("dream_steps", "8", "live", "Image generation", "int", "", "denoising steps of a dream picture (1 to 50)");

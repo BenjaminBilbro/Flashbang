@@ -476,12 +476,13 @@ later 8%, so a picture shows what is being read or written, and little of what i
 
 The last stage copies the followed sequence's rows of a step to the host after the drafter's seed (`mind_job`), into a
 ring of 256 positions (`g_mind`). A picture has 80 rows: the chat template's three, up to 72 of the sequence's last
-tokens (`dream_tokens`, the template's left out; the mean rows before the first ones), the template's five. Continuous pictures
-start from the last one with `dream_noise` percent of noise and take the newest tokens at every step but the last two;
-snapshots start from noise alone. `dream_follow` says whose: one reply to its end and then the newest (`stay`), the
-newest, or the longest; a `dream_pin` in a `set` frame (a request's id, not a setting) goes before it until that reply ends. One picture is made
-after another, whenever no request for an image waits, from the reply's first token to one picture after its last, within
-`image_share`; LoRAs in force change them too. The front end sends each to the browsers as a JPEG, none is kept there.
+tokens (`dream_tokens`, the template's left out; the mean rows before the first ones), the template's five. Continuous
+pictures start from the last one with `dream_noise` percent of noise and take the newest tokens at every step but the
+last two; snapshots start from noise alone. `dream_follow` says whose, of the replies past their prompts: one to its end
+and then the newest (`stay`), the newest, or the longest; a `dream_pin` in a `set` frame (a request's id, not a setting)
+goes before it until that reply ends. One picture is made after another, whenever no request for an image waits, from
+the reply's first token to one picture after its last, within `image_share`; LoRAs in force change them too. The front
+end sends each to the browsers as a JPEG, none is kept there.
 Measured with the 35B Q4 on a 4090 and a 3090, FLUX 3 Q4 on the 4090, 512 x 512, 8 steps: a picture every 2.2 s at
 `image_share` 25 and 1.1 s at 50, one stream at 152 and 142 tok/s instead of 157 - 168.
 
