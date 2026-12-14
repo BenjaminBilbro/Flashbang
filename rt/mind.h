@@ -40,9 +40,10 @@ struct Mind {
         }
     }
 
-    // the last rows, `most` of them at most, oldest first
-    int take(float* x, int most) {
+    // the last rows, `most` of them at most, oldest first; upto: the tokens run
+    int take(float* x, int most, int& upto) {
         lock_guard l(mu);
+        upto = len;
         vector<int> at;
         for (int p = len - 1; p >= 0 && pos.size() && pos[p % RING] == p && (int)at.size() < most; p--)
             if (tok[p % RING] < special)

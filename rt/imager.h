@@ -130,7 +130,7 @@ struct Imager {
 
     // an answer (F_PICTURE) and its picture, sent in parts as the front end's ring has room
     struct Answer {
-        uint32_t head[8];   // id, state, steps done, steps, width, height, the picture's bytes, the part's offset
+        uint32_t head[8];   // id, state, steps done (DREAM: the tokens the sequence had run), steps, width, height, the picture's bytes, the part's offset
         uint64_t client;
         vector<uint8_t> rgb;
     };
@@ -164,7 +164,7 @@ struct Imager {
 
     void answer(const Task& t, State s, const uint8_t* rgb = nullptr) {
         const uint32_t n = rgb ? (uint32_t)t.w * t.h * 3 : 0;
-        out.push_back({ { t.id, s, (uint32_t)t.phase, (uint32_t)t.steps, (uint32_t)t.w, (uint32_t)t.h, n, 0 }, t.client, { rgb, rgb + n } });
+        out.push_back({ { t.id, s, (uint32_t)(t.dream ? t.upto : t.phase), (uint32_t)t.steps, (uint32_t)t.w, (uint32_t)t.h, n, 0 }, t.client, { rgb, rgb + n } });
     }
 
     void add(shared_ptr<Task> t) {

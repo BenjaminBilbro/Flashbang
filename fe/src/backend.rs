@@ -112,8 +112,8 @@ pub struct Think {
 
 impl State {
     // a part of a frame of what the language model has in mind (rt/dream.h; an answer about an image, state 5, its id the
-    // sequence's): id, width, height and the picture, once it is whole
-    fn dreamt(&mut self, body: &[u8]) -> Option<(u32, u32, u32, Vec<u8>)> {
+    // sequence's): id, the tokens it had run, width, height and the picture, once it is whole
+    fn dreamt(&mut self, body: &[u8]) -> Option<(u32, u32, u32, u32, Vec<u8>)> {
         let (head, part) = body.split_at_checked(32)?;
         let word = |i: usize| u32::from_le_bytes(head[4 * i..4 * i + 4].try_into().unwrap());
         if word(1) != 5 {
@@ -123,7 +123,7 @@ impl State {
             self.dream.clear();
         }
         self.dream.extend_from_slice(part);
-        (self.dream.len() == word(6) as usize).then(|| (word(0), word(4), word(5), std::mem::take(&mut self.dream)))
+        (self.dream.len() == word(6) as usize).then(|| (word(0), word(2), word(4), word(5), std::mem::take(&mut self.dream)))
     }
 
     // a part of an answer about an image (rt/imager.h): id, state, steps done, steps, width, height, the picture's bytes,
@@ -318,12 +318,12 @@ impl Backend {
             return;
         }
         if record.kind == ipc::PICTURE {
-            if let Some((id, w, h, rgb)) = state.dreamt(&record.body) {
+            if let Some((id, at, w, h, rgb)) = state.dreamt(&record.body) {
                 let watched = !state.browsers.is_empty();
                 drop(state);
                 let mut jpeg = Vec::new();
                 if watched && JpegEncoder::new_with_quality(&mut jpeg, 88).encode(&rgb, w, h, ExtendedColorType::Rgb8).is_ok() {
-                    let frame = Record::json(ipc::DRAW, &json!({"dream":id, "jpeg":STANDARD.encode(jpeg)}));
+                    let frame = Record::json(ipc::DRAW, &json!({"dream":id, "at":at, "w":w, "jpeg":STANDARD.encode(jpeg)}));
                     Self::broadcast(&mut self.lock(), &frame);
                 }
                 return;

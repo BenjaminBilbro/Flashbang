@@ -2170,10 +2170,14 @@ int main(int argc, char** argv) {
     const int kv_row = g_tel.add_row("KV copies", "KV");   // the KV store's (rt/kvstore.h): its copies, then its files
     g_tel.add_row("KV files", "KV");
     vector<GpuLane*> gpu;
-    int dream = 0;         // its choice
-    uint32_t dreamt = 0;   // the reply of the last frame, while it has no last one
+    img::Dreamer::Look look;   // the dream_ settings
+    int dream_follow = 0;      // its choice
+    uint32_t dream_pin = 0;    // the reply chosen on the Dashboard
+    uint32_t dreamt = 0;       // the reply of the last frame, while it has no last one
     auto lanes = [&] {   // the GPU lanes' live settings
-        dream = cfg.choice("dream");
+        look = { cfg.choice("dream"), atoi(cfg.s("dream_size").c_str()), cfg.i("dream_steps"), cfg.i("dream_noise") / 100.f,
+                 cfg.choice("dream_seed") == 1, (float)atof(cfg.s("dream_gain").c_str()), cfg.i("dream_tokens") };
+        dream_follow = cfg.choice("dream_follow");
         for (auto& g : gl) {
             g->poll_max_us = cfg.i("poll_max_us");
             g->poll_spin_us = cfg.i("poll_spin_us");
@@ -3728,6 +3732,8 @@ int main(int argc, char** argv) {
     auto apply = [&](const string& js) {
         bool changed = false;
         for (auto& [k, v] : parse_flat_json(js)) {
+            if (k == "dream_pin")   // not a setting: a request's id, 0 for none
+                dream_pin = (uint32_t)atoi(v.c_str());
             Setting* p = cfg.find(k);
             if (!p)
                 continue;
@@ -4362,17 +4368,20 @@ int main(int argc, char** argv) {
         // the image's next step; its kernels share a GPU of the language model's while that has work
         if (imager) {
             imager->lane->shared = !extra && (!act.empty() || !vsteps.empty());
-            if (dreamer && g_mind.ready) {   // frames of a reply, from its prompt on: of the one followed while it runs, then of the newest
+            if (dreamer && g_mind.ready) {   // frames of a reply, from its prompt on: the chosen one's, else dream_follow's
+                auto rank = [&](const qfn::Seq& q) {
+                    return std::tuple(q.id == dream_pin, dream_follow == 0 && q.id == g_mind.id, dream_follow == 2 ? q.toks.size() : 0, q.id);
+                };
                 qfn::Seq* f = nullptr;
                 for (auto& q : act)
-                    if (dream && (!f || q->id == g_mind.id || (f->id != g_mind.id && q->id > f->id)))
+                    if (look.mode && (!f || rank(*q) > rank(*f)))
                         f = q.get();
                 g_mind.watch(f ? f->id : 0, f ? (int)f->toks.size() : 0);
-                if (!dream)
+                if (!look.mode)
                     dreamt = 0;
                 if (imager->q.empty() && (f ? f->gen > 0 : dreamt > 0)) {   // and one of where it ended
                     const uint32_t id = f ? f->id : dreamt;
-                    imager->add(dreamer->frame(id, net.client, dream == 1));
+                    imager->add(dreamer->frame(id, net.client, look));
                     dreamt = f ? id : 0;
                 }
             }

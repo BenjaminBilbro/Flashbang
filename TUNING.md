@@ -22,6 +22,7 @@ rt\flashbang.exe --mode test --golden <goldens> --batch 5    all cases at once o
 rt\flashbang.exe --mode test --golden <long goldens> --incr 1        past 2051 tokens: QSA's sparse selection
 rt\flashbang.exe --mode vision --image <file>      an image's embeddings to <file>.f32 (int32 width, height, RGB)
 rt\flashbang.exe --mode image --image-model <package> --image <file>      a request's picture to <file>.ppm (below)
+rt\flashbang.exe --mode dream --image-model <package> --image <file>      prompts' rows, and pictures from rows (below)
 tool\checks.bat                                    unit checks (C++, CUDA, JS); cd fe && cargo test --release
 ```
 
@@ -54,6 +55,10 @@ tool\checks.bat                                    unit checks (C++, CUDA, JS); 
   the language model may wait. The same request gives the same picture, to the bit, whatever else runs. LoRAs:
   `--image-loras <file>`, the list the front end writes to `local/flashbang/loras.txt`; compare with Diffusers'
   picture after `W += strength * alpha / rank * B @ A` on its weights.
+- **In mind** (RUNTIME.md 2.8): the file of `--mode dream` has a line each for a prompt to encode (`enc <token ids>`: its
+  projected rows, f32 `[rows][3072]`, go to the end of `<file>.ctx`) and for a picture from such rows (`pic <out.ppm> <w>
+  <h> <steps> <from> <seed> <rows file> <first row> <rows>`; `from` above 0: the last picture goes on from that step's
+  noise).
 - **Accuracy experiments**: formats are settings, e.g. `--mode test --kv-format e4m3` or `--state-format f16`.
 - **API**: with a live front end, `python tool/check_chat.py` (OpenAI SDK: sampling, stops, usage, reasoning, a
   streamed tool loop). `python tool/check_session.py --model qfn --out <new folder> --expect-reuse` starts a front

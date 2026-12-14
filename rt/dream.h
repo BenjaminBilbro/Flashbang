@@ -1,8 +1,8 @@
 #pragma once
 // Pictures of what a language model has in mind: its DFlash2 taps (rt/mind.h) projected onto FLUX's prompt rows
 // (flux::Model::ctx), in place of a prompt's. A linear map, fitted on replies the text encoder read too (dream_map).
-// While a reply runs, frames follow one another (dream): new pictures from the same noise (snapshots), or the last picture
-// with most of its noise back (continuous).
+// While a reply runs, frames follow one another (dream): new pictures (snapshots), or the last picture with most of its
+// noise back (continuous).
 // --mode dream, for fitting and trying maps: ctx written out, and pictures from such rows. The file is a list of:
 //   enc <token ids>                                            the prompt's ctx rows [text_rows][D], appended to <file>.ctx
 //   pic <out.ppm> <w> <h> <steps> <from> <seed> <ctx file> <first row> <rows>
@@ -16,18 +16,30 @@
 namespace img {
 
 struct Dreamer : flux::Model {
-    static constexpr int T = TPAD;       // rows of a frame's prompt
-    static constexpr int STEPS = 8;
-    static constexpr int BACK = 1;       // the step whose noise a continuous frame starts from
-    static constexpr float GAIN = 1.5;   // the fit's answers are too small (regression to the mean)
+    static constexpr int T = TPAD;   // rows of a frame's prompt
+
+    struct Look {   // the dream_ settings
+        int mode = 0;         // dream
+        int size = 512;
+        int steps = 8;
+        float noise = 0.98f;
+        bool same = false;    // the noise of a reply's pictures
+        float gain = 1.5f;    // the fit's answers are too small (regression to the mean)
+        int tokens = 72;
+    };
+
+    struct Frame : Task {
+        float gain = 1;
+        int tokens = 0;
+    };
 
     // the map's file: "DRM1", then int32 K, D, N, npre, npost, special, then f32 off[D], bias[N][D], pre[npre][D],
-    // post[npost][D], then bf16 G[D][K]. A row of taps x at place i of N is bias[i] + GAIN (G x - off)
+    // post[npost][D], then bf16 G[D][K]. A row of taps x at place i of N is bias[i] + gain (G x - off)
     int K = 0, N = 0, npre = 0, npost = 0;
     vector<float> off, bias, pre, post;
     vector<uint16_t> G;
     void* g = nullptr;    // G on the GPU
-    bool mine = false;    // lat holds a frame
+    int mine = 0;         // lat holds a frame of this many pixels a side
     int frames = 0;
 
     bool map(const string& path) {
@@ -64,59 +76,56 @@ struct Dreamer : flux::Model {
         vector<uint16_t>().swap(G);
     }
 
-    static int from(const Task& t) { return t.dream == 2 ? BACK : 0; }
-
-    int phases(const Task& t) override { return flux::Model::phases(t) - from(t); }
-
     vector<Piece> plan(Task& t) override {
         if (!t.dream) {
-            mine &= t.phase > 0;
+            mine = 0;
             return flux::Model::plan(t);
         }
 
+        Frame& f = static_cast<Frame&>(t);
         vector<Piece> r;
         pic = false;
         lora_copy(r);
         if (t.phase) {
-            const int i = from(t) + t.phase - 1;
-            if (from(t) && t.phase > 1 && i < STEPS - 2)
-                state(r);   // what it has in mind by now
-            step(t, i, r);
-            if (t.phase + 1 == phases(t)) {
-                decode(t, sigma(t, i + 1), r);
+            if (t.dream == 2 && t.phase > 1 && t.phase < t.steps - 1)
+                state(f, r);   // what it has in mind by now
+            step(t, t.phase - 1, r);
+            if (t.phase == t.steps) {
+                decode(t, sigma(t, t.phase), r);
                 pic = true;
                 lora_up = false;
             }
             return r;
         }
 
-        if (!mine)
-            t.dream = 1;   // no picture to go on from
+        if (mine != t.w)   // no picture to go on from
+            t.dream = 1, t.from = 1;
         const size_t nl = (size_t)image_rows(t) * CH;
-        const float a = sigma(t, from(t));
-        if (from(t))
+        const float a = sigma(t, 0);
+        if (t.dream == 2)
             r.push_back({ K_ITEXT, -1, [=, this](cudaStream_t st) { op_copy(vel, lat, nl, st); } });
         start(t, r);   // the noise into lat
-        if (from(t))
+        if (t.dream == 2)
             r.push_back({ K_ITEXT, -1, [=, this](cudaStream_t st) {
                 op_axpy(lat, lat, a - 1, nl, st);
                 op_axpy(lat, vel, 1 - a, nl, st);
             } });
-        state(r);
-        mine = true;
+        state(f, r);
+        mine = t.w;
         last.clear();   // ctx holds no prompt's rows
         frames++;
         return r;
     }
 
     // ctx from the followed sequence's last rows; before its first ones the mean row of each place
-    void state(vector<Piece>& r) {
-        const int most = T - npre - npost, n = g_mind.take(h_emb, most), r0 = T - npost - n;
+    void state(Frame& f, vector<Piece>& r) {
+        const int most = T - npre - npost, n = g_mind.take(h_emb, std::min(f.tokens, most), f.upto), r0 = T - npost - n;
+        const float gain = f.gain;
         float* base = h_emb + (size_t)most * K;
         memcpy(base, pre.data(), pre.size() * 4);
         for (int i = npre; i < T - npost; i++)
             for (int j = 0; j < D; j++)
-                base[(size_t)i * D + j] = bias[(size_t)(i + N + npost - T) * D + j] - (i < r0 ? 0 : GAIN * off[j]);
+                base[(size_t)i * D + j] = bias[(size_t)(i + N + npost - T) * D + j] - (i < r0 ? 0 : gain * off[j]);
         memcpy(base + (size_t)(T - npost) * D, post.data(), post.size() * 4);
 
         r.push_back({ K_ITEXT, -1, [=, this](cudaStream_t st) {
@@ -126,20 +135,24 @@ struct Dreamer : flux::Model {
 
             CK(cudaMemcpyAsync(feat, h_emb, (size_t)n * K * 4, cudaMemcpyHostToDevice, st));
             op_gemmf(g, 2, feat, TU, n, D, K, 1, st);
-            op_axpy(ctx + (size_t)r0 * D, TU, GAIN, (size_t)n * D, st);
+            op_axpy(ctx + (size_t)r0 * D, TU, gain, (size_t)n * D, st);
         } });
     }
 
     // the next frame of sequence id's pictures, for client
-    shared_ptr<Task> frame(uint32_t id, uint64_t client, bool go_on) {
-        auto t = make_shared<Task>();
+    shared_ptr<Task> frame(uint32_t id, uint64_t client, const Look& k) {
+        auto t = make_shared<Frame>();
         t->id = id;
         t->client = client;
         t->prompt.assign(T, 0);
-        t->w = t->h = 512;
-        t->steps = STEPS;
-        t->dream = go_on ? 2 : 1;
-        t->seed = go_on ? ((uint64_t)id << 32) + frames : id;
+        t->w = t->h = std::min(k.size, (int)std::sqrt(max_px) / 16 * 16);
+        t->steps = std::clamp(k.steps, 1, 50);
+        t->gain = std::clamp(k.gain, 0.f, 5.f);
+        t->tokens = std::max(k.tokens, 1);
+        t->seed = k.same ? id : ((uint64_t)id << 32) + frames;
+        t->dream = k.mode == 1 ? 2 : 1;
+        if (const float a = std::clamp(k.noise, 0.01f, 1.f); t->dream == 2)
+            t->from = a / (6.93f - 5.93f * a);   // sigma's inverse
         return t;
     }
 };

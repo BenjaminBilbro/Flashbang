@@ -542,7 +542,7 @@ struct Model : img::Model {
 
     // the noise level before step i: from 1 to 0
     static float sigma(const Task& t, int i) {
-        const float s = 1.f - (float)i / t.steps;
+        const float s = t.from * (1.f - (float)i / t.steps);
         return 6.93f * s / (1 + 5.93f * s);
     }
 
