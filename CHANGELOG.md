@@ -6,6 +6,8 @@ settings, packages or the engine protocol.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-14
+
 ### Added
 
 - **Image generation**: FLUX 3 Image Klein (Q4, Q8) runs in the engine, beside a language model or alone, with
@@ -33,7 +35,14 @@ settings, packages or the engine protocol.
   of the previews a client asks for and of the finished picture.
 - **Test prefill** and **Test image** in the header, beside Test query: a prompt of up to 32K tokens that no cache has,
   for one token of output, and a 512 x 512 cat, another one each time.
-- **Expert cache miss heatmap** on the Dashboard, under Compute load, for mixture-of-experts models: a row per layer,
+- **Loop story** in the header: stories about cats back to back, each in another of 60 scenes, until it is turned off.
+- **In mind** (`dream`; off by default, an experiment): pictures of what the language model has in mind while it replies,
+  painted by FLUX 3 Image Klein from the model's internal state rather than its words, one that goes on changing or a
+  new one each time, in the status panel and on the Dashboard, with the last 100 to look through. It works with the 35B
+  and its DFlash2 drafts (`dflash`), and needs a projection file fitted for the two models (`dream_map`), which neither
+  the installer nor the packages contain. With the 35B Q4 on an RTX 4090 and a 3090 a 256 x 256 picture comes every
+  0.9 s, and one stream runs at 154 instead of 162 tok/s.
+- **Expert cache miss heatmap** on the Dashboard, beside Compute load, for mixture-of-experts models: a row per layer,
   layer 0 on top, and a column per step, black where every expert was in VRAM and from red to white the more of them
   missed. It stands still while nothing runs; point at it for the layer, the step and the count. It starts rolled up.
 - Compute load, the heatmap and KV page table roll up to their header with a click on their name (kept in the
