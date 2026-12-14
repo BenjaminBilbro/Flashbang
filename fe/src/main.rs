@@ -12,6 +12,7 @@ mod fim;
 mod http;
 mod images;
 mod ipc;
+mod loras;
 mod metrics;
 mod paths;
 mod responses;
@@ -50,6 +51,7 @@ pub struct App {
     root: PathBuf,
     backend: Arc<backend::Backend>,
     downloads: Arc<catalog::Downloads>,
+    lora_downloads: Arc<catalog::Downloads>,
     actions: mpsc::UnboundedSender<Action>, // to the main loop
     engine: Mutex<engine::Engine>,
     test_number: AtomicUsize,
@@ -190,7 +192,7 @@ async fn run() -> Result<()> {
                 .engine_args
                 .chunks_exact(2)
                 .all(|p| p[0].starts_with("--")
-                    && !["model", "image_model", "ipc", "config", "mode"]
+                    && !["model", "image_model", "image_loras", "ipc", "config", "mode"]
                         .contains(&p[0][2..].replace('-', "_").as_str())),
         "Engine settings must be --key value pairs; the frontend owns the models, transport, config and mode"
     );
@@ -224,6 +226,7 @@ async fn run() -> Result<()> {
                 .join(", ")
         );
     }
+    loras::start();
     let backend = Arc::new(backend::Backend::default());
     let mut engine = engine::Engine::new(
         root.clone(),
@@ -241,6 +244,7 @@ async fn run() -> Result<()> {
         root,
         backend: backend.clone(),
         downloads: Arc::new(catalog::Downloads::default()),
+        lora_downloads: Arc::new(catalog::Downloads::default()),
         engine: Mutex::new(engine),
         test_number: AtomicUsize::new(0),
         speed: Arc::new(speed::Test::default()),

@@ -449,6 +449,21 @@ megapixels the Q4 package takes 4.7 GiB of VRAM and 1.9 GiB of pinned RAM. A pro
 Diffusers (the same noise, the Q4 GGUFs' weights dequantized) the pictures are the same to the eye, PSNR 27 - 28 dB.
 Pictures as input (editing) are not supported.
 
+**LoRAs** (`rt/lora.h`, FLUX 3's `lora()`): those in force change a matrix's product from `W x` to `W x + s B (A x)`,
+the weights of the package untouched, so one base runs any set at any strengths. A set is a list, text: each file with
+its strength, then for each matrix it changes the shape, the scale and where its A and B are in the file. The front
+end makes it from the files' headers (section 9); the engine reads the weights, joins those of a matrix into one A and
+one B (bf16, the strengths in B) and keeps them in pinned RAM (`image LoRAs`). For the steps they are copied into the
+part of the workspace only the decoder uses, and again after each picture or preview, so they take no VRAM of their
+own: at `image_max_mp` 1.6 there is room for 850 MiB or more, six LoRAs of rank 32. `image_loras`, the list to start
+with, makes the workspace as large as that set needs. A list in a `loras` frame is loaded by a step of its own before
+the next image starts; the one being made keeps its set. The engine answers with the set's bytes, the room, and why it
+is not in force: a set that does not fit leaves the last one. Against Diffusers with the same LoRAs merged into the
+weights (Q8, 4 steps, four sets: one of rank 32 with bf16 weights, one with alphas and f32 weights, one of rank 16
+with q, k and v as one matrix, three at once) PSNR is 25 - 33 dB, 32 without any. One LoRA of rank 32 takes 17% more
+time a step on an RTX 3090 and three (ranks 32, 32 and 64) 32%; a 1024 x 1024 picture in 16 steps on a 4090 5.8 and
+6.5 s instead of 4.8.
+
 The package is as the others (2.6): `manifest.txt` the transformer, `encoder.manifest.txt`, `vae.manifest.txt`, the
 encoder's tokenizer and chat template. Its recipe has `image`, `encoder` and `vae` sources instead of `text`.
 
@@ -656,12 +671,12 @@ bench and kbench exit through `std::_Exit`: lane threads are never joined.
 
 ### 6.1 Spaces (`rt/mem.h`)
 
-Fixed-capacity bump arenas with a label per allocation, reported to the UI. Per GPU: VRAM (dense weights, the
-waves' workspaces), experts (slabs and slot maps), state (slots and KV pages), and an accounting-only graphs/driver
-space (observed growth during graph preparation), and on one GPU each the vision encoder and the image model (2.8).
-Host: pinned staging (mapped: the GPU combine reads the CPU sum in place), the load ring (released after loading),
-promotion staging, snapshot staging, per-wave upload buffers, and the full expert preload (pageable, one block per
-layer).
+Fixed-capacity bump arenas with a label per allocation, reported to the UI. Per GPU: VRAM (dense weights, the waves'
+workspaces), experts (slabs and slot maps), state (slots and KV pages), and an accounting-only graphs/driver space
+(observed growth during graph preparation), and on one GPU each the vision encoder and the image model (2.8). Host:
+the image model's LoRAs (pinned, allocated again for each set), pinned staging (mapped: the GPU combine reads the CPU
+sum in place), the load ring (released after loading), promotion staging, snapshot staging, per-wave upload buffers,
+and the full expert preload (pageable, one block per layer).
 
 The GPUs (`gpus`, by number in nvidia-smi's order) are chosen before CUDA starts, which then sees only those, the
 `head_gpu` last: without a list every one from compute capability 8.6 on with at least a third of the largest one's
@@ -875,7 +890,7 @@ tokens.
 - **Process**: one instance per user (named mutex / file lock); `fe/src/engine.rs` loads, unloads and restarts the
   engine (stop old, then spawn new with a fresh shared-memory session). On Windows the engine runs in a
   kill-on-close Job Object; on Linux with a parent-death signal. Engine settings come from `flashbang.yaml` plus
-  front end arguments after `--`; model, image_model, ipc, config and mode belong to the front end.
+  front end arguments after `--`; model, image_model, image_loras, ipc, config and mode belong to it.
 - **Two models**: a language model and an image model (2.8) can be loaded together, or either alone, in one engine:
   loading or unloading one starts the engine again with the other. `--model` can be given twice, one of each kind;
   `POST /engine` takes `{"model":<key>}` or `{"image":<key>}`, null to unload that kind's. With the image model alone
@@ -921,6 +936,25 @@ tokens.
   connection silent for 30 s is dropped and its chunk asked for again (20 tries; a chunk that runs out stops the
   download). Finished chunks are kept in `.part.json` (a cancelled or broken download resumes), then the whole file's
   SHA-256 is checked before it takes the package's name.
+- **LoRAs** (`fe/src/loras.rs`) for the image model: the `.safetensors` files in the models folder and, with its
+  folders, its `loras` folder. Only their headers are read: the names that the checkpoint, Diffusers and kohya's
+  trainer give the matrices (a block's q, k and v also as one), `lora_A` / `lora_B` or `lora_down` / `lora_up`, and
+  alphas. Matrices of the blocks that see input pictures are left out; DoRA, LoKr and LoHa files, other models' and
+  broken ones are listed with the reason and cannot be switched on. The set (`loras` in `desktop.json`: file, on,
+  strength) goes to the engine as a list, in a `loras` frame after each change and in `local/flashbang/loras.txt` for
+  its start. Without `auto_load` every LoRA is off when the app starts, its strength kept. `/loras` gives the files,
+  the set, the engine's answer and the downloads, and takes `{"action":...}`: `set` (file, on, strength; null for the
+  usual one), `delete`, `look_up`, `download` (model, version), `cancel`, `key`; `/loras/about` what is known of a
+  file.
+- **Civitai**: `/loras/search` (`q`, `nsfw`, `cursor`) asks Civitai's API for LoRAs of the base models `Flux.3 Klein`
+  and `Flux.3 Klein-base`. Its search looks at names only, so the first page is its finds, then those of the 100 most
+  downloaded with every word in their tags, trigger words, creator or description. Without `nsfw` nothing marked so is
+  listed and only pictures of the tamest level; with it, nothing marked as of real people or minors. A download goes
+  to `loras` as a package's does, against Civitai's SHA-256, and what Civitai says of it into `<name>.civitai.info`
+  beside it, from which come the name, the trigger words, the description and the usual strength: 0.75 for one made on
+  the undistilled base, else 1. `look_up` fetches that for a file from elsewhere, by its SHA-256. Most files need an
+  account: `civitai_key` in `desktop.json` is sent only to civitai.com and only with downloads, and the page learns
+  only whether there is one.
 - **Updates** (`fe/src/update.rs`): an installed app checks the GitHub repository's latest release (`update_repo`,
   `StuartRiffle/Flashbang` by default) at startup and daily; installing runs its `Flashbang-Setup-<version>.exe`
   silently and quits, and the installer starts the app again. `installer\build.bat` builds the installer (Inno
@@ -930,13 +964,14 @@ tokens.
   record it missed, oldest first) and an overwriting 256-slot journal for EVENTS and STEP; neither blocks the engine. Frames are `u32 length | u16 type | u16 flags | payload`.
   A full reply ring fails the session rather than losing tokens.
 - **Frames** (`rt/net.h`): front end -> engine `submit` (id, sampling, stops, prompt ids, images, cache points,
-  minimum new tokens, penalties, logit bias), `image` (id, size, steps, previews, seed, prompt ids), `cancel`, `set`,
-  `heap`, `tensor`. Engine -> front end `hello`
+  minimum new tokens, penalties, logit bias), `image` (id, size, steps, previews, seed, prompt ids), `loras` (2.8),
+  `cancel`, `set`, `heap`, `tensor`. Engine -> front end `hello`
   (telemetry rows, slots, pages, context, split, vision, MTP streams, model path, memory and tensor catalogs),
   `events` (32-byte spans; QFN's two `experts` rows hold zero-length marks: a batch of misses reaching the CPU, aux
   its experts, and a promotion plan's slot-map patch on a GPU, aux its swaps), `stats` (250 ms JSON, with expert
   misses and promotions a second; Windows: each GPU's WDDM budget and usage), `mem`, `step`, `seq`, `config`,
-  `tokens`, `heap`, `tensor`, `picture` (an image's step done, or a preview's or the picture's RGB, 1 MiB a frame).
+  `tokens`, `heap`, `tensor`, `picture` (an image's step done, or a preview's or the picture's RGB, 1 MiB a frame),
+  `loras` (the set's bytes, the room, why it is not in force).
 - **Sampling is in the engine** (logits never leave it): bias, penalties, minimum-token stop masking, temperature,
   top-k, min-p, top-p (`Seq::adjust`, `Model::sample`; QFN's candidate rows `Model::sample_cand`, 3.4).
 - **API** (`fe/src/http.rs`, `api.rs`, `text.rs`): `/v1/chat/completions` (streaming, reasoning as
@@ -956,8 +991,10 @@ tokens.
   read back from a later request's input), `/v1/completions` (with
   `suffix`: fill-in-the-middle), `/infill` (llama.cpp), `/v1/models`, `/health`; control: `/engine`, `/settings`,
   `/server`, `/restart`, `/snapshot`, `/heap`, `/tensor`, `/test`, `/speed-test`, `/ws` (telemetry for the UI),
-  `/chats` (saved chats, above), `/chat/tokens` (a chat request's prompt tokens, its images' included, and the
-  context: the Chat page's meter); any other path is a JSON 404 naming it. No grammar constraints, logprobs or `n > 1`. `/v1/models` lists the loaded package's name and `model_alias`
+  `/chats` (saved chats, above), `/loras`, `/loras/about` and `/loras/search` (above), `/chat/tokens` (a chat
+  request's prompt tokens, its images' included, and the context: the Chat page's meter); any other path is a JSON 404
+  naming it. No grammar constraints, logprobs or `n > 1`. `/v1/models` lists the loaded package's name and
+  `model_alias`
   (`local-model` by default, empty for none), which names whichever model is loaded; a request's `model` selects
   nothing, every request goes to the loaded model, and replies carry its name.
 - **Images API** (`fe/src/images.rs`): `/v1/images/generations` on the image model. `size` `<w>x<h>` (multiples of 16
@@ -1003,7 +1040,11 @@ tokens.
   language models, then the loaded one's settings, section 10; the image models, then the loaded one's: a row per
   model with a cell per package: size colored by fit, installed, loaded (lit) or a download's progress; beside each
   list its selected package's details and actions: download, cancel, resume, load, unload, reload, delete, the one a
-  click on a cell asks for next pulsing; updates), Tensors (tensor viewer), Chat (below), Settings (the machine's and
+  click on a cell asks for next pulsing; under the image models their LoRAs, a switch, a strength from 0 to 2 (the
+  number beside it takes -10 to 10), the trigger words and the description each, and Civitai's search, as a list or
+  with pictures (`ui/loras.js`: descriptions from there become a few kinds of DOM nodes, never HTML, with http(s)
+  links only; pictures come straight from its server); updates), Tensors (tensor viewer), Chat (below), Settings (the
+  machine's and
   the server's, section 10). While settings wait for a restart, or the engine stopped, the header has Restart engine
   on every page; it also has Test query (`/test`: a story of 600 tokens), Test prefill (`{"prefill":true}`: up to 32K
   tokens of this file, which no cache has or keeps, for one token, or 30 s of it) and Test image (`{"image":true}`: a
@@ -1023,9 +1064,10 @@ tokens.
   send it (smaller than the last reply's usage when the template drops earlier turns' reasoning), plus the reply's
   tokens while it streams. Saved chats: above. With an image model loaded the requests carry a tool, `generate_image` (a
   prompt and a shape: square, landscape, portrait, wide, tall, of 1 megapixel or `image_max_mp`): the page sends each
-  call to `/v1/images/generations`, shows its steps and previews, then the picture, and tells the model for its next
-  message, up to 4 rounds a reply. In later requests a picture is its tool call, or a line of text while no image
-  model is loaded. An image model alone draws each message as it is written.
+  call to `/v1/images/generations` (its prompt with the first trigger word of each LoRA in use that it has none of),
+  shows the steps and previews, then the picture, and tells the model for its next message, up to 4 rounds a reply. In
+  later requests a picture is its tool call, or a line of text while no image model is loaded. An image model alone
+  draws each message as it is written.
 - **Tray** (`fe/src/desktop/windows.rs`, Windows): a menu that loads the installed packages that have loaded here
   before (`loaded` in `desktop.json`, kept when one first gets ready), unloads either kind, and opens the dashboard's
   Model page for the others (and an update when there is one), and a status window with the last 10 s of tokens / s,

@@ -51,7 +51,9 @@ tool\checks.bat                                    unit checks (C++, CUDA, JS); 
   ids; `<file>.noise` (f32 latents `[h / 16][w / 16][128]`) replaces the seed's noise, so the picture compares with
   Diffusers' from the same noise and weights (FLUX 3 Klein Q4: PSNR 27 - 28 dB). It runs twice and prints the second
   run's time in the text encoder, the transformer and the decoder, and the longest piece, which is how long a kernel of
-  the language model may wait. The same request gives the same picture, to the bit, whatever else runs.
+  the language model may wait. The same request gives the same picture, to the bit, whatever else runs. LoRAs:
+  `--image-loras <file>`, the list the front end writes to `local/flashbang/loras.txt`; compare with Diffusers'
+  picture after `W += strength * alpha / rank * B @ A` on its weights.
 - **Accuracy experiments**: formats are settings, e.g. `--mode test --kv-format e4m3` or `--state-format f16`.
 - **API**: with a live front end, `python tool/check_chat.py` (OpenAI SDK: sampling, stops, usage, reasoning, a
   streamed tool loop). `python tool/check_session.py --model qfn --out <new folder> --expect-reuse` starts a front

@@ -33,6 +33,15 @@ const TOOLS = [{ type: "function", function: {
     shape: { type: "string", enum: Object.keys(SHAPES), description: "square unless another suits the picture" },
   } },
 } }];
+let triggers = [];   // the trigger words of each of the image model's LoRAs in use
+async function readTriggers() {
+  try {
+    const { files } = await (await fetch("/loras")).json(), short = (w) => typeof w === "string" && w.trim() && w.length <= 80;   // (some say a whole prompt there)
+    triggers = files.filter((f) => f.on && Array.isArray(f.info?.words)).map((f) => f.info.words.filter(short).map((w) => w.trim())).filter((words) => words.length);
+  } catch { /* the ones before */ }
+}
+// a prompt of the language model's, which does not know them: with the first one of each LoRA it has none of
+const triggered = (prompt) => prompt && [...triggers.filter((words) => !words.some((w) => prompt.toLowerCase().includes(w.toLowerCase()))).map((words) => words[0]), prompt].join(", ");
 const ICON = {   // 16 x 16 strokes, like the navigation's
   plus: '<path d="M8 3v10M3 8h10"/>',
   trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>',
@@ -362,6 +371,7 @@ export function chatView(host) {
       composer();
       save();
       recount();
+      if (draws()) await readTriggers();
       if (!alone) await answer(m, messages, controller.signal);
       for (const p of m.pictures || []) {
         if (controller.signal.aborted) p.error = "stopped";
@@ -403,7 +413,7 @@ export function chatView(host) {
       if (calls.length) m.pictures = calls.map(({ id, args }) => {
         let a = {};
         try { a = JSON.parse(args); } catch { /* no prompt: refused */ }
-        return toDraw(String(a?.prompt ?? ""), a?.shape, id);
+        return toDraw(triggered(String(a?.prompt ?? "")), a?.shape, id);
       });
     } catch (e) {
       if (e.name === "AbortError") m.finish = "stopped";

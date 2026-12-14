@@ -1,7 +1,7 @@
 // Model packages to download: the catalog (fe/catalog.json, written by tool/model_publish.py), their state in the
 // models folder, the package this machine should start with, and downloads: many HTTP range requests at once into a
 // preallocated .part file, resumable from its .part.json, checked against the catalog's SHA-256 before the package
-// takes its name.
+// takes its name. LoRAs download the same way (loras.rs).
 use crate::engine;
 use anyhow::{Context, bail};
 use serde::Deserialize;
@@ -105,7 +105,15 @@ pub fn free(dir: &Path) -> u64 {
 const CHUNK: u64 = 32 << 20; // bytes a range request
 const STREAMS: usize = 32; // range requests at once (the Hub's CDN gives a connection 2 - 3 MB/s)
 
+// a site that files come from: the client named to it, and the Authorization header for its own address (the one it redirects
+// to is signed)
+pub struct Site {
+    pub agent: &'static str,
+    pub auth: Option<String>,
+}
+
 pub struct Job {
+    pub name: String, // the file's
     pub total: u64,
     pub done: AtomicU64,      // bytes downloaded, then checked
     pub state: Mutex<String>, // downloading, verifying, done, cancelled, or the error
@@ -120,6 +128,10 @@ impl Job {
 
     fn set(&self, s: impl Into<String>) {
         *self.state.lock().unwrap() = s.into();
+    }
+
+    fn json(&self) -> Value {
+        json!({"name":self.name, "state":self.state(), "done":self.done.load(Ordering::Relaxed), "total":self.total, "rate":self.rate()})
     }
 
     // bytes / s, smoothed over 10 s or so
@@ -166,16 +178,26 @@ impl Downloads {
             .find(|(_, s)| !matches!(s.as_str(), "downloading" | "verifying" | "done" | "cancelled"))
     }
 
+    // how each goes, by key
+    pub fn all(&self) -> Value {
+        let jobs = self.jobs.lock().unwrap();
+        jobs.iter().map(|(k, j)| (k.clone(), j.json())).collect::<serde_json::Map<_, _>>().into()
+    }
+
     pub fn start(self: &Arc<Self>, key: &str) -> anyhow::Result<()> {
         let e = entry(key).with_context(|| format!("no package {key} in the catalog"))?.clone();
         if e.url.is_empty() {
             bail!("{key} is not published yet");
         }
-        let dir = crate::paths::models();
+        self.file(e, crate::paths::models(), Site { agent: "flashbang", auth: None })
+    }
+
+    // a file into a folder
+    pub fn file(self: &Arc<Self>, e: Entry, dir: PathBuf, site: Site) -> anyhow::Result<()> {
         if dir.join(&e.file).is_file() {
             bail!("{} is already installed", e.file);
         }
-        if let Some(j) = self.job(key)
+        if let Some(j) = self.job(&e.key)
             && matches!(j.state().as_str(), "downloading" | "verifying")
         {
             return Ok(());
@@ -187,6 +209,7 @@ impl Downloads {
             bail!("{} needs {:.1} GB free in {}", e.file, e.size as f64 / 1e9, dir.display());
         }
         let job = Arc::new(Job {
+            name: e.file.clone(),
             total: e.size,
             done: AtomicU64::new(0),
             state: Mutex::new("downloading".into()),
@@ -195,12 +218,12 @@ impl Downloads {
         });
         let mut jobs = self.jobs.lock().unwrap();
         jobs.retain(|_, j| matches!(j.state().as_str(), "downloading" | "verifying"));   // only the latest outcome
-        jobs.insert(key.into(), job.clone());
+        jobs.insert(e.key.clone(), job.clone());
         drop(jobs);
         // on threads of its own: its file writes don't hold up the app, and the app doesn't hold up the download
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build();
-            match runtime.map_err(anyhow::Error::from).and_then(|r| r.block_on(download(&job, &e, &dir))) {
+            match runtime.map_err(anyhow::Error::from).and_then(|r| r.block_on(download(&job, &e, &dir, site))) {
                 Ok(installed) => job.set(if installed { "done" } else { "cancelled" }),
                 Err(error) => job.set(format!("{error:#}")),
             }
@@ -243,10 +266,11 @@ fn write_at(file: &File, buf: &[u8], offset: u64) -> std::io::Result<()> {
     }
 }
 
-// The file's address on the Hub's CDN, where the Hub redirects: the Hub allows 3000 redirects in 5 minutes, the
+// The file's address on its site's CDN, where the site redirects: the Hub allows 3000 redirects in 5 minutes, the
 // address is signed for an hour
 struct Cdn {
     hub: String,
+    auth: Option<String>,
     url: Mutex<Option<(String, Instant)>>,
 }
 
@@ -257,7 +281,11 @@ impl Cdn {
         {
             return Ok(url);
         }
-        let r = client.get(&self.hub).header("Range", "bytes=0-0").send().await?.error_for_status()?;
+        let mut r = client.get(&self.hub).header("Range", "bytes=0-0");
+        if let Some(auth) = &self.auth {
+            r = r.header("Authorization", auth); // (reqwest keeps it from another host)
+        }
+        let r = r.send().await?.error_for_status()?;
         let url = r.url().to_string();
         *self.url.lock().unwrap() = Some((url.clone(), Instant::now()));
         Ok(url)
@@ -269,7 +297,7 @@ impl Cdn {
 }
 
 // (false: cancelled before it was installed)
-async fn download(job: &Arc<Job>, e: &Entry, dir: &Path) -> anyhow::Result<bool> {
+async fn download(job: &Arc<Job>, e: &Entry, dir: &Path, site: Site) -> anyhow::Result<bool> {
     let (out, part) = (dir.join(&e.file), dir.join(format!("{}.part", e.file)));
     let meta = dir.join(format!("{}.part.json", e.file));
     let n = e.size.div_ceil(CHUNK) as usize;
@@ -283,11 +311,11 @@ async fn download(job: &Arc<Job>, e: &Entry, dir: &Path) -> anyhow::Result<bool>
     let todo = Arc::new(Mutex::new(todo));
     // a connection that sends nothing for 30 s is dropped and its chunk asked for again
     let client = reqwest::Client::builder()
-        .user_agent("flashbang")
+        .user_agent(site.agent)
         .connect_timeout(Duration::from_secs(30))
         .read_timeout(Duration::from_secs(30))
         .build()?;
-    let cdn = Arc::new(Cdn { hub: e.url.clone(), url: Mutex::new(None) });
+    let cdn = Arc::new(Cdn { hub: e.url.clone(), auth: site.auth, url: Mutex::new(None) });
     let save = |chunks: &[bool]| {
         let s: String = chunks.iter().map(|&c| if c { '1' } else { '0' }).collect();
         std::fs::write(&meta, json!({"size":e.size, "sha256":e.sha256, "chunks":s}).to_string())
@@ -431,7 +459,7 @@ pub fn status(downloads: &Downloads, loaded: &[Option<String>]) -> Value {
                 "size":e.map(|e| e.size), "core":e.map(|e| e.core), "source":e.map(|e| e.source.clone()),
                 "published":e.is_some_and(|e| !e.url.is_empty()), "fits":e.map(fits), "moe":moe(&p.key), "recommended":rec.as_deref() == Some(p.key.as_str()),
                 "partial":partial && job.is_none(),
-                "job":job.map(|j| json!({"state":j.state(), "done":j.done.load(Ordering::Relaxed), "total":j.total, "rate":j.rate()}))})
+                "job":job.map(|j| j.json())})
         })
         .collect();
     let kv = crate::paths::setting("kv_dir").and_then(|v| v.as_str().map(PathBuf::from));

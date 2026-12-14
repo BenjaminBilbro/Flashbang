@@ -219,6 +219,8 @@ struct Config {
             "percent of its GPU's time an image gets while the language model runs there (1 to 100); alone it gets all of it");
         add("image_max_mp", "1.6", "restart", "Image generation", "str", "",
             "the largest image, in megapixels of 1024 x 1024 (0.25 to 4): its workspace takes about 800 MiB of VRAM a megapixel");
+        add("image_loras", "", "restart", "Image generation", "str", "",
+            "a file that lists the image model's LoRAs to start with (rt/lora.h; the front end writes it from the Model page's; empty: none)");
         add("expert_policy", "cpu", "restart", "Caches", "choice", "cpu,upload,hybrid",
             "QFN experts the GPU cache misses: computed on the CPU, uploaded to the GPU on demand, or uploaded only for steps with a "
             "long prompt segment (hybrid)");

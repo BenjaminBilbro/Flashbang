@@ -15,6 +15,13 @@ settings, packages or the engine protocol.
   On an RTX 4090 a 1024 x 1024 picture takes 5.0 s alone; beside one stream of the 35B Q4 on the 4090 and a 3090 it
   takes 18 s and the stream runs at 164 instead of 172 tok/s. The Q4 takes 4.7 GiB of VRAM and 1.9 GiB of RAM, off what
   the language model gets. Where they share a GPU, a `reserve_mib` below the automatic reserve is raised to it.
+- **LoRAs** for FLUX 3 Image Klein: the `.safetensors` files in the models folder and its `loras` folder are on the
+  Model page under the image model, each with a switch and a strength, to use one or mix several. A change needs no
+  restart (the next picture has it) and normally no more VRAM; one LoRA of rank 32 makes a picture about 20% slower.
+  Under them is a search of Civitai that lists only LoRAs for this model, as a list or thumbnails, with their
+  descriptions and trigger words, and downloads them; an API key can be saved for those that need an account, and NSFW
+  ones are hidden unless switched on. With Load models at start on, the set is kept for the next start. The Chat page
+  adds a missing trigger word to the language model's prompts.
 - The Chat page gives the language model a tool to draw with while an image model is loaded; an image model alone draws
   each message. Saved chats keep the pictures.
 - **Load models at start** (Settings, `auto_load`; off by default): starts with the language model and the image model

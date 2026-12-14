@@ -254,10 +254,10 @@ template <int WT> __global__ void __launch_bounds__(256) k_gemvf_k(const void* W
 
 // prefill-sized GEMM on the tensor cores: Y = X W^T with X f32 as two TF32 terms (hi + lo: about f32 accuracy) and W
 // f16 / bf16 (exact in TF32) or f32 (two terms as well). Block tile 64 x 64, K steps of 32, 4 warps of 32 x 32;
-// gridDim.z > 1 splits K (g_part). H matrices, each with its own K of a row's inputs and N of its outputs
+// gridDim.z > 1 splits K (g_part). H matrices, each with its own K of a row's inputs and N of its outputs. ADD: Y += X W^T
 using namespace nvcuda;
 
-template <int WT> __global__ void __launch_bounds__(128) k_gemm_tc(const void* Wp, const float* Xp, float* Yp, int M, int N, int K, int H, int kc) {
+template <int WT, bool ADD> __global__ void __launch_bounds__(128) k_gemm_tc(const void* Wp, const float* Xp, float* Yp, int M, int N, int K, int H, int kc) {
     constexpr int BM = 64, BN = 64, BK = 32, LD = BK + 4, LC = BN + 4;
     __shared__ __align__(32) float tile[(BM + BN) * LD];
     float *As = tile, *Bs = tile + BM * LD, *Cs = tile;   // the epilogue reuses the input tiles after the final barrier
@@ -351,8 +351,10 @@ template <int WT> __global__ void __launch_bounds__(128) k_gemm_tc(const void* W
     float* out = (gridDim.z > 1 ? g_part + (size_t)blockIdx.z * M * N * H : Yp) + (size_t)h * N;
     for (int i = threadIdx.x; i < BM * BN; i += 128) {
         const int r = i / BN, cc = i % BN;
-        if (m0 + r < M && n0 + cc < N)
-            out[(size_t)(m0 + r) * N * H + n0 + cc] = Cs[r * LC + cc];
+        if (m0 + r < M && n0 + cc < N) {
+            float& y = out[(size_t)(m0 + r) * N * H + n0 + cc];
+            y = ADD ? y + Cs[r * LC + cc] : Cs[r * LC + cc];
+        }
     }
 }
 
@@ -369,13 +371,17 @@ static int ksplit(int nb, int unit, int M, int N, int K, int most = 256) {
 template <int WT> static void gemmf(const void* W, const float* X, float* Y, int M, int N, int K, int H, cudaStream_t st) {
     const int nb = (int)(H * blocks(N, 64) * blocks(M, 64));
     const int S = ksplit(nb, 128, M, H * N, K, H > 1 ? 1024 : 256), kc = (K / S + 31) / 32 * 32;
-    cu_launch(k_gemm_tc<WT>, dim3(H * blocks(N, 64), blocks(M, 64), S), 128, 0, st, W, X, Y, M, N, K, H, kc);
+    cu_launch(k_gemm_tc<WT, false>, dim3(H * blocks(N, 64), blocks(M, 64), S), 128, 0, st, W, X, Y, M, N, K, H, kc);
     if (S > 1)
         cu_launch(k_sum_parts, blocks((size_t)M * H * N, 256), 256, 0, st, Y, S, M * H * N);
 }
 
 void op_gemmf(const void* W, int wt, const float* X, float* Y, int M, int N, int K, int H, cudaStream_t st) {
     (wt == 0 ? gemmf<0> : wt == 1 ? gemmf<1> : gemmf<2>)(W, X, Y, M, N, K, H, st);
+}
+
+void op_gemmb_add(const void* W, const float* X, float* Y, int M, int N, int K, cudaStream_t st) {
+    cu_launch(k_gemm_tc<2, true>, dim3(blocks(N, 64), blocks(M, 64)), 128, 0, st, W, X, Y, M, N, K, 1, K);
 }
 
 template <int WT> static void gemvf(const void* W, const float* Xp, float* Y, int M, int N, int K, int unit, cudaStream_t st) {

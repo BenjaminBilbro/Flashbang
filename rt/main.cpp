@@ -13,6 +13,7 @@
 //           GPU ops one at a time on the model's weights
 //   vision: --image <file: int32 width, height, then RGB bytes> -> <file>.f32, the encoder's embeddings
 //   image:  --image_model <package> --image <file: width, height, steps, previews, seed and the prompt's tokens> -> <file>.ppm
+//           [--image_loras <file: the LoRAs, rt/lora.h>]
 //   histograms: every tensor's sorted values, a JSON line each (tool/histograms.py)
 //   models: the supported models as JSON (the front end's list); the only argument
 //   settings: [--set <{"key":"value", ...}>] the front end's Settings page while no engine runs: saves the changes as the
@@ -581,10 +582,11 @@ struct Request {
 };
 
 // --mode serve with an image model alone: one GPU lane, and the conductor's loop without sequences
-static int serve_images(Config& cfg, img::Model& m, const string& image_json, size_t available, const string& trace) {
+static int serve_images(Config& cfg, img::Model& m, const string& image_json, const string& loras, size_t available, const string& trace) {
     Spaces spaces;
     Space* vram = spaces.add(gpu_name(0) + " image", 0, m.bytes());
     Space* host = spaces.add("image host", -1, m.host_bytes());
+    m.lora_host = spaces.add("image LoRAs", -1, 0);
 
     Net net;
     Pump pump(net);
@@ -592,6 +594,7 @@ static int serve_images(Config& cfg, img::Model& m, const string& image_json, si
     GpuLane lane(0, 0, [](GpuLane&) { cu_init(); });
     CpuLane io(1, "IO", 1);
     img::Imager imager{ m, &lane, &io, net };
+    imager.loras(loras);
     auto settings = [&] {
         lane.poll_max_us = cfg.i("poll_max_us");
         lane.poll_spin_us = cfg.i("poll_spin_us");
@@ -604,10 +607,10 @@ static int serve_images(Config& cfg, img::Model& m, const string& image_json, si
     wddm.init(1);
     pump.wddm_stats = [&] { return wddm.json(); };
 
-    mutex mu;   // guards the next four, written by the link's reader thread
+    mutex mu;   // guards the next five, written by the link's reader thread
     vector<shared_ptr<img::Task>> requests;
     vector<pair<uint64_t, uint32_t>> cancels;
-    vector<string> sets;
+    vector<string> sets, lora_sets;
     string cfg_json = cfg.json();
     atomic<bool> heap_req{ false };
     net.on_msg = [&](uint16_t ty, string p) {
@@ -620,6 +623,8 @@ static int serve_images(Config& cfg, img::Model& m, const string& image_json, si
             cancels.push_back({ net.client, *(const uint32_t*)p.data() });
         } else if (ty == F_SET) {
             sets.push_back(p);
+        } else if (ty == F_LORAS) {
+            lora_sets.push_back(p);
         }
 
         g_inbox.wake();
@@ -659,8 +664,11 @@ static int serve_images(Config& cfg, img::Model& m, const string& image_json, si
                 imager.add(std::move(t));
             for (auto& [client, id] : cancels)
                 imager.cancel(client, id);
+            for (string& list : lora_sets)
+                imager.loras(std::move(list));
             requests.clear();
             cancels.clear();
+            lora_sets.clear();
             changes.swap(sets);
         }
 
@@ -688,7 +696,8 @@ static int serve_images(Config& cfg, img::Model& m, const string& image_json, si
         imager.flush();
         pump.active = imager.step != nullptr;
         for (Step* s : pump.wait(2)) {
-            imager.done(pump.account(s));
+            if (imager.done(pump.account(s)))
+                pump.note(F_MEM, spaces.json());
             delete s;
         }
     }
@@ -1189,7 +1198,7 @@ int main(int argc, char** argv) {
     const ImageInfo* image_info = nullptr;
     unique_ptr<img::Model> image_model;
     size_t image_bytes = 0, image_ram = 0, image_free = 0;   // its VRAM and pinned RAM; what was free on its GPU
-    string image_json;                                       // for the hello
+    string image_json, image_loras;                          // for the hello; its LoRAs (rt/lora.h)
     if (images) {
         const string path = model_path(cfg.s("image_model"));
         image_model = img::open(path, direct, image_info);
@@ -1203,9 +1212,16 @@ int main(int argc, char** argv) {
         if (dev >= ndev + extra)
             dev = most_sms(ndev);
         image_model->dev = dev;
+        if (const string file = cfg.s("image_loras"); !file.empty()) {
+            std::ifstream f(file, std::ios::binary);
+            image_loras.assign(std::istreambuf_iterator<char>(f), {});
+            const size_t n = image_model->lora_bytes(image_loras);
+            image_model->lora_min = n == SIZE_MAX ? 0 : n;
+        }
+
         image_bytes = image_model->bytes();
         image_ram = image_model->host_bytes();
-        ram_avail -= std::min(ram_avail, image_ram);
+        ram_avail -= std::min(ram_avail, image_ram + image_model->lora_min);
         size_t total;
         CK(cudaSetDevice(dev));
         CK(cudaMemGetInfo(&image_free, &total));
@@ -1213,16 +1229,16 @@ int main(int argc, char** argv) {
         image_json = ",\"image\":{\"id\":\"" + string(image_info->id) + "\",\"name\":\"" + image_info->name + "\",\"model\":\"" +
                      std::filesystem::absolute(path).generic_string() + "\",\"gpu\":" + to_string(gpu_no(dev)) + ",\"steps\":" +
                      to_string(image_info->steps) + ",\"max_pixels\":" + to_string(image_model->max_px) + ",\"max_tokens\":" +
-                     to_string(image_model->max_text) + "}";
+                     to_string(image_model->max_text) + ",\"lora_room\":" + to_string(image_model->lora_room()) + "}";
         printf("image model: %s, up to %.2f megapixels, %zu MiB on GPU%d\n", image_info->name, image_model->max_px / 1048576.0, image_bytes >> 20, gpu_no(dev));
     }
 
     auto image_on = [&](int d) { return image_model && d == image_model->dev ? image_bytes : 0; };   // its VRAM on device d
     if (mode == "image")
-        return image_model ? img::test(*image_model, image_info, image) : 1;
+        return image_model ? img::test(*image_model, image_info, image, image_loras) : 1;
     if (mode == "serve" && cfg.s("model") == "none") {
         if (image_model)
-            return serve_images(cfg, *image_model, image_json, image_free, trace_path);
+            return serve_images(cfg, *image_model, image_json, image_loras, image_free, trace_path);
         fprintf(stderr, "neither a model nor an image_model to load\n");
         return 1;
     }
@@ -2074,6 +2090,7 @@ int main(int argc, char** argv) {
     if (image_model) {
         image_space = spaces.add(gpu_name(image_model->dev) + " image", image_model->dev, image_bytes);
         image_host = spaces.add("image host", -1, image_ram);
+        image_model->lora_host = spaces.add("image LoRAs", -1, 0);
     }
     CK(cudaSetDevice(0));
     const size_t stage_pinned = dense ? waves * ((ndev - 1) * dn::Model::pinned_bytes(false) + dn::Model::pinned_bytes(true))
@@ -2217,11 +2234,14 @@ int main(int argc, char** argv) {
     unique_ptr<img::Imager> imager;
     if (image_model)
         imager.reset(new img::Imager{ *image_model, gl[image_model->dev].get(), &io, net });
+    if (imager)
+        imager->loras(image_loras);
 
     // ---- the front end link: requests, cancels and settings in; hello, telemetry, settings and tokens out
-    mutex rq_mu;                                // guards the next six, written by the link's reader thread
+    mutex rq_mu;                                // guards the next seven, written by the link's reader thread
     deque<Request> rq;                          // requests waiting for a slot
     vector<shared_ptr<img::Task>> image_rq;     // requests for images
+    vector<string> lora_rq;                     // and the image model's LoRAs
     vector<pair<uint64_t, uint32_t>> cancels;   // client and cancelled request id
     vector<string> sets;                        // F_SET bodies from the front end
     atomic<bool> heap_req{ false };
@@ -2318,6 +2338,8 @@ int main(int argc, char** argv) {
         } else if (ty == F_IMAGE && imager) {
             if (auto t = img::request(p, net.client))
                 image_rq.push_back(std::move(t));
+        } else if (ty == F_LORAS && imager) {
+            lora_rq.push_back(std::move(p));
         } else if (ty == F_CANCEL && p.size() >= 4) {
             cancels.push_back({ net.client, u[0] });
         } else if (ty == F_SET) {
@@ -4161,6 +4183,9 @@ int main(int argc, char** argv) {
                 image_rq.clear();
                 for (auto& [client, id] : cancels)
                     imager->cancel(client, id);
+                for (string& list : lora_rq)
+                    imager->loras(std::move(list));
+                lora_rq.clear();
             }
             cancels.clear();
         }
@@ -4479,7 +4504,8 @@ int main(int argc, char** argv) {
             }
 
             if (imager && s == imager->step) {
-                imager->done(pump.account(s));
+                if (imager->done(pump.account(s)))
+                    pump.note(F_MEM, spaces.json());
                 delete s;
                 continue;
             }

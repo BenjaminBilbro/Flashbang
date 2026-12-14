@@ -2,7 +2,7 @@
 // package (quant: its size, whether it fits this machine, installed, loaded or downloading), and its selected package's
 // details and actions beside it (download with progress, cancel, resume, load / unload / delete; a click on a cell
 // pulses the one it asks for next), from the front end's /catalog. A language model and an image model can be loaded
-// together. The loaded models' settings under their lists: settings.js
+// together. The loaded models' settings under their lists: settings.js; the image model's LoRAs: loras.js
 import { st } from "./state.js";
 
 const ABOUT = {   // a model's tagline and its description

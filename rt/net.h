@@ -6,8 +6,8 @@
 #include "shared.h"
 #include <algorithm>
 
-// engine -> front end: hello, events, stats, mem, step, seq, config, tokens, heap, tensor, picture
-// front end -> engine: submit, cancel, set, heap, tensor, image
+// engine -> front end: hello, events, stats, mem, step, seq, config, tokens, heap, tensor, picture, loras
+// front end -> engine: submit, cancel, set, heap, tensor, image, loras
 // F_STEP: a step's segments at plan time; F_SEQ: a sequence admitted / reset / finished (JSON)
 // F_CONFIG: the settings (rt/config.h JSON); F_SET: {"key": "value", ...}
 enum Frame : uint16_t {
@@ -26,6 +26,7 @@ enum Frame : uint16_t {
     F_TENSOR = 17,   // tensor name -> sampled distribution (JSON)
     F_IMAGE = 18,    // a request for an image (rt/imager.h)
     F_PICTURE = 19,  // how far it is, and its pictures
+    F_LORAS = 24,    // the image model's LoRAs (rt/lora.h) -> their bytes, the room there is, why they are not in force (JSON)
 };
 
 inline string frame(uint16_t type, const void* p, size_t n) {

@@ -174,12 +174,13 @@ impl Engine {
         (self.model.clone(), self.image.clone())
     }
 
-    // the engine's arguments that name the packages
-    fn model_args(&self) -> [String; 4] {
+    // the engine's arguments that name the packages, and the image model's LoRAs
+    fn model_args(&self) -> Vec<String> {
         let path = |key: &Option<String>| key.as_deref().and_then(package).map(|p| p.path.to_string_lossy().into_owned());
         let image = path(&self.image).unwrap_or_default();
         let none = if image.is_empty() { "" } else { "none" };
-        ["--model".into(), path(&self.model).unwrap_or(none.into()), "--image-model".into(), image]
+        let loras = if image.is_empty() { String::new() } else { crate::loras::file().to_string_lossy().into_owned() };
+        vec!["--model".into(), path(&self.model).unwrap_or(none.into()), "--image-model".into(), image, "--image-loras".into(), loras]
     }
 
     // While no engine runs, the engine executable's settings mode reads the file (and saves changes to it): the
@@ -475,6 +476,7 @@ impl Engine {
                 known.extend([&self.model, &self.image].into_iter().flatten().filter(|k| !loaded_before().contains(k)).cloned());
                 let _ = crate::paths::set("loaded", json!(known));
                 self.keep();
+                crate::loras::send(&self.backend); // changed while it started
             }
             self.up = true;
             self.remember();

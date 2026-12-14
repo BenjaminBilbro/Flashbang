@@ -4,6 +4,7 @@
 #include "../src/std.h"
 #include <functional>
 #include "../model/info.h"
+#include "lora.h"
 #include "mem.h"
 
 namespace img {
@@ -41,6 +42,8 @@ struct Model {
     int dev = 0;            // its GPU
     int max_px = 1 << 20;   // the largest image (sizes the workspace)
     int max_text = 0;       // prompt tokens at most
+    size_t lora_min = 0;    // bytes of the workspace LoRAs have at least
+    Space* lora_host = nullptr;   // pinned RAM for them, reserved as they come
 
     virtual ~Model() = default;
     virtual bool load(const string& package, bool direct) = 0;   // the manifests
@@ -52,6 +55,12 @@ struct Model {
     virtual int phases(const Task& t) = 0;
     virtual vector<Piece> plan(Task& t) = 0;             // of phase t.phase
     virtual const uint8_t* picture(const Task& t) = 0;   // the RGB bytes the last planned phase made, or null
+
+    // LoRAs, as listed (rt/lora.h): the bytes of the workspace they take (SIZE_MAX: not for this model), those there are for them,
+    // and a list into force, between images (false: why not; a set that does not fit leaves the last one)
+    virtual size_t lora_bytes(const string& list) = 0;
+    virtual size_t lora_room() = 0;
+    virtual bool loras(const string& list, string& error) = 0;
 
     bool valid(const Task& t) const {
         return !t.prompt.empty() && (int)t.prompt.size() <= max_text && std::min(t.w, t.h) >= 64 && std::max(t.w, t.h) <= SIDE &&

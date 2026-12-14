@@ -11,10 +11,11 @@ import { memory } from "./memory.js";
 import { gpuOf, layerSplit } from "./memory-plan.js";
 import { tensorView } from "./tensors.js";
 import { modelsView } from "./models.js";
+import { lorasView } from "./loras.js";
 import { speedTest } from "./speed.js";
 import { chatView } from "./chat.js";
 
-const F_HELLO = 1, F_EVENTS = 2, F_STATS = 3, F_MEM = 4, F_STEP = 5, F_SEQ = 6, F_CONFIG = 7, F_HEAP = 16, F_SYS = 20, F_SYNC = 21, F_TEXT = 22, F_DRAW = 23;
+const F_HELLO = 1, F_EVENTS = 2, F_STATS = 3, F_MEM = 4, F_STEP = 5, F_SEQ = 6, F_CONFIG = 7, F_HEAP = 16, F_SYS = 20, F_SYNC = 21, F_TEXT = 22, F_DRAW = 23, F_LORAS = 24;
 const $ = (id) => document.getElementById(id), tipOf = (cv) => cv.parentElement.querySelector(".tip");
 
 const el = (tag, cls, text) => {
@@ -33,6 +34,7 @@ const sv = streams($("streams"), $("streams-sub"), $("stream-modes"));
 const mem = memory();
 const model = tensorView($("tensor-view"));
 const models = modelsView($("language-section"), $("image-section"));
+const loras = lorasView($("loras"));
 const speed = speedTest();
 const chat = chatView($("chat-view"));
 const sets = settings();
@@ -128,6 +130,7 @@ function onFrame(buf, offset) {
       sv.end(+id, r);
     if (j.queued) sv.queued(j.queued);
   } else if (type === F_DRAW) sv.draw(json());
+  else if (type === F_LORAS) loras.loaded();
   else if (type === F_EVENTS && st.rows.length) onEvents(dv, n);
 }
 
@@ -522,7 +525,7 @@ function panel() {
 function tables() {
   if (page() === "memory") mem.render();
   if (page() === "tensors") model.render();
-  if (page() === "model") models.render();
+  if (page() === "model") models.render(), loras.render();
   if (page() === "chat") chat.render();
 }
 

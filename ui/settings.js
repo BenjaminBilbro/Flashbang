@@ -17,7 +17,7 @@ const el = (tag, cls, text) => {
   return e;
 };
 
-const WITH = new Set(["model", "image_model", "ipc", "kv_dir", "vram_limit_mib", "worker_affinity", "expert_preload_all", "reasoning_budget_percent",
+const WITH = new Set(["model", "image_model", "image_loras", "ipc", "kv_dir", "vram_limit_mib", "worker_affinity", "expert_preload_all", "reasoning_budget_percent",
   "reasoning_budget_levels"]);   // the front end's, or set with another one's control
 const ICON = {   // 16 x 16 strokes, like the navigation's
   gpu: '<rect x="2" y="4" width="12" height="8" rx="1"/><rect x="5" y="6.5" width="3" height="3"/><path d="M4 12v2M7 12v2M10 12v2M14 6h1M14 10h1"/>',
@@ -42,7 +42,7 @@ const $ = (id) => document.getElementById(id);
 // at their default too
 export function commandLine({ command, serving }, models, items, all) {
   const q = (s) => (/^[\w.\\/:+-]+$/.test(s) ? s : `"${s}"`);
-  const flags = items.filter((it) => !["model", "image_model", "ipc"].includes(it.key) && it.value !== "" && (all || it.value !== it.default));
+  const flags = items.filter((it) => !["model", "image_model", "image_loras", "ipc"].includes(it.key) && it.value !== "" && (all || it.value !== it.default));
   return [...command.map(q), ...models.filter(Boolean).flatMap((m) => ["--model", m]), "--port", serving, ...(flags.length ? ["--"] : []),
     ...flags.flatMap((it) => [`--${it.key.replace(/_/g, "-")}`, q(it.value)])].join(" ");
 }

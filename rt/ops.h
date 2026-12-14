@@ -93,6 +93,8 @@ void op_rms_gate(const float* x, int ldx, float* y, int ldy, const float* w, int
 void op_gemvf(const void* W, int wt, const float* X, float* Y, int M, int N, int K, cudaStream_t st, int unit = 0);
 // the same on the tensor cores at any M, K % 32 == 0. H > 1: H such matrices one after the other in W, rows X[M][H][K], Y[M][H][N]
 void op_gemmf(const void* W, int wt, const float* X, float* Y, int M, int N, int K, int H, cudaStream_t st);
+// Y[M][N] += X[M][K] W[N][K]^T, W bf16, K % 32 == 0
+void op_gemmb_add(const void* W, const float* X, float* Y, int M, int N, int K, cudaStream_t st);
 // decode-sized bf16 GEMV, M <= 8: Y1[M][N1] = X W1^T and (N2 > 0) Y2[M][N2] = X W2^T in one launch; false if not applicable.
 // silu1 > 0: then Y1 = op_silu_scale(Y1, silu1) in the same launch
 bool op_gemvb(const void* W1, int N1, float* Y1, const void* W2, int N2, float* Y2, const float* X, int M, int K, cudaStream_t st,

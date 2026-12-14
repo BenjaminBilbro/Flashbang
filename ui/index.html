@@ -267,6 +267,60 @@ button.primary { background: var(--accent); color: #fff; border-color: var(--acc
 .setcols { columns: 470px 3; column-gap: 14px; }
 #model-head .card-h:last-child { margin-bottom: 0; }
 #image-config { margin-top: 14px; }
+#loras { container-type: inline-size; }
+#loras > .card { margin-top: 14px; }
+.lora { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(150px, 260px); gap: 6px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
+#loras .mdl-lead, #loras .hint:not(:empty) { margin-bottom: 10px; }
+.lora-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
+.lora-more { border: 0; background: none; padding: 0 0 0 16px; text-indent: -16px; text-align: left; overflow-wrap: anywhere; }
+.lora-more::before { content: "▸"; display: inline-block; width: 16px; text-indent: 0; color: var(--text-muted); }
+.lora-more[aria-expanded=true]::before { content: "▾"; }
+.lora.on .lora-more, .lora-find .lora-more { color: var(--text-primary); }
+.lora-why { color: var(--text-muted); }
+.lora-mix { display: flex; align-items: center; gap: 8px; }
+.lora-mix input[type=number] { flex: none; width: 68px; }
+.lora:not(.on) .lora-mix { opacity: 0.55; }
+.lora-words { display: flex; flex-wrap: wrap; gap: 4px; }
+.lora-words button { padding: 1px 8px; font-size: 12px; border-radius: 999px; }
+.lora-words button.copied { color: #4ade80; border-color: #4ade80; }
+.lora-open { grid-column: 1 / -1; padding: 4px 0 4px 14px; }
+.lora-acts { display: flex; gap: 8px; margin-top: 8px; }
+.lora-load { display: grid; grid-template-columns: minmax(0, 1fr) minmax(60px, 160px) 130px auto; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
+.lora-load span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lora-room { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; padding: 8px 10px; border: 1px solid var(--warning); border-radius: 8px; }
+.lora-about { display: flex; flex-direction: column; gap: 8px; margin: 6px 0; }
+.lora-shots { display: flex; gap: 8px; overflow-x: auto; }
+.lora-shots img { height: 190px; border-radius: 6px; }
+.lora-facts { color: var(--text-muted); font-size: 12px; }
+#loras a { color: var(--cyan); }
+.lora-prose { max-height: 320px; overflow: auto; padding: 8px 12px; background: var(--surface-2); border-radius: 8px; color: var(--text-secondary); line-height: 1.5; overflow-wrap: anywhere; }
+.lora-prose p, .lora-prose ul, .lora-prose ol, .lora-prose h4, .lora-prose blockquote { margin: 0 0 8px; }
+.lora-prose pre { white-space: pre-wrap; }
+.lora-tags { color: var(--text-muted); font-size: 12px; }
+.lora-search { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.lora-search input { flex: 1 1 180px; }
+.lora-nsfw { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); cursor: pointer; }
+.lora-finds { margin: 8px 0; max-height: 640px; overflow-y: auto; scrollbar-gutter: stable; padding-right: 8px; }
+.lora-find { padding: 7px 0; border-top: 1px solid var(--border); }
+.lora-ft { display: flex; align-items: center; gap: 12px; }
+.lora-ft .lora-name { flex: 1; }
+.lora-ft select { max-width: 180px; padding: 1px 6px; font-size: 12px; }
+.lora-get { flex: none; }
+.lora-have { color: #4ade80; }
+.lora-edit { color: #f0b04a; cursor: help; }
+.lora-shot { display: none; }
+.lora-finds.thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+.lora-finds.thumbs .lora-find { padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.lora-finds.thumbs .lora-find.open { grid-column: 1 / -1; }
+.lora-finds.thumbs .lora-ft { flex-direction: column; align-items: stretch; gap: 8px; }
+.lora-finds.thumbs .lora-shot { display: grid; place-items: center; color: var(--text-muted); font-size: 12px; height: 200px; border-radius: 6px; overflow: hidden; background: var(--surface-3); cursor: pointer; }
+.lora-finds.thumbs .lora-shot img { width: 100%; height: 100%; object-fit: cover; }
+.lora-finds.thumbs .lora-find.open .lora-shot { display: none; }
+.lora-key { margin-top: 10px; color: var(--text-muted); line-height: 1.5; }
+.lora-key form { display: flex; gap: 8px; margin-top: 6px; }
+.lora-key input { flex: 1; max-width: 360px; }
+.lora-key > button { margin-left: 10px; }
+@container (max-width: 560px) { .lora { grid-template-columns: auto minmax(0, 1fr); } .lora-mix { grid-column: 1 / -1; } .lora-load { grid-template-columns: minmax(0, 1fr) auto; } }
 .setcard { break-inside: avoid; margin-bottom: 14px; padding: 12px 16px 6px; container-type: inline-size; }
 .setcard > .card-h { margin-bottom: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
 .setcard > .card-h svg { color: var(--cyan); flex: none; }
@@ -640,7 +694,7 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
       <div class="mdl-section" id="language-section"><div class="mdl-layout"><div class="mdl-list"></div><div class="mdl-details"></div></div></div>
       <div id="model-config" hidden></div>
       <div class="mdl-section" id="image-section" hidden><div class="mdl-layout">
-        <div><div class="mdl-list"></div><div id="image-config" hidden></div></div>
+        <div><div class="mdl-list"></div><div id="loras" hidden></div><div id="image-config" hidden></div></div>
         <div class="mdl-details"></div>
       </div></div>
     </section>

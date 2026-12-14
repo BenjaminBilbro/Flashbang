@@ -3,7 +3,7 @@ use crate::{
     api::{self, ApiError, Result, Sampling},
     backend::{Backend, Generation, Submit, Subscription, Think, Token},
     engine::Change,
-    fim, ipc, responses,
+    fim, ipc, loras, responses,
     text::{Detokenizer, StopText, ToolText},
     vision,
 };
@@ -52,6 +52,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/ws", get(websocket))
         .route("/engine", get(engine_get).post(engine_post))
         .route("/catalog", get(catalog_get).post(catalog_post))
+        .route("/loras", get(loras_get).post(loras_post))
+        .route("/loras/search", get(loras_search))
+        .route("/loras/about", get(loras_about))
         .route("/paths", post(paths_post))
         .route("/server", get(server_get).post(server_post))
         .route("/pick-folder", post(pick_folder))
@@ -185,6 +188,40 @@ async fn catalog_post(State(app): State<Arc<App>>, request: JsonBody) -> Result<
     }
     Ok(catalog_get(State(app)).await)
 }
+// the image model's LoRAs: the files here and the set in force; one into it or out of it (its strength: null for the usual),
+// downloaded from Civitai, deleted or looked up there; the API key its downloads take
+async fn loras_get(State(app): State<Arc<App>>) -> Json<Value> {
+    let engine = app.backend.lock().frames.get(&ipc::LORAS).and_then(|r| serde_json::from_slice(&r.body).ok());
+    Json(loras::status(&app.lora_downloads, engine))
+}
+async fn loras_post(State(app): State<Arc<App>>, request: JsonBody) -> Result<Json<Value>> {
+    let request = body(request)?;
+    let file = request["file"].as_str().unwrap_or_default();
+    let version = request["version"].as_u64().unwrap_or(0);
+    let done = match request["action"].as_str() {
+        Some("set") => loras::set(file, request["on"].as_bool(), request.get("strength")),
+        Some("delete") => loras::delete(file).await,
+        Some("look_up") => loras::look_up(file).await,
+        Some("download") => loras::download(&app.lora_downloads, request["model"].as_u64().unwrap_or(0), version).await,
+        Some("cancel") => Ok(app.lora_downloads.cancel(&version.to_string())),
+        Some("key") => loras::set_key(request["key"].as_str().unwrap_or_default()),
+        _ => return Err(ApiError::bad("Expected action set, delete, look_up, download, cancel or key", "action")),
+    };
+    done.map_err(|e| ApiError::bad(format!("{e:#}"), ""))?;
+    if matches!(request["action"].as_str(), Some("set" | "delete" | "look_up")) {
+        loras::send(&app.backend);
+    }
+    Ok(loras_get(State(app)).await)
+}
+async fn loras_search(Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>> {
+    let text = |key: &str| q.get(key).map(String::as_str).unwrap_or_default();
+    let found = loras::search(text("q"), text("nsfw") == "true", text("cursor")).await;
+    Ok(Json(found.map_err(|e| ApiError::unavailable(format!("{e:#}")))?))
+}
+async fn loras_about(Query(q): Query<HashMap<String, String>>) -> Result<Json<Value>> {
+    let text = |key: &str| q.get(key).map(String::as_str).unwrap_or_default();
+    Ok(Json(loras::known(text("file"), text("nsfw") == "true").map_err(|e| ApiError::bad(format!("{e:#}"), "file"))?))
+}
 // a folder: models_dir (packages already in the old folder stay there) or kv_dir (from the engine's next start);
 // empty: the default
 async fn paths_post(State(app): State<Arc<App>>, request: JsonBody) -> Result<Json<Value>> {
@@ -193,7 +230,7 @@ async fn paths_post(State(app): State<Arc<App>>, request: JsonBody) -> Result<Js
     let (Some(key), Some(dir)) = (key, request["dir"].as_str()) else {
         return Err(ApiError::bad("Expected key models_dir or kv_dir, and dir", "key"));
     };
-    if key == "models_dir" && app.downloads.active().is_some() {
+    if key == "models_dir" && (app.downloads.active().is_some() || app.lora_downloads.active().is_some()) {
         return Err(ApiError::bad("Wait for the download to finish or cancel it first", "dir"));
     }
     if !dir.is_empty() {
@@ -336,7 +373,7 @@ async fn tensor_sample(State(app): State<Arc<App>>, request: JsonBody) -> Result
 }
 async fn settings_post(State(app): State<Arc<App>>, request: JsonBody) -> Result<Json<Value>> {
     let request = body(request)?;
-    if ["model", "image_model", "ipc"].iter().any(|k| request.get(k).is_some()) {
+    if ["model", "image_model", "image_loras", "ipc"].iter().any(|k| request.get(k).is_some()) {
         return Err(ApiError::bad(
             "Select the models on the Model page; the frontend manages the engine transport",
             "",
@@ -1391,6 +1428,7 @@ fn asset(name: &str) -> Response {
         "heatmap.js",
         "markdown.js",
         "kvmap.js",
+        "loras.js",
         "memory.js",
         "models.js",
         "tensors.js",

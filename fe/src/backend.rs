@@ -441,7 +441,7 @@ impl Backend {
         }
         if matches!(
             record.kind,
-            ipc::HELLO | ipc::STATS | ipc::MEM | ipc::CONFIG
+            ipc::HELLO | ipc::STATS | ipc::MEM | ipc::CONFIG | ipc::LORAS
         ) {
             state.frames.insert(record.kind, record.clone());
         }

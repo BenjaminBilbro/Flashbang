@@ -17,6 +17,7 @@ On Windows, the server is an app that runs in the system tray. The dashboard and
 - Speculative decoding, multiple steps
 - Vision support
 - Image generation, beside the language model or alone
+- LoRAs for the image model, several at once, with a search of Civitai
 - Long context (up to 1M) for supported models
 - SIMD kernel variants for multiple intruction sets
 - All common block compression formats
@@ -91,6 +92,11 @@ For Windows (an NVIDIA RTX 30 series GPU or newer, driver 575 or newer):
 With an image model loaded too, ask for a picture on the Chat page ("draw me a cat"): the language model writes the
 prompt and calls the image model. Clients use `/v1/images/generations`. The order the two are loaded in does not matter:
 loading the second starts the engine again and divides the memory between them.
+
+LoRAs change what the image model draws: a style, a character. The Model page searches [Civitai](https://civitai.com)
+for those made for FLUX 3 Klein and downloads them (many need a free account's API key), or put `.safetensors` files
+into `loras` in the models folder. Switch on one or several and set how strongly each works: the next picture has
+them. Each comes with a license of its own.
 
 To have the same models loaded whenever Flashbang starts, turn on **Load models at start** on the Settings page.
 

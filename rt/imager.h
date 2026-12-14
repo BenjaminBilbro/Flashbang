@@ -32,8 +32,8 @@ inline unique_ptr<Model> open(const string& path, bool direct, const ImageInfo*&
 }
 
 // --mode image: the image of <file> (width, height, steps, previews, seed, then the prompt's tokens, as text) into <file>.ppm,
-// from the latents in <file>.noise if there are some
-inline int test(Model& m, const ImageInfo* info, const string& file) {
+// from the latents in <file>.noise if there are some, with the LoRAs listed
+inline int test(Model& m, const ImageInfo* info, const string& file, const string& loras) {
     Task t;
     std::ifstream f(file);
     f >> t.w >> t.h >> t.steps >> t.previews >> t.seed;
@@ -58,6 +58,14 @@ inline int test(Model& m, const ImageInfo* info, const string& file) {
     cu_init();
     CK(cudaGetLastError());
     printf("loaded in %.1f s\n", (now_ns() - t0) / 1e9);
+    m.lora_host = sp.add("image LoRAs", -1, 0);
+    t0 = now_ns();
+    if (string why; !m.loras(loras, why)) {
+        fprintf(stderr, "%s\n", why.c_str());
+        return 1;
+    }
+    if (!loras.empty())
+        printf("LoRAs: %zu MiB read in %.2f s, room for %zu MiB\n", m.lora_bytes(loras) >> 20, (now_ns() - t0) / 1e9, m.lora_room() >> 20);
 
     const cudaStream_t st = cudaStreamPerThread;   // fbcu's
     for (int run = 0; run < 2; run++) {
@@ -140,6 +148,18 @@ struct Imager {
     bool planned = false;
     deque<Answer> out;
 
+    string want;            // the list of LoRAs to load before the next image
+    bool fresh = false;     // it is new
+    bool loading = false;   // step reads it
+    string lora_note;       // how that went (F_LORAS)
+
+    void loras(string list) {
+        if (list == want && !lora_note.empty() && !fresh && !loading)
+            net.send(F_LORAS, lora_note.data(), lora_note.size());
+        fresh |= list != want;
+        want = std::move(list);
+    }
+
     bool gone(const Task& t) const { return t.cancelled || (t.client && t.client != net.client); }
 
     void answer(const Task& t, State s, const uint8_t* rgb = nullptr) {
@@ -166,6 +186,25 @@ struct Imager {
             q.pop_front();
         }
 
+        if (fresh && !step && !planned && (q.empty() || !q.front()->phase)) {   // between images
+            fresh = false;
+            loading = true;
+            step = new Step;
+            step->id = next_id++;
+            step->wave = -1;
+            step->t0 = now_ns();
+            add_job(step, host, K_LOAD, -1)->cpu = [this, list = want](Job&, int) {
+                string why;
+                const size_t n = m.lora_bytes(list);
+                m.loras(list, why);
+                printf("LoRAs: %s\n", why.empty() ? (to_string(n >> 20) + " MiB").c_str() : why.c_str());
+                lora_note = "{\"bytes\":" + to_string(n == SIZE_MAX ? 0 : n) + ",\"room\":" + to_string(m.lora_room()) + ",\"error\":\"" +
+                            Config::esc(why) + "\"}";
+            };
+            submit(step);
+            return;
+        }
+
         if (step || q.empty())
             return;
 
@@ -183,8 +222,8 @@ struct Imager {
 
         if (t.phase)
             pieces = m.plan(t);
-        vector<Job*> jobs;
-        Job *last = nullptr, *copy = nullptr;   // the last compute piece; a copy the next one waits for
+        vector<Job*> jobs, copies;   // copies: those the next compute piece waits for
+        Job* last = nullptr;         // the last compute piece
         for (Piece& p : pieces) {
             Job* j = add_job(step, lane, p.kind, p.layer, p.stream);
             j->gpu = [run = std::move(p.run)](Job&, void* st) { run((cudaStream_t)st); };
@@ -194,31 +233,37 @@ struct Imager {
                 j->what = C_WEIGHTS;
                 if (p.after >= 0)
                     edge(jobs[p.after], j);
-                copy = j;
+                copies.push_back(j);
                 continue;
             }
 
             if (last)
                 edge(last, j);
-            if (copy) {   // once it is done: launched before, the language model's kernels would wait behind it
+            for (Job* c : copies) {   // once it is done: launched before, the language model's kernels would wait behind it
                 j->wait++;
-                copy->on_done.push_back(j);
+                c->on_done.push_back(j);
             }
             last = j;
-            copy = nullptr;
+            copies.clear();
         }
 
         pieces.clear();
         submit(step);
     }
 
-    // its step is over, at te
-    void done(uint64_t te) {
-        Task& t = *q.front();
+    // its step is over, at te. True: what it has in memory changed
+    bool done(uint64_t te) {
         step = nullptr;
+        if (loading) {
+            loading = false;
+            net.send(F_LORAS, lora_note.data(), lora_note.size());
+            return true;
+        }
+
+        Task& t = *q.front();
         planned = !t.phase && !planned;
         if (planned)
-            return;
+            return false;
 
         const uint8_t* rgb = m.picture(t);
         const bool last = t.phase + 1 == m.phases(t);
@@ -229,6 +274,8 @@ struct Imager {
         } else {
             t.phase++;
         }
+
+        return false;
     }
 
     void flush() {

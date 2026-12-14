@@ -8,7 +8,8 @@
 //     x += gate (W_o attention(W_q y, W_k y, W_v y) + W_down SwiGLU(W_in y)); shift, scale, gate from W SiLU(temb)
 //     x_t' = x_t + (t' - t) W_out ((1 + scale) LN(x) + shift)
 // The text encoder's weights stay in pinned host memory; its layers pass through the workspace as they run, which the three
-// parts share.
+// parts share. LoRAs of the transformer's matrices stay there too, and are copied into what the decoder has of the workspace
+// and the other two parts do not, for the steps until it runs: each product of a matrix they change adds B (A x).
 #include "../src/std.h"
 #include <cmath>
 #include "../cuda/fbcu.h"
@@ -28,6 +29,8 @@ struct Mat {
     const fbr::Tensor* t = nullptr;
     uint8_t* p = nullptr;
     int N = 0, K = 0;
+    int R = 0;   // its LoRAs' ranks together (0: none): A [R][K], then B [N][R], bf16
+    uint8_t* lora = nullptr;
 
     int ftype() const { return t->type == fb::T_F32 ? 0 : t->type == fb::T_F16 ? 1 : t->type == fb::T_BF16 ? 2 : -1; }   // op_gemmf's
 };
@@ -100,6 +103,19 @@ struct Model : img::Model {
     float* rot;     // [max_text + tokens][128]: (cos, sin) of the tokens' rotary embedding
     uint8_t* rgb;   // the picture
     uint8_t* ws;    // the workspace
+
+    // the LoRAs in force
+    struct Edit {
+        Mat* m;
+        int R = 0;
+        size_t at = 0;   // where its A is among them
+        vector<const img::LoraPair*> pairs;
+    };
+
+    uint8_t *lw, *h_lora = nullptr;   // their place in the workspace, the products A x first; their weights' host copy
+    size_t lw_size = 0;               // its bytes
+    size_t lora_x = 0, lora_n = 0;    // the bytes of the products, of the weights
+    bool lora_up = false;             // the workspace holds them
 
     // the workspace of a step
     float* temb;
@@ -301,7 +317,7 @@ struct Model : img::Model {
         rot = (float*)dv(n * 512, "image workspace");
         rgb = dv(px * 3, "image workspace");
 
-        // the workspace: its three layouts from base, and the bytes of the largest
+        // the workspace: its three layouts from base, and the bytes of the largest; the LoRAs after the first two
         auto layouts = [&](uint8_t* base) {
             size_t used = 0, top = 0;
             auto d = [&](size_t c) {
@@ -342,6 +358,9 @@ struct Model : img::Model {
             TV = d(nt * TKV * 256);
             tact = acts(d, (int)nt, TD * (TL / TAP));
 
+            used = top;
+            lw = d(lora_min);
+            const size_t before = lw - base;
             used = 0;
             A = d(px * 512);
             B = d(px * 256);
@@ -351,6 +370,7 @@ struct Model : img::Model {
             stat = f(64);
             psum = f(1024);
             zero = f(px / 64 + 64);
+            lw_size = top - before;
             return top;
         };
 
@@ -541,6 +561,14 @@ struct Model : img::Model {
     vector<Piece> plan(Task& t) override {
         vector<Piece> r;
         pic = false;
+        for (size_t a = 0, n = 16 << 20; !lora_up && a < lora_n; a += n) {
+            const size_t b = std::min(n, lora_n - a);
+            r.push_back({ K_COPY, -1, [=, this](cudaStream_t st) {
+                CK(cudaMemcpyAsync(lw + lora_x + a, h_lora + a, b, cudaMemcpyHostToDevice, st));
+            }, 1, -1, (uint32_t)b });
+        }
+        lora_up = true;
+
         if (t.phase == 0) {
             start(t, r);
             if (last != t.prompt)
@@ -552,27 +580,153 @@ struct Model : img::Model {
         if (t.phase == t.steps || preview(t, t.phase)) {
             decode(t, sigma(t, t.phase), r);
             pic = true;
+            lora_up = false;
         }
 
         return r;
     }
 
-    // rows of x (K floats each) times m into y. have: the format q already holds x in (-1: none)
-    static void gemm(const Mat& m, const float* x, float* y, int rows, CuAct q, int& have, cudaStream_t st) {
-        if (m.ftype() >= 0) {
-            op_gemmf(m.p, m.ftype(), x, y, rows, m.N, m.K, 1, st);
-            return;
+    // ---- LoRAs
+
+    // the matrices a set changes, laid out; the bytes of their weights (SIZE_MAX: not all of them are this model's)
+    size_t edits(const img::LoraSet& s, vector<Edit>& e) {
+        size_t at = 0;
+        for (Mat* m : mats()) {
+            Edit x{ m };
+            for (const img::LoraPair& p : s.pairs)
+                if (p.matrix + ".weight" == m->t->name) {
+                    if (p.K != m->K || p.N != m->N)
+                        return SIZE_MAX;
+
+                    x.pairs.push_back(&p);
+                    x.R += p.rank;
+                }
+
+            if (!x.R)
+                continue;
+
+            x.R = (x.R + 31) / 32 * 32;
+            x.at = at;
+            at += ((size_t)x.R * (m->K + m->N) * 2 + 255) / 256 * 256;
+            e.push_back(x);
         }
 
-        if (have != cu_act(m.t->type))
-            cu_quant(m.t->type, x, rows, m.K, q);
-        have = cu_act(m.t->type);
-        cu_gemm(m.t->type, m.p, m.t->nb1(), q, y, rows, m.N, m.K, CU_AUTO);
+        size_t n = 0;
+        for (Edit& x : e)
+            n += x.pairs.size();
+        return n == s.pairs.size() ? at : SIZE_MAX;
     }
 
-    static void gemm(const Mat& m, const float* x, float* y, int rows, CuAct q, cudaStream_t st) {
+    static size_t products(const vector<Edit>& e) {   // the bytes of A x
+        int R = 0;
+        for (const Edit& x : e)
+            R = std::max(R, x.R);
+        return (size_t)RA * R * 4;
+    }
+
+    size_t lora_bytes(const string& list) override {
+        img::LoraSet s;
+        vector<Edit> e;
+        const size_t n = s.parse(list) ? edits(s, e) : SIZE_MAX;
+        return n == SIZE_MAX ? n : products(e) + n;
+    }
+
+    size_t lora_room() override { return lw_size; }
+
+    bool loras(const string& list, string& error) override {
+        img::LoraSet s;
+        vector<Edit> e;
+        const size_t n = s.parse(list) ? edits(s, e) : SIZE_MAX, x = products(e);
+        if (n == SIZE_MAX || x + n > lw_size) {
+            error = n == SIZE_MAX ? "a LoRA for another model" : "more LoRAs than there is room for";
+            return false;
+        }
+
+        vector<std::ifstream> f;
+        for (size_t i = 0; i < s.files.size(); i++) {
+            f.push_back(s.open((int)i));
+            if (!f.back()) {
+                error = "cannot read " + s.files[i];
+                return false;
+            }
+        }
+
+        auto clear = [&] {
+            if (txt_in.R)   // the prompt's rows have its LoRA
+                last.clear();
+            for (Mat* m : mats())
+                m->R = 0;
+            lora_n = 0;
+            lora_up = false;
+            lora_host->release();
+        };
+        clear();
+        if (!n)
+            return true;
+
+        h_lora = lora_host->reserve(n) ? lora_host->alloc(n, "LoRAs") : nullptr;
+        if (!h_lora) {
+            error = "no memory to pin for the LoRAs";
+            return false;
+        }
+
+        memset(h_lora, 0, n);
+        lora_x = x;
+        for (Edit& y : e) {
+            y.m->R = y.R;
+            y.m->lora = lw + x + y.at;
+            uint16_t *A = (uint16_t*)(h_lora + y.at), *B = A + (size_t)y.R * y.m->K;
+            int r = 0;
+            for (const img::LoraPair* p : y.pairs) {
+                if (!s.read(f[p->file], p->a, p->rank, p->K, 1, A + (size_t)r * p->K, p->K) ||
+                    !s.read(f[p->file], p->b, p->N, p->rank, p->scale, B + r, y.R)) {
+                    error = "cannot read " + s.files[p->file];
+                    clear();
+                    return false;
+                }
+
+                r += p->rank;
+            }
+        }
+
+        if (txt_in.R)
+            last.clear();
+        lora_n = n;
+        return true;
+    }
+
+    // y += B (A x) for rows of m's products
+    void lora(const Mat& m, const float* x, float* y, int rows, cudaStream_t st) {
+        for (int a = 0; m.R && a < rows; a += RA) {
+            const int n = std::min(RA, rows - a);
+            op_gemmf(m.lora, 2, x + (size_t)a * m.K, (float*)lw, n, m.R, m.K, 1, st);
+            op_gemmb_add(m.lora + (size_t)m.R * m.K * 2, (const float*)lw, y + (size_t)a * m.N, n, m.N, m.R, st);
+        }
+    }
+
+    // rows of x (K floats each) times m into y. have: the format q already holds x in (-1: none)
+    void gemm(const Mat& m, const float* x, float* y, int rows, CuAct q, int& have, cudaStream_t st) {
+        if (m.ftype() >= 0) {
+            op_gemmf(m.p, m.ftype(), x, y, rows, m.N, m.K, 1, st);
+        } else {
+            if (have != cu_act(m.t->type))
+                cu_quant(m.t->type, x, rows, m.K, q);
+            have = cu_act(m.t->type);
+            cu_gemm(m.t->type, m.p, m.t->nb1(), q, y, rows, m.N, m.K, CU_AUTO);
+        }
+
+        lora(m, x, y, rows, st);
+    }
+
+    void gemm(const Mat& m, const float* x, float* y, int rows, CuAct q, cudaStream_t st) {
         int have = -1;
         gemm(m, x, y, rows, q, have, st);
+    }
+
+    // the same for a few rows of a float matrix
+    void gemv(const Mat& m, const float* x, float* y, int rows, cudaStream_t st) {
+        op_gemvf(m.p, m.ftype(), x, y, rows, m.N, m.K, st);
+        lora(m, x, y, rows, st);
     }
 
     // the latents' noise and the tokens' rotary embedding
@@ -735,22 +889,23 @@ struct Model : img::Model {
             // rows of 256: time t, 0, t'; then their embeddings, and those of the image and the text (the first two plus the last)
             float *in = temb, *hid = temb + D, *e = temb + 4 * D, *rf = temb + 6 * D;
             CK(cudaMemcpyAsync(in, h_time, 3 * 256 * 4, cudaMemcpyHostToDevice, st));
-            op_gemvf(time1.p, time1.ftype(), in, hid, 2, D, 256, st);
-            op_gemvf(ref1.p, ref1.ftype(), in + 512, hid + 2 * D, 1, D, 256, st);
+            gemv(time1, in, hid, 2, st);
+            gemv(ref1, in + 512, hid + 2 * D, 1, st);
             op_silu_scale(hid, 3 * D, 1, st);
-            op_gemvf(time2.p, time2.ftype(), hid, e, 2, D, D, st);
-            op_gemvf(ref2.p, ref2.ftype(), hid + 2 * D, rf, 1, D, D, st);
+            gemv(time2, hid, e, 2, st);
+            gemv(ref2, hid + 2 * D, rf, 1, st);
             for (int k = 0; k < 2; k++) {
                 float* x = e + k * D;
                 op_add(x, rf, D, st);
                 op_silu_scale(x, D, 1, st);
-                op_gemvf(mod_e[k].p, mod_e[k].ftype(), x, mode[k], 1, 3 * D, D, st);
-                op_gemvf(mod_s[k].p, mod_s[k].ftype(), x, mods[k], 1, 3 * D, D, st);
+                gemv(mod_e[k], x, mode[k], 1, st);
+                gemv(mod_s[k], x, mods[k], 1, st);
             }
-            op_gemvf(mod_f.p, mod_f.ftype(), e, modf, 1, 2 * D, D, st);
+            gemv(mod_f, e, modf, 1, st);
 
             op_copy(X, ctx, (size_t)T * D, st);
             op_gemmf(emb.p, emb.ftype(), lat, X + (size_t)T * D, I, D, CH, 1, st);
+            lora(emb, lat, X + (size_t)T * D, I, st);
         } });
 
         for (int l = 0; l < NM; l++)
@@ -765,6 +920,7 @@ struct Model : img::Model {
                 const int b = std::min(a + RA, n);
                 op_adaln(X, modf, modf, 0, Hn, a, b, D, st);
                 op_gemmf(out.p, out.ftype(), Hn, vel + (size_t)(a - T) * CH, b - a, CH, D, 1, st);
+                lora(out, Hn, vel + (size_t)(a - T) * CH, b - a, st);
             }
             op_axpy(lat, vel, s1 - s0, (size_t)I * CH, st);
         } });
