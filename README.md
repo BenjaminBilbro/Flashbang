@@ -41,13 +41,13 @@ The following models are supported. Weights are on Hugging Face, with a range of
 - **Qwen 3.8 27B** and **Qwen 3.5 9B** are dense models that run on GPU only.
 - **Inkling 2 Mini**, a 26B looping mixture-of-experts model, also runs on GPU only.
 
-Every one of these packages also holds a community abliteration of its model (most refusals removed): a switch in the
-model's settings (Refusal override), off by default, that takes effect at once.
+All models include abliterated versions that can be activated by toggling "refusal override" in the model settings.
 
-One image model is supported, loaded beside any of them or alone:
+Flashbang also supports image diffusion, and supports exactly one model so far.
 
-- **FLUX 3 Image Klein**, text to image, about 5 GiB of VRAM (Q4) on one GPU. Its license allows non-commercial use,
-  and commercial use only to those it calls Qualifying Users.
+- **FLUX 3 Image Klein**, text to image, about 5 GiB of VRAM (Q4) on one GPU. Its license allows non-commercial use.
+
+You can have an LLM and an image model loaded at the same time. 
 
 ## Performance
 
