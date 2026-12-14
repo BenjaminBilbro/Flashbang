@@ -1210,7 +1210,7 @@ int main(int argc, char** argv) {
             return 1;
         }
 
-        if (const string map = cfg.s("dream_map"); !map.empty() && mode == "serve" && !alone && image_info->arch == ImageArch::FLUX3) {
+        if (const string map = cfg.s("dream_map"); !map.empty() && (mode == "dream" || !alone) && image_info->arch == ImageArch::FLUX3) {
             auto d = make_unique<img::Dreamer>();
             if (d->map(map) && d->load(path, direct)) {
                 dreamer = d.get();

@@ -466,17 +466,28 @@ time a step on an RTX 3090 and three (ranks 32, 32 and 64) 32%; a 1024 x 1024 pi
 
 **In mind** (`dream`; `rt/dream.h`, `rt/mind.h`): pictures of what the language model has in mind while it replies, of
 its state and not of its words. The 35B's DFlash2 drafter reads the inputs of five of its layers (the taps, 2.1: 10240
-floats a token); a matrix turns each token's into a row of FLUX 3's projected prompt (3072 floats), and the transformer
-runs on those in place of a prompt's. `dream_map` is the matrix, a file fitted for one language model and one image
-model: "DRM1", six int32 (the taps' width K, the rows' D, the text's places N, the rows before and after it, the first
-special token), then f32 the offset [D], each place's mean row [N][D], the rows before and after the text, then bf16 the
-matrix [D][K], then f32 a direction, `letters` [D]. A token at place i is `mean[i] + dream_gain (matrix x - offset) -
-dream_no_text letters`. The matrix was fitted (ridge regression) to say what the text encoder says of the same words: on
-replies it had not seen it explains 48% of the variance, and with what comes 8 tokens later 8%, so a picture shows what
-is being read or written, and little of what is to come. Such rows mostly paint a page of words, as a prompt of prose
-does; `letters` is the mean row of 80 prompts for pages, slides and signs about a scene less that of 80 for pictures of
-the same scenes. Of 60 moments of replies 41 had lettering as they were, 28 with `dream_no_text` 1, 17 with 1.5 and 7
-with 2; setting the rows' part along `letters` to that of pictures without lettering did little.
+floats a token); a small causal transformer on the image model's GPU turns those of the last 72 tokens into rows of FLUX
+3's projected prompt (3072 floats each), and FLUX runs on them in place of a prompt's. `dream_map` is that network, a
+file fitted for one language model and one image model: "DRM2", eight int32 (the taps' width K, the rows' D, the text's
+places N, the rows of the chat template before and after it, the first special token, the network's width H and its
+layers L), then f32 each place's mean row [N + after][D], the rows before the text, a direction `letters` [D], the
+places' embeddings [N + after][H], that of a place without a token [H] and the norms' weights [2 L + 1][H], then bf16
+the matrices in their order of use (`Dreamer`'s comment). The row of a token at place i is `mean[i] + dream_gain out[i]
+- dream_no_text letters`; the template's five after the text are the network's too. Width 1536 and three layers with
+heads of 128: 182 MB of VRAM.
+
+It was fitted on 17,700 passages of 72 tokens from replies (stories, scenes, explanations, code, talk; a sixth of them
+from stories about cats), to say what FLUX's text encoder says of the same tokens: the mean of its rows for them alone
+and for them after up to 160 tokens before, since a passage alone does not say who "he" is. Of 984 passages of replies
+it had not seen it explains 70% of the variance (a matrix fitted on the same, 57%). Asked for the passage a picture is
+of, out of six, a vision model found it for 71% of 154 moments of all kinds of replies, code among them, and for 97% of
+481 from new stories about cats; of those 74% had cats in them and neither people nor other furry animals (70% with the
+encoder's own rows for the tokens alone).
+
+Prose as a prompt paints a page of words, and so do these rows; `letters` is the mean row of 80 prompts for pages,
+slides and signs about a scene less that of 80 for pictures of the same scenes. Of the 154 moments 39% had lettering
+with `dream_no_text` 2, 21% with 2.5 and 8% with 3 (the passage found for 77%, 71% and 62%); setting the rows' part
+along `letters` to that of pictures without lettering did little.
 
 The last stage copies the followed sequence's rows of a step to the host after the drafter's seed (`mind_job`), into a
 ring of 256 positions (`g_mind`). A picture has 80 rows: the chat template's three, up to 72 of the sequence's last
@@ -487,8 +498,9 @@ and then the newest (`stay`), the newest, or the longest; a `dream_pin` in a `se
 goes before it until that reply ends. One picture is made after another, whenever no request for an image waits, from
 the reply's first token to one picture after its last, within `image_share`; LoRAs in force change them too. The front
 end sends each to the browsers as a JPEG, none is kept there.
-Measured with the 35B Q4 on a 4090 and a 3090, FLUX 3 Q4 on the 4090, 512 x 512, 8 steps: a picture every 2.2 s at
-`image_share` 25 and 1.1 s at 50, one stream at 152 and 142 tok/s instead of 157 - 168.
+Measured with the 35B Q4 on a 4090 and a 3090, FLUX 3 Q4 on the 4090, 256 x 256, 8 steps: a picture every 0.9 s at
+`image_share` 25 and 0.4 s at 50, one stream at 154 and 144 tok/s (medians) instead of 162; 512 x 512: every 2.2
+and 1.1 s.
 
 The package is as the others (2.6): `manifest.txt` the transformer, `encoder.manifest.txt`, `vae.manifest.txt`, the
 encoder's tokenizer and chat template. Its recipe has `image`, `encoder` and `vae` sources instead of `text`.

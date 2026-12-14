@@ -1,10 +1,11 @@
 #pragma once
 // Pictures of what a language model has in mind: its DFlash2 taps (rt/mind.h) projected onto FLUX's prompt rows
-// (flux::Model::ctx), in place of a prompt's. A linear map, fitted on replies the text encoder read too (dream_map).
+// (flux::Model::ctx), in place of a prompt's, by a small transformer fitted on replies the text encoder read too (dream_map).
 // While a reply runs, frames follow one another (dream): new pictures (snapshots), or the last picture with most of its
 // noise back (continuous).
-// --mode dream, for fitting and trying maps: ctx written out, and pictures from such rows. The file is a list of:
+// --mode dream, for fitting and trying projections: ctx written out, and pictures from such rows. The file is a list of:
 //   enc <token ids>                                            the prompt's ctx rows [text_rows][D], appended to <file>.ctx
+//   map <taps file> <first row> <rows> <gain> <no_text>         the projection's (dream_map) of rows of taps, appended likewise
 //   pic <out.ppm> <w> <h> <steps> <from> <seed> <ctx file> <first row> <rows>
 //       a picture from those rows (a multiple of 80); from > 0: the last picture, its noise back to that of step `from`
 #include "flux.h"
@@ -20,13 +21,13 @@ struct Dreamer : flux::Model {
 
     struct Look {   // the dream_ settings
         int mode = 0;         // dream
-        int size = 512;
+        int size = 256;
         int steps = 8;
         float noise = 0.98f;
         bool same = false;    // the noise of a reply's pictures
-        float gain = 1.5f;    // the fit's answers are too small (regression to the mean)
+        float gain = 1.5f;    // the network's answers are too small (regression to the mean)
         int tokens = 72;
-        float no_text = 2;    // steps away from lettering
+        float no_text = 2.5f;   // steps away from lettering
     };
 
     struct Frame : Task {
@@ -35,55 +36,57 @@ struct Dreamer : flux::Model {
         float no_text = 0;
     };
 
-    // the map's file: "DRM1", then int32 K, D, N, npre, npost, special, then f32 off[D], bias[N][D], pre[npre][D],
-    // post[npost][D], then bf16 G[D][K], then f32 letters[D] (none in an old file). A row of taps x at place i of N is
-    // bias[i] + gain (G x - off) - no_text letters
-    int K = 0, N = 0, npre = 0, npost = 0;
-    vector<float> off, bias, pre, post;
+    // the projection's file: "DRM2", then int32 K, D, N, npre, npost, special, H, L, then f32 mean[N + npost][D], pre[npre][D],
+    // letters[D], pos[N + npost][H], none[H], norms[2 L + 1][H], then bf16 in[H][K], L times (q, k, v, o [H][H], gate, up
+    // [2 H][H], down[H][2 H]), out[D][H]. From the taps x of the text's N places (none before its first; the npost after it
+    // take the last one's): h = in x + pos; L times h += o attention(rms(h)), causal, in heads of 128, and h += down
+    // SwiGLU(rms(h)); then a text's row is mean + gain out rms(h) - no_text letters, one after it mean + out rms(h)
+    int K = 0, N = 0, npre = 0, npost = 0, H = 0, L = 0;
+    vector<float> mean, pre;
     vector<float> letters;   // from prompts of scenes to those of pages, slides and signs about them
-    vector<uint16_t> G;
-    void* g = nullptr;    // G on the GPU
+    vector<float> pos, none, norms;
+    vector<uint16_t> W;
+    float* gnorms = nullptr;   // on the GPU
+    uint16_t* w = nullptr;
     int mine = 0;         // lat holds a frame of this many pixels a side
     int frames = 0;
 
     bool map(const string& path) {
         std::ifstream f(path, std::ios::binary);
         char magic[4] = {};
-        int32_t h[6] = {};
+        int32_t h[8] = {};
         f.read(magic, 4);
         f.read((char*)h, sizeof h);
-        if (!f || memcmp(magic, "DRM1", 4) || h[1] != D || h[2] + h[3] + h[4] < T)
+        if (!f || memcmp(magic, "DRM2", 4) || h[1] != D || h[2] + h[3] + h[4] != T || h[6] % 128)
             return false;
 
-        K = h[0], N = h[2], npre = h[3], npost = h[4];
+        K = h[0], N = h[2], npre = h[3], npost = h[4], H = h[6], L = h[7];
         auto get = [&](auto& v, size_t n) {
             v.resize(n);
             f.read((char*)v.data(), n * sizeof v[0]);
         };
-        get(off, D);
-        get(bias, (size_t)N * D);
+        get(mean, (size_t)(N + npost) * D);
         get(pre, (size_t)npre * D);
-        get(post, (size_t)npost * D);
-        get(G, (size_t)D * K);
+        get(letters, D);
+        get(pos, (size_t)(N + npost) * H);
+        get(none, H);
+        get(norms, (size_t)(2 * L + 1) * H);
+        get(W, (size_t)H * K + (size_t)L * 10 * H * H + (size_t)D * H);
         g_mind.K = K;
         g_mind.special = h[5];
-        if (!f)
-            return false;
-
-        get(letters, D);
-        if (!f)
-            letters.assign(D, 0);
-        return true;
+        return !!f;
     }
 
-    size_t bytes() override { return flux::Model::bytes() + G.size() * 2 + 256; }
+    size_t bytes() override { return flux::Model::bytes() + W.size() * 2 + norms.size() * 4 + 512; }
 
     void place(Space* gpu, Space* host) override {
         flux::Model::place(gpu, host);
-        g = gpu->alloc(G.size() * 2, "image weights");
+        w = (uint16_t*)gpu->alloc(W.size() * 2, "image weights");
+        gnorms = (float*)gpu->alloc(norms.size() * 4, "image weights");
         CK(cudaSetDevice(dev));
-        CK(cudaMemcpy(g, G.data(), G.size() * 2, cudaMemcpyHostToDevice));
-        vector<uint16_t>().swap(G);
+        CK(cudaMemcpy(w, W.data(), W.size() * 2, cudaMemcpyHostToDevice));
+        CK(cudaMemcpy(gnorms, norms.data(), norms.size() * 4, cudaMemcpyHostToDevice));
+        vector<uint16_t>().swap(W);
     }
 
     vector<Piece> plan(Task& t) override {
@@ -127,25 +130,66 @@ struct Dreamer : flux::Model {
         return r;
     }
 
-    // ctx from the followed sequence's last rows; before its first ones the mean row of each place
+    // ctx from the followed sequence's last rows
     void state(Frame& f, vector<Piece>& r) {
-        const int most = T - npre - npost, n = g_mind.take(h_emb, std::min(f.tokens, most), f.upto), r0 = T - npost - n;
-        const float gain = f.gain;
-        float* base = h_emb + (size_t)most * K;
-        memcpy(base, pre.data(), pre.size() * 4);
-        for (int i = npre; i < T - npost; i++)
-            for (int j = 0; j < D; j++)
-                base[(size_t)i * D + j] = bias[(size_t)(i + N + npost - T) * D + j] - (i < r0 ? 0 : gain * off[j]) - f.no_text * letters[j];
-        memcpy(base + (size_t)(T - npost) * D, post.data(), post.size() * 4);
+        const int n = g_mind.take(h_emb, std::min(f.tokens, N), f.upto);
+        project(n, f.gain, f.no_text, r);
+    }
 
+    // ctx from the n rows of taps at h_emb, the text's last; before its first one the mean row of each place
+    void project(int n, float gain, float no_text, vector<Piece>& r) {
+        const int M = N + npost, first = N - n;
+        float *base = h_emb + (size_t)N * K, *x0 = base + (size_t)T * D;
+        memcpy(base, pre.data(), pre.size() * 4);
+        for (int i = 0; i < M; i++) {
+            for (int j = 0; j < D; j++)
+                base[(size_t)(npre + i) * D + j] = mean[(size_t)i * D + j] - (i < N ? no_text * letters[j] : 0);
+            for (int j = 0; j < H; j++)
+                x0[(size_t)i * H + j] = pos[(size_t)i * H + j] + (i < first ? none[j] : 0);
+        }
+
+        const size_t HH = (size_t)H * H;
         r.push_back({ K_ITEXT, -1, [=, this](cudaStream_t st) {
             CK(cudaMemcpyAsync(ctx, base, (size_t)T * D * 4, cudaMemcpyHostToDevice, st));
             if (!n)
                 return;
 
+            CK(cudaMemcpyAsync(TX, x0, (size_t)M * H * 4, cudaMemcpyHostToDevice, st));
             CK(cudaMemcpyAsync(feat, h_emb, (size_t)n * K * 4, cudaMemcpyHostToDevice, st));
-            op_gemmf(g, 2, feat, TU, n, D, K, 1, st);
-            op_axpy(ctx + (size_t)r0 * D, TU, gain, (size_t)n * D, st);
+            op_gemmf(w, 2, feat, TU, n, H, K, 1, st);
+            op_add(TX + (size_t)first * H, TU, (size_t)n * H, st);
+            for (int i = N; i < M; i++)
+                op_add(TX + (size_t)i * H, TU + (size_t)(n - 1) * H, H, st);
+        } });
+        if (!n)
+            return;
+
+        for (int l = 0; l < L; l++)
+            r.push_back({ K_ITEXT, -1, [=, this](cudaStream_t st) {
+                const uint16_t* b = w + (size_t)H * K + l * 10 * HH;
+                const float* s = gnorms + (size_t)2 * l * H;
+                void* qkv[3] = { TQ, TK, TV };
+                op_rms(TX, H, TN, H, s, 1, M, H, 1e-6f, st);
+                for (int i = 0; i < 3; i++) {
+                    op_gemmf(b + i * HH, 2, TN, TU, M, H, H, 1, st);
+                    op_head_norm(TU, nullptr, nullptr, true, qkv[i], M, H / 128, st);   // to f16
+                }
+                op_attn128(TQ, TK, TV, TC, 0, M, M, H / 128, H / 128, true, st);
+                op_gemmf(b + 3 * HH, 2, TC, TN, M, H, H, 1, st);
+                op_add(TX, TN, (size_t)M * H, st);
+
+                op_rms(TX, H, TN, H, s + H, 1, M, H, 1e-6f, st);
+                op_gemmf(b + 4 * HH, 2, TN, TU, M, 4 * H, H, 1, st);
+                op_swiglu_halves(TU, TC, M, 2 * H, st);
+                op_gemmf(b + 8 * HH, 2, TC, TN, M, H, 2 * H, 1, st);
+                op_add(TX, TN, (size_t)M * H, st);
+            } });
+
+        r.push_back({ K_ITEXT, -1, [=, this](cudaStream_t st) {
+            op_rms(TX, H, TN, H, gnorms + (size_t)2 * L * H, 1, M, H, 1e-6f, st);
+            op_gemmf(w + (size_t)H * K + L * 10 * HH, 2, TN, TU, M, D, H, 1, st);
+            op_axpy(ctx + (size_t)(npre + first) * D, TU + (size_t)first * D, gain, (size_t)n * D, st);
+            op_add(ctx + (size_t)(npre + N) * D, TU + (size_t)N * D, (size_t)npost * D, st);
         } });
     }
 
@@ -202,6 +246,26 @@ inline int dream(flux::Model& m, const string& file) {
             run(t);
             rows.resize((size_t)m.text_rows(t) * D);
             CK(cudaMemcpy(rows.data(), m.ctx, rows.size() * 4, cudaMemcpyDeviceToHost));
+            if (!out.is_open())
+                out.open(file + ".ctx", std::ios::binary);
+            out.write((const char*)rows.data(), rows.size() * 4);
+        } else if (Dreamer* d = dynamic_cast<Dreamer*>(&m); d && what == "map") {
+            size_t at = 0;
+            int k = 0;
+            float gain = 1, no_text = 0;
+            s >> from_file >> at >> k >> gain >> no_text;
+            std::ifstream f(from_file, std::ios::binary);
+            f.seekg((std::streamoff)(at * d->K * 4));
+            if (k > d->N || !f.read((char*)m.h_emb, (size_t)k * d->K * 4))
+                return 1;
+
+            vector<Piece> r;
+            d->project(k, gain, no_text, r);
+            for (Piece& p : r)
+                p.run(st);
+            rows.resize((size_t)Dreamer::T * D);
+            CK(cudaMemcpyAsync(rows.data(), m.ctx, rows.size() * 4, cudaMemcpyDeviceToHost, st));
+            CK(cudaStreamSynchronize(st));
             if (!out.is_open())
                 out.open(file + ".ctx", std::ios::binary);
             out.write((const char*)rows.data(), rows.size() * 4);
