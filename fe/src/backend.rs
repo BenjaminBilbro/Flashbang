@@ -182,6 +182,7 @@ pub struct Backend {
     pub state: Mutex<State>,
     next_id: AtomicU32,
     next_browser: AtomicU32,
+    pub stories: Mutex<Option<tokio::task::JoinHandle<()>>>, // Loop story, while it is on
 }
 
 impl Backend {

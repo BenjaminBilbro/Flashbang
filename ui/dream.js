@@ -23,7 +23,7 @@ const CONTROLS = [
     choices: [["stay", "One to its end"], ["newest", "The newest"], ["longest", "The longest"]] },
   { key: "dream_noise", name: "Change", help: "Continuous: the noise the last picture gets before it is painted on. Less keeps more of it",
     range: [40, 100, 1], fmt: (v) => `${v}%`, only: "continuous" },
-  { key: "dream_seed", name: "Noise", help: "New for each picture, or the same for all of a stream's, so that only the model's state changes them",
+  { key: "dream_seed", name: "Seed", help: "Of the noise a picture starts from: new for each, or the same for all of a stream's, so that only the model's state changes them",
     choices: [["new", "New each time"], ["same", "Always the same"]] },
   { key: "dream_gain", name: "Strength", help: "How far the model's state moves the picture from the average one",
     range: [0, 4, 0.1], fmt: (v) => (+v).toFixed(1) },
@@ -40,7 +40,7 @@ const CONTROLS = [
 // words(id, at, n): the text of stream id's last n tokens before its token `at`; followed(id): the stream of the last picture (0: none)
 export function dreams(panelHost, card, { words, followed }) {
   const frames = [];   // { n, id, at, w, t, src, words }, the newest last
-  let count = 0, viewed = null, mode = "off";
+  let count = 0, viewed = null, mode = "off", on = false;   // on: the models loaded have pictures
 
   // ---- a place that shows the newest picture, each fading into the next
   function place(empty) {
@@ -67,28 +67,29 @@ export function dreams(panelHost, card, { words, followed }) {
     return b;
   }
 
-  // ---- the status panel's section: rolled up until there is a picture, then as it was left
-  const fold = el("button", "fold", "In mind"), small = place(""), head = el("div", "ph"), section = el("div", "mind-panel");
+  // ---- the status panel's section: rolled up until there is a picture, then as it was left; what is missing, with models
+  // that have none, only to who opens it
+  const fold = el("button", "fold", "In mind"), small = place(""), head = el("div", "ph"), section = el("div", "mind-panel"),
+    why = el("div", "hint", "Pictures of what the model has in mind while it replies. They need Qwen4 35B A3B with DFlash2 drafts (dflash in Settings) and FLUX 3 Image Klein loaded together, and a projection file fitted for the two (dream_map).");
   let shut = localStorage.getItem("fb.fold.mind-panel") === "1", asked = false;
   head.append(fold);
-  section.append(head, small);
+  section.append(head, small, why);
   panelHost.append(section);
   const roll = () => {
-    const open = asked || (frames.length > 0 && !shut);
+    const open = asked || (on && frames.length > 0 && !shut);
     section.classList.toggle("folded", !open);
     fold.setAttribute("aria-expanded", String(open));
   };
   fold.onclick = () => {
     const open = !section.classList.contains("folded");
-    shut = open;
     asked = !open;
-    localStorage.setItem("fb.fold.mind-panel", shut ? "1" : "0");
+    if (on) localStorage.setItem("fb.fold.mind-panel", (shut = open) ? "1" : "0");
     roll();
   };
   roll();
 
   // ---- the Dashboard's card: the picture and its controls
-  const large = place("Pictures come while the model replies"), side = el("div", "mind-c"), body = el("div", "mind"), left = el("div"), about = el("div", "hint");
+  const large = place("Pictures come while the model replies"), side = el("div", "mind-c"), body = el("div", "mind");
   const controls = CONTROLS.map((c) => {
     const row = el("label", "mind-row"), name = el("span", "k", c.name), value = el("span", "v"), input = el(c.choices ? "select" : "input");
     row.title = c.help;
@@ -114,8 +115,7 @@ export function dreams(panelHost, card, { words, followed }) {
   const reset = el("button", "", "Defaults");
   reset.title = "The pictures' settings as they come, the mode and the GPU share left as they are";
   side.append(reset);
-  left.append(large, about);
-  body.append(left, side);
+  body.append(large, side);
   card.append(body);
 
   // ---- one picture over the page
@@ -182,18 +182,19 @@ export function dreams(panelHost, card, { words, followed }) {
   }
 
   function hello() {
-    const on = !!st.hello?.dream;
-    section.hidden = card.hidden = !on;
+    if (on !== !!st.hello?.dream) asked = false;
+    on = !!st.hello?.dream;
+    small.hidden = card.hidden = !on;
+    why.hidden = on;
+    roll();
   }
 
   function show(j) {
-    const last = frames.at(-1), now = Date.now();
-    const f = { n: ++count, id: j.dream, at: j.at, w: j.w, t: now, src: `data:image/jpeg;base64,${j.jpeg}`, words: words(j.dream, j.at, +controls.find((c) => c.key === "dream_tokens").input.value) };
+    const f = { n: ++count, id: j.dream, at: j.at, w: j.w, t: Date.now(), src: `data:image/jpeg;base64,${j.jpeg}`, words: words(j.dream, j.at, +controls.find((c) => c.key === "dream_tokens").input.value) };
     frames.push(f);
     if (frames.length > KEEP) frames.shift();
     small.show(f);
     large.show(f);
-    about.textContent = `Stream #${f.id}` + (last && last.id === f.id && now - last.t < 60000 ? ` · a picture every ${((now - last.t) / 1000).toFixed(1)} s` : "") + ` · ${frames.length} kept`;
     number();
     followed(f.id);
     if (frames.length === 1) roll();

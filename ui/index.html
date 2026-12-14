@@ -217,14 +217,14 @@ pre { background: var(--surface-3); border: 1px solid var(--border); border-radi
 .seye.on { color: var(--k-image); opacity: 1; box-shadow: none; }
 .seye.pinned { background: var(--surface-3); box-shadow: 0 0 0 1px var(--k-image); border-radius: 4px; }
 .ph button.fold { text-transform: inherit; letter-spacing: inherit; font-size: inherit; }   /* what the model has in mind */
-.mind-panel.folded .mind-f { display: none; }
+.mind-panel.folded :is(.mind-f, .hint), .mind-panel [hidden] { display: none; }
+.mind-panel .hint { font-size: 12px; line-height: 1.5; }
 .mind-f { display: grid; place-items: center; position: relative; width: 100%; aspect-ratio: 1; padding: 0; background: #000; border-radius: 8px; overflow: hidden; cursor: zoom-in; }
 .mind-f:disabled { cursor: default; opacity: 1; }
 .mind-f span { padding: 0 14%; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
 .mind-f img { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity 0.6s; }
 .mind-f img.in { opacity: 1; }
 .mind { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 4fr); gap: 4px 14px; align-items: start; }
-.mind .hint { font-size: 12px; font-variant-numeric: tabular-nums; }
 .mind-c { display: flex; flex-direction: column; gap: 7px; min-width: 0; font-size: 12px; }
 .mind-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1px 8px; color: var(--text-secondary); }
 .mind-row.none { display: none; }
@@ -653,6 +653,7 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
   <span id="topmsg" role="status"></span>
   <button id="restart" class="primary" hidden>Restart engine</button>
   <span id="running" class="sub">0 running</span>
+  <button id="loop" aria-pressed="false" title="Stories about cats back to back, each in another scene, until this is turned off">Loop story</button>
   <button id="test" title="Start a test query (the front end runs it; each click adds one more stream)">Test query</button>
   <button id="test-prefill" title="Have the model read a long new prompt, up to 32K tokens, and write one token: prefill alone (at most 30 seconds of it)">Test prefill</button>
   <button id="test-image" title="Draw a test picture, a 512 x 512 cat, with the image model (it shows under Streams on the Dashboard)">Test image</button>

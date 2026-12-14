@@ -224,7 +224,7 @@ struct Config {
         add("dream_follow", "stay", "live", "Image generation", "choice", "stay,newest,longest",
             "which reply dream follows, of those past their prompts: one to its end, then the newest (stay), always "
             "the newest, or the one with the most tokens; a stream chosen on the Dashboard goes first");
-        add("dream_size", "512", "live", "Image generation", "choice", "256,384,512,768,1024",
+        add("dream_size", "256", "live", "Image generation", "choice", "256,384,512,768,1024",
             "dream's pictures, pixels a side (image_max_mp at most)");
         add("dream_steps", "8", "live", "Image generation", "int", "", "denoising steps of a dream picture (1 to 50)");
         add("dream_noise", "98", "live", "Image generation", "int", "",

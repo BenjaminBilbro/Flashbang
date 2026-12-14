@@ -106,6 +106,7 @@ function onFrame(buf, offset) {
     st.sys = json();
     st.helloOf ??= st.sys.engine?.model;
     conn();
+    looping(!!st.sys.stories);
     sets.engine();
   } else if (type === F_STEP) onStep(json());
   else if (type === F_SEQ) onSeq(json());
@@ -417,10 +418,19 @@ $("tlwide").onclick = () => setWide(side());
 async function test(what) {
   const r = await fetch("/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(what) }).then((x) => x.json()).catch(() => ({ error: { message: "The front end did not answer" } }));
   if (r.error) sets.say(st.sys?.engine?.status === "loading" ? "The model is still loading" : r.error.message);
+  return r;
 }
 $("test").onclick = () => test({});
 $("test-prefill").onclick = () => test({ prefill: true });
 $("test-image").onclick = () => test({ image: true });
+function looping(on) {
+  $("loop").classList.toggle("on", on);
+  $("loop").setAttribute("aria-pressed", String(on));
+}
+$("loop").onclick = async () => {
+  const r = await test({ stories: !$("loop").classList.contains("on") });
+  if (!r.error) looping(r.stories);
+};
 
 // the UI font (this browser only), on the Settings page
 const FONTS = [["Verdana", "Verdana, sans-serif"], ["System", 'system-ui, -apple-system, "Segoe UI", sans-serif'],

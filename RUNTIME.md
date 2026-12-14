@@ -1058,12 +1058,13 @@ tokens.
   pinned category, the span), expert cache miss heatmap (a mixture of experts' only: a row per layer, a column per step of a
   wave, so it stands still while nothing runs; black when every expert the step used was in VRAM, else a black body's
   colors by how many missed, red to bluish white, on a log scale; hidden with the upload policies, whose misses send no
-  marks), KV page table (the first 1024 pages, widened while higher ones are in use or kept), In mind (2.8; `ui/dream.js`:
-  the newest picture beside its settings, with a projection loaded; also in the status panel, rolled up until there is
-  one; a click opens it over the page, where it stays while newer ones come and the arrows lead through the last 100,
-  each with the words it was painted at); these roll up to their headers, and "full width" hides the two on the right;
-  streams (an eye in each row: whose mind the pictures show, a click keeps them there; token bands or 80x25 consoles, and the images being made: their
-  steps and a thumbnail of each picture that goes to the client, its previews and the finished one, which stays 15 s),
+  marks), KV page table (the first 1024 pages, widened while higher ones are in use or kept), In mind (2.8;
+  `ui/dream.js`: the newest picture beside its settings, with a projection loaded; also in the status panel, rolled up
+  until there is one (what is missing, with other models, is inside); a click opens it over the page, where it stays
+  while newer ones come and the arrows lead through the last 100, each with the words it was painted at); these roll up
+  to their headers, and "full width" hides the two on the right; streams (an eye in each row: whose mind the pictures
+  show, a click keeps them there; token bands or 80x25 consoles, and the images being made: their steps and a thumbnail
+  of each picture that goes to the client, its previews and the finished one, which stays 15 s),
   the status panel (tokens / s over the last second, or half of it after a jump; the speed record is the highest that
   showed, kept in the browser until Reset), Memory page (bars; redrawn once a
   second, and when a memory report arrives), Model (what is loaded, why it stopped or what waits for a restart; the
@@ -1076,13 +1077,15 @@ tokens.
   links only; pictures come straight from its server); updates), Tensors (tensor viewer), Chat (below), Settings (the
   machine's and
   the server's, section 10). While settings wait for a restart, or the engine stopped, the header has Restart engine
-  on every page; it also has Test query (`/test`: a story of 600 tokens), Test prefill (`{"prefill":true}`: up to 32K
-  tokens of this file, which no cache has or keeps, for one token, or 30 s of it) and Test image (`{"image":true}`: a
-  512 x 512 cat, its coat, scene and style drawn by lot). During startup the conductor keeps the telemetry going while
-  a helper thread runs the long phases (`expert_preload_all`'s reads, a span per expert on the IO rows; building the
-  stages), so the timeline moves. Telemetry arrives batched over `/ws?batch=1`; a browser that connects gets the
-  latest machine metrics, hello, memory report, stats and settings, in that order (the metrics are sampled only while
-  a browser watches, so they can be the oldest).
+  on every page; it also has Loop story (`/test` with `{"stories":true}`, or false: stories about cats back to back,
+  each in another of the scenes in `fe/src/stories.txt`, run by the front end until it is turned off, whichever pages
+  are open), Test query (a story of 600 tokens), Test prefill (`{"prefill":true}`: up to 32K tokens of this file, which
+  no cache has or keeps, for one token, or 30 s of it) and Test image (`{"image":true}`: a 512 x 512 cat, its coat,
+  scene and style drawn by lot). During startup the conductor keeps the telemetry going while a helper thread runs the
+  long phases (`expert_preload_all`'s reads, a span per expert on the IO rows; building the stages), so the timeline
+  moves. Telemetry arrives batched over `/ws?batch=1`; a browser that connects gets the latest machine metrics, hello,
+  memory report, stats and settings, in that order (the metrics are sampled only while a browser watches, so they can be
+  the oldest).
 - **Chat page** (`ui/chat.js`, `ui/markdown.js`): a conversation with the loaded model over `/v1/chat/completions`
   (streamed; Stop drops the request, which cancels it), for quick questions and to see that a model works. Each chat
   has its own system prompt, reasoning effort and temperature. Attachments, by the button, pasting or dropping: PNG,

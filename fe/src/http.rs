@@ -1300,7 +1300,65 @@ fn test_prefill(app: &App) -> Result<Json<Value>> {
     });
     Ok(Json(json!({"id":id, "prompt":ids.len()})))
 }
-// a story, or with {"prefill":true} a long prompt, with {"image":true} a picture
+// the chat template's options for a reply without reasoning: Inkling's and GLM's have no thinking switch (their least effort:
+// none, low)
+fn plain(session: &crate::backend::Session) -> serde_json::Map<String, Value> {
+    let effort = match session.tokens.kind {
+        vision::Kind::Inkling => Some("none"),
+        vision::Kind::Glm => Some("low"),
+        _ => None,
+    };
+    [("enable_thinking".into(), json!(false))]
+        .into_iter()
+        .chain(effort.map(|e| ("reasoning_effort".into(), json!(e))))
+        .collect()
+}
+
+// stories about cats back to back, each in another scene, until Loop story is turned off; a model that is loading or
+// was changed is waited for
+async fn stories(backend: Arc<Backend>) {
+    let scenes = include_str!("stories.txt").lines().collect::<Vec<_>>();
+    let mut next = (crate::unix_nanos() / 1000) as usize;
+    loop {
+        next += 7; // (no divisor of their number: all of them before one comes again)
+        if let Ok(mut generation) = story(&backend, scenes[next % scenes.len()]) {
+            while matches!(generation.next().await, Ok(Token::Id(_))) {}
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+fn story(backend: &Arc<Backend>, scene: &str) -> Result<crate::backend::Generation> {
+    let (session, meta) = backend.ready()?;
+    let ask = format!(
+        concat!(
+            "Tell me a very long story about cats: {}. Cats doing cat things, and no people. Keep to what can be seen: ",
+            "every sentence says which cat, what it looks like, what it does and where. Plain paragraphs, no headings. ",
+            "Just keep going."
+        ),
+        scene
+    );
+    let prompt = session
+        .tokens
+        .render(json!([{"role":"user", "content":ask}]), plain(&session))
+        .map_err(|e| ApiError::bad(e.to_string(), ""))?;
+    let ids = session.tokens.encode(&prompt).map_err(|e| ApiError::bad(e.to_string(), ""))?;
+    let sampling = Sampling::parse(&json!({"temperature":0.9}), session.tokens.vocab, &Value::Null)?;
+    backend.submit(
+        &session,
+        Submit {
+            ids: &ids,
+            maximum: (meta["ctx"].as_u64().unwrap_or(0) as usize / 2).min(3000),
+            sampling: &sampling,
+            stops: &session.tokens.eos.iter().copied().collect::<Vec<_>>(),
+            pictures: &[],
+            keep: &[],
+            think: None,
+        },
+    )
+}
+
+// a story, or with {"prefill":true} a long prompt, with {"image":true} a picture, with {"stories":true|false} Loop story
+// on or off
 async fn test_query(State(app): State<Arc<App>>, request: JsonBody) -> Result<Json<Value>> {
     let what = body(request).unwrap_or_default();
     if what["image"] == true {
@@ -1309,6 +1367,18 @@ async fn test_query(State(app): State<Arc<App>>, request: JsonBody) -> Result<Js
     }
     if what["prefill"] == true {
         return test_prefill(&app);
+    }
+    if let Some(on) = what["stories"].as_bool() {
+        let mut task = app.backend.stories.lock().unwrap();
+        if !on {
+            if let Some(t) = task.take() {
+                t.abort(); // its reply ends with it
+            }
+        } else if task.is_none() {
+            app.backend.ready()?;
+            *task = Some(tokio::spawn(stories(app.backend.clone())));
+        }
+        return Ok(Json(json!({"stories":on})));
     }
     let (session, _) = app.backend.ready()?;
     let number = app.test_number.fetch_add(1, Ordering::Relaxed);
@@ -1351,21 +1421,13 @@ async fn test_query(State(app): State<Arc<App>>, request: JsonBody) -> Result<Js
         {"role":"system", "content":system},
         {"role":"user", "content":"Tell me a long story."}
     ]);
-    // Inkling's template has no thinking switch (its least effort: none) and ends before the model's turn, whose header
-    // the model writes itself: an opening without one is text outside any message, which it answers with babble.
-    // GLM's has none either (its least: low) and opens the reasoning: an opening ends it first.
+    // Inkling's template ends before the model's turn, whose header the model writes itself: an opening without one is
+    // text outside any message, which it answers with babble. GLM's opens the reasoning: an opening ends it first.
     let inkling = session.tokens.kind == vision::Kind::Inkling;
     let glm = session.tokens.kind == vision::Kind::Glm;
     let prompt = session
         .tokens
-        .render(
-            messages,
-            [("enable_thinking".into(), json!(false))]
-                .into_iter()
-                .chain(inkling.then(|| ("reasoning_effort".into(), json!("none"))))
-                .chain(glm.then(|| ("reasoning_effort".into(), json!("low"))))
-                .collect(),
-        )
+        .render(messages, plain(&session))
         .map_err(|e| ApiError::bad(e.to_string(), ""))?;
     let mut ids = session
         .tokens
