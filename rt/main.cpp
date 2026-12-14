@@ -1,5 +1,5 @@
 // Flashbang engine: startup, the conductor loop, and the test / bench modes (RUNTIME.md).
-//   flashbang [--mode serve|test|bench|kbench|vision|image|histograms|models|settings] [--config <file>] [--<setting> <value> ...]
+//   flashbang [--mode serve|test|bench|kbench|vision|image|dream|histograms|models|settings] [--config <file>] [--<setting> <value> ...]
 //   settings: rt/config.h (the file, the UI's Settings page, or --<setting> on the command line)
 //   test:   [--golden <golden.txt>] [--incr 1] [--batch N]
 //           argmax agreement with reference goldens: teacher-forced in one step per case, or with --incr 1 / --batch N
@@ -14,6 +14,7 @@
 //   vision: --image <file: int32 width, height, then RGB bytes> -> <file>.f32, the encoder's embeddings
 //   image:  --image_model <package> --image <file: width, height, steps, previews, seed and the prompt's tokens> -> <file>.ppm
 //           [--image_loras <file: the LoRAs, rt/lora.h>]
+//   dream:  --image_model <FLUX 3 package> --image <file: prompts to encode, pictures to paint from such rows> (rt/dream.h)
 //   histograms: every tensor's sorted values, a JSON line each (tool/histograms.py)
 //   models: the supported models as JSON (the front end's list); the only argument
 //   settings: [--set <{"key":"value", ...}>] the front end's Settings page while no engine runs: saves the changes as the
@@ -37,6 +38,7 @@
 #include "config.h"
 #include "gpus.h"
 #include "net.h"
+#include "dream.h"
 #include "imager.h"
 #include "inspect.h"
 #include "../model/models.h"
@@ -1056,8 +1058,8 @@ int main(int argc, char** argv) {
                 gperm.push_back(i);
     }
 
-    const bool images = !cfg.s("image_model").empty() && (mode == "serve" || mode == "image");
-    const bool alone = images && (mode == "image" || cfg.s("model") == "none");   // no language model: only the image model's GPU
+    const bool images = !cfg.s("image_model").empty() && (mode == "serve" || mode == "image" || mode == "dream");
+    const bool alone = images && (mode != "serve" || cfg.s("model") == "none");   // no language model: only the image model's GPU
     int extra = 0;   // the devices after the language model's, up to the image model's
     if (!ids.empty()) {
         std::erase_if(gperm, [&](int g) {
@@ -1197,6 +1199,7 @@ int main(int argc, char** argv) {
     // ---- the image model: beside the language model, or alone (RUNTIME.md 2.8)
     const ImageInfo* image_info = nullptr;
     unique_ptr<img::Model> image_model;
+    img::Dreamer* dreamer = nullptr;   // it, when it paints what the language model has in mind (dream_map)
     size_t image_bytes = 0, image_ram = 0, image_free = 0;   // its VRAM and pinned RAM; what was free on its GPU
     string image_json, image_loras;                          // for the hello; its LoRAs (rt/lora.h)
     if (images) {
@@ -1205,6 +1208,16 @@ int main(int argc, char** argv) {
         if (!image_model) {
             fprintf(stderr, "%s: not a supported image model (model/models.h)\n", path.c_str());
             return 1;
+        }
+
+        if (const string map = cfg.s("dream_map"); !map.empty() && mode == "serve" && !alone && image_info->arch == ImageArch::FLUX3) {
+            auto d = make_unique<img::Dreamer>();
+            if (d->map(map) && d->load(path, direct)) {
+                dreamer = d.get();
+                image_model = std::move(d);
+            } else {
+                fprintf(stderr, "%s: not a projection for %s (dream_map)\n", map.c_str(), image_info->name);
+            }
         }
 
         image_model->max_px = (int)(std::clamp(atof(cfg.s("image_max_mp").c_str()), 0.25, 4.0) * 1048576);
@@ -1234,6 +1247,8 @@ int main(int argc, char** argv) {
     }
 
     auto image_on = [&](int d) { return image_model && d == image_model->dev ? image_bytes : 0; };   // its VRAM on device d
+    if (mode == "dream")
+        return image_info && image_info->arch == ImageArch::FLUX3 ? img::dream(static_cast<flux::Model&>(*image_model), image) : 1;
     if (mode == "image")
         return image_model ? img::test(*image_model, image_info, image, image_loras) : 1;
     if (mode == "serve" && cfg.s("model") == "none") {
@@ -1394,6 +1409,11 @@ int main(int argc, char** argv) {
             for (auto it = tc.model.t.begin(); it != tc.model.t.end();)
                 it = it->first.rfind(out, 0) == 0 ? tc.model.t.erase(it) : std::next(it);
         printf("DFlash2: %s\n", has_df ? dp.c_str() : got ? "not a drafter for this model, MTP instead" : ("no manifest at " + dp + ", MTP instead").c_str());
+    }
+    if (dreamer) {
+        g_mind.ready = A::qfn && !dense && has_df && g_mind.K == dfl::NT * A::D;
+        if (!g_mind.ready)
+            printf("dream: %s is for another model, or dflash is off: no pictures\n", cfg.s("dream_map").c_str());
     }
     if (cfg.b("mtp") && mode != "kbench" && A::qfn && !has_df) {
         const string nx = "blk." + to_string(dense ? dn::NL : A::NL);
@@ -2146,7 +2166,10 @@ int main(int argc, char** argv) {
     const int kv_row = g_tel.add_row("KV copies", "KV");   // the KV store's (rt/kvstore.h): its copies, then its files
     g_tel.add_row("KV files", "KV");
     vector<GpuLane*> gpu;
+    int dream = 0;         // its choice
+    uint32_t dreamt = 0;   // the reply of the last frame, while it has no last one
     auto lanes = [&] {   // the GPU lanes' live settings
+        dream = cfg.choice("dream");
         for (auto& g : gl) {
             g->poll_max_us = cfg.i("poll_max_us");
             g->poll_spin_us = cfg.i("poll_spin_us");
@@ -2432,7 +2455,7 @@ int main(int argc, char** argv) {
                              ",\"mtp_streams\":" + to_string(has_mtp || has_df ? mtp_streams() : 0) + ",\"mtp_auto\":" + to_string(auto_depth) + ",\"dflash\":" + to_string(!dfm.empty()) +
                              ",\"model\":\"" +
                              std::filesystem::absolute(manifest).generic_string() + "\"";
-        string j = hello_json(mode, parts + image_json + memory_info + tensor_info);
+        string j = hello_json(mode, parts + image_json + (dreamer && g_mind.ready ? ",\"dream\":true" : "") + memory_info + tensor_info);
         return frame(F_HELLO, j.data(), j.size());
     };
 
@@ -4335,6 +4358,20 @@ int main(int argc, char** argv) {
         // the image's next step; its kernels share a GPU of the language model's while that has work
         if (imager) {
             imager->lane->shared = !extra && (!act.empty() || !vsteps.empty());
+            if (dreamer && g_mind.ready) {   // frames of a reply, from its prompt on: of the one followed while it runs, then of the newest
+                qfn::Seq* f = nullptr;
+                for (auto& q : act)
+                    if (dream && (!f || q->id == g_mind.id || (f->id != g_mind.id && q->id > f->id)))
+                        f = q.get();
+                g_mind.watch(f ? f->id : 0, f ? (int)f->toks.size() : 0);
+                if (!dream)
+                    dreamt = 0;
+                if (imager->q.empty() && (f ? f->gen > 0 : dreamt > 0)) {   // and one of where it ended
+                    const uint32_t id = f ? f->id : dreamt;
+                    imager->add(dreamer->frame(id, net.client, dream == 1));
+                    dreamt = f ? id : 0;
+                }
+            }
             if (!reconf_pending && !edits_pending)
                 imager->start(next_id);
             imager->flush();

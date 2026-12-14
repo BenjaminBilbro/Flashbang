@@ -508,6 +508,8 @@ export function settings() {
         "Where the image model runs; the language model need not use that GPU. Auto: the fastest of the language model's GPUs. What it takes there the language model gives up, first of its context and streams: a GPU with room to spare leaves it more, and is slower."],
       ["image_share", "Share beside replies", (it) => auto(it, { min: 5, max: 100, step: 5, cur: +it.default, fmt: (n) => `${n}% of its GPU` }),
         "Of its GPU's time while replies run there too: more finishes an image sooner and slows the replies more. Alone it takes all of it. Auto: 25%."],
+      ["dream", "In mind", (it) => seg(it, [["off", "Off"], ["continuous", "Continuous"], ["snapshots", "Snapshots"]]),
+        "Pictures of what the language model has in mind while it replies, from its internal state rather than its words: one that goes on changing, or a new one each time. Needs a projection file for the two models (dream_map)."],
       ["image_max_mp", "Largest picture", (it) => auto(it, { vals: [0.25, 0.5, 1, 1.6, 2, 3, 4], cur: +it.default, fmt: (n) => `${n} MP · ${Math.floor(Math.sqrt(n) * 64) * 16}²` }),
         "In megapixels of 1024 × 1024; its workspace takes about 800 MiB of VRAM a megapixel. Auto: 1.6, for 1536 × 1024."],
     ]],

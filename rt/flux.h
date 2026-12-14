@@ -561,13 +561,7 @@ struct Model : img::Model {
     vector<Piece> plan(Task& t) override {
         vector<Piece> r;
         pic = false;
-        for (size_t a = 0, n = 16 << 20; !lora_up && a < lora_n; a += n) {
-            const size_t b = std::min(n, lora_n - a);
-            r.push_back({ K_COPY, -1, [=, this](cudaStream_t st) {
-                CK(cudaMemcpyAsync(lw + lora_x + a, h_lora + a, b, cudaMemcpyHostToDevice, st));
-            }, 1, -1, (uint32_t)b });
-        }
-        lora_up = true;
+        lora_copy(r);
 
         if (t.phase == 0) {
             start(t, r);
@@ -693,6 +687,17 @@ struct Model : img::Model {
             last.clear();
         lora_n = n;
         return true;
+    }
+
+    // their weights into the workspace, where a decoder pass has overwritten them
+    void lora_copy(vector<Piece>& r) {
+        for (size_t a = 0, n = 16 << 20; !lora_up && a < lora_n; a += n) {
+            const size_t b = std::min(n, lora_n - a);
+            r.push_back({ K_COPY, -1, [=, this](cudaStream_t st) {
+                CK(cudaMemcpyAsync(lw + lora_x + a, h_lora + a, b, cudaMemcpyHostToDevice, st));
+            }, 1, -1, (uint32_t)b });
+        }
+        lora_up = true;
     }
 
     // y += B (A x) for rows of m's products

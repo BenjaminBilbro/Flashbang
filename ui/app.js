@@ -14,6 +14,7 @@ import { modelsView } from "./models.js";
 import { lorasView } from "./loras.js";
 import { speedTest } from "./speed.js";
 import { chatView } from "./chat.js";
+import { dreamCard } from "./dream.js";
 
 const F_HELLO = 1, F_EVENTS = 2, F_STATS = 3, F_MEM = 4, F_STEP = 5, F_SEQ = 6, F_CONFIG = 7, F_HEAP = 16, F_SYS = 20, F_SYNC = 21, F_TEXT = 22, F_DRAW = 23, F_LORAS = 24;
 const $ = (id) => document.getElementById(id), tipOf = (cv) => cv.parentElement.querySelector(".tip");
@@ -37,6 +38,7 @@ const models = modelsView($("language-section"), $("image-section"));
 const loras = lorasView($("loras"));
 const speed = speedTest();
 const chat = chatView($("chat-view"));
+const dreams = dreamCard();
 const sets = settings();
 const legend = () => $("legend").replaceChildren(...FAMILIES.filter((f) => f.id !== "image" || st.hello?.image).map((f) => {   // again after a hello: the model names a family
   const s = el("span"), i = el("i");
@@ -82,6 +84,7 @@ function onFrame(buf, offset) {
     hist.length = recent.length = rate = 0;
     resetLoad();
     sv.reset();
+    dreams.hello();
     setPause(false);
     hm.hello();
     heatCard();
@@ -120,6 +123,7 @@ function onFrame(buf, offset) {
     const j = json();
     policy = j.items.find((s) => s.key === "expert_policy")?.value;
     sets.set(j);
+    dreams.config(j.items);
     heatCard();
   } else if (type === F_TEXT) {
     const j = json();
@@ -129,8 +133,11 @@ function onFrame(buf, offset) {
     for (const [id, r] of Object.entries(j.end))
       sv.end(+id, r);
     if (j.queued) sv.queued(j.queued);
-  } else if (type === F_DRAW) sv.draw(json());
-  else if (type === F_LORAS) loras.loaded();
+  } else if (type === F_DRAW) {
+    const j = json();
+    if (j.dream) dreams.show(j);
+    else sv.draw(j);
+  } else if (type === F_LORAS) loras.loaded();
   else if (type === F_EVENTS && st.rows.length) onEvents(dv, n);
 }
 

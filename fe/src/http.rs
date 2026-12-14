@@ -1425,6 +1425,7 @@ fn asset(name: &str) -> Response {
         "app.js",
         "brand.js",
         "chat.js",
+        "dream.js",
         "heatmap.js",
         "markdown.js",
         "kvmap.js",

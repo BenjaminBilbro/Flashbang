@@ -206,6 +206,17 @@ pre { background: var(--surface-3); border: 1px solid var(--border); border-radi
   background: var(--surface-2); border: 1px solid var(--border); }
 .console-mode .srow .scount, .console-mode .srow .swhere { display: none; }
 .console-mode .terminal-thumb { grid-column: 1 / -1; width: 100%; margin: 4px 0 0; }
+.dream { position: fixed; right: 16px; bottom: 16px; z-index: 25; width: 300px; padding: 8px; background: var(--surface-1);
+  border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,0.5); }   /* what the model has in mind */
+.dream.large { width: min(560px, 60vh, calc(100vw - 32px)); }
+.dream.none, .dream-f.none { display: none; }
+.dream-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-muted); white-space: nowrap; font-size: 12px; }
+.dream-h .seg { flex-wrap: nowrap; }
+.dream-h .seg button { padding: 3px 8px; font-size: 12px; }
+.dream-f { display: block; position: relative; width: 100%; aspect-ratio: 1; margin-top: 8px; padding: 0; background: #000; border-radius: 6px; overflow: hidden; cursor: zoom-in; }
+.dream.large .dream-f { cursor: zoom-out; }
+.dream-f img { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity 0.8s; }
+.dream-f img.in { opacity: 1; }
 .spic { grid-column: 2 / -1; margin: 4px 0; }   /* an image's picture */
 .spic.none { display: none; }
 .spic img { display: block; max-width: 100%; max-height: 120px; border-radius: 4px; }

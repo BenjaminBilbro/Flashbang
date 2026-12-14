@@ -17,6 +17,7 @@ struct Task {
     int w = 1024, h = 1024;
     int steps = 16;
     int previews = 0;   // pictures of the unfinished image on the way
+    int dream = 0;      // a frame of what the language model has in mind (rt/dream.h): 1 a new picture, 2 from the last one
     uint64_t seed = 0;
     vector<float> noise;   // the initial latents instead of the seed's (tests)
 
