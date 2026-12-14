@@ -92,11 +92,7 @@ For Windows (an NVIDIA RTX 30 series GPU or newer, driver 575 or newer):
    the dashboard's Model page.
 3. Once the model is loaded, point your client at `http://127.0.0.1:11434/v1`. No API key is needed. The model name `local-model` always resolves to whichever language model is loaded, and `local-diffusion` to the image model.
 
-With an image model loaded too, ask for a picture on the Chat page ("draw me a cat"): the language model writes the
-prompt and calls the image model. Clients use `/v1/images/generations`. The order the two are loaded in does not matter:
-loading the second starts the engine again and divides the memory between them.
-
-To have the same models loaded whenever Flashbang starts, turn on **Load models at start** on the Settings page.
+Image clients use `/v1/images/generations`.
 
 Settings, logs and downloaded models are stored in `%LOCALAPPDATA%\Flashbang`.
 
