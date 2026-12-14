@@ -27,6 +27,8 @@ const CONTROLS = [
     choices: [["new", "New each time"], ["same", "Always the same"]] },
   { key: "dream_gain", name: "Strength", help: "How far the model's state moves the picture from the average one",
     range: [0, 4, 0.1], fmt: (v) => (+v).toFixed(1) },
+  { key: "dream_no_text", name: "Less lettering", help: "Pushes the pictures away from written words: 0 is the raw picture, mostly lettering; too much also changes the scene",
+    range: [0, 4, 0.5], fmt: (v) => (+v).toFixed(1) },
   { key: "dream_tokens", name: "Tokens", help: "How many of the stream's last tokens a picture is of",
     range: [4, 72, 4], fmt: (v) => v },
   { key: "dream_steps", name: "Steps", help: "Denoising steps a picture: fewer come faster", range: [2, 24, 1], fmt: (v) => v },

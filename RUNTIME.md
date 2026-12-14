@@ -464,15 +464,19 @@ with q, k and v as one matrix, three at once) PSNR is 25 - 33 dB, 32 without any
 time a step on an RTX 3090 and three (ranks 32, 32 and 64) 32%; a 1024 x 1024 picture in 16 steps on a 4090 5.8 and
 6.5 s instead of 4.8.
 
-**In mind** (`dream`; `rt/dream.h`, `rt/mind.h`): pictures of what the language model has in mind while it replies, of its
-state and not of its words. The 35B's DFlash2 drafter reads the inputs of five of its layers (the taps, 2.1: 10240 floats a
-token); a matrix turns each token's into a row of FLUX 3's projected prompt (3072 floats), and the transformer runs on
-those in place of a prompt's. `dream_map` is the matrix, a file fitted for one language model and one image model: "DRM1",
-six int32 (the taps' width K, the rows' D, the text's places N, the rows before and after it, the first special token),
-then f32 the offset [D], each place's mean row [N][D], the rows before and after the text, then bf16 the matrix [D][K]. A
-token at place i is `mean[i] + dream_gain (matrix x - offset)`. It was fitted (ridge regression) to say what the text
-encoder says of the same words: on replies it had not seen it explains 48% of the variance, and with what comes 8 tokens
-later 8%, so a picture shows what is being read or written, and little of what is to come.
+**In mind** (`dream`; `rt/dream.h`, `rt/mind.h`): pictures of what the language model has in mind while it replies, of
+its state and not of its words. The 35B's DFlash2 drafter reads the inputs of five of its layers (the taps, 2.1: 10240
+floats a token); a matrix turns each token's into a row of FLUX 3's projected prompt (3072 floats), and the transformer
+runs on those in place of a prompt's. `dream_map` is the matrix, a file fitted for one language model and one image
+model: "DRM1", six int32 (the taps' width K, the rows' D, the text's places N, the rows before and after it, the first
+special token), then f32 the offset [D], each place's mean row [N][D], the rows before and after the text, then bf16 the
+matrix [D][K], then f32 a direction, `letters` [D]. A token at place i is `mean[i] + dream_gain (matrix x - offset) -
+dream_no_text letters`. The matrix was fitted (ridge regression) to say what the text encoder says of the same words: on
+replies it had not seen it explains 48% of the variance, and with what comes 8 tokens later 8%, so a picture shows what
+is being read or written, and little of what is to come. Such rows mostly paint a page of words, as a prompt of prose
+does; `letters` is the mean row of 80 prompts for pages, slides and signs about a scene less that of 80 for pictures of
+the same scenes. Of 60 moments of replies 41 had lettering as they were, 28 with `dream_no_text` 1, 17 with 1.5 and 7
+with 2; setting the rows' part along `letters` to that of pictures without lettering did little.
 
 The last stage copies the followed sequence's rows of a step to the host after the drafter's seed (`mind_job`), into a
 ring of 256 positions (`g_mind`). A picture has 80 rows: the chat template's three, up to 72 of the sequence's last

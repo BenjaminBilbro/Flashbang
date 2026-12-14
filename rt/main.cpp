@@ -2176,7 +2176,8 @@ int main(int argc, char** argv) {
     uint32_t dreamt = 0;       // the reply of the last frame, while it has no last one
     auto lanes = [&] {   // the GPU lanes' live settings
         look = { cfg.choice("dream"), atoi(cfg.s("dream_size").c_str()), cfg.i("dream_steps"), cfg.i("dream_noise") / 100.f,
-                 cfg.choice("dream_seed") == 1, (float)atof(cfg.s("dream_gain").c_str()), cfg.i("dream_tokens") };
+                 cfg.choice("dream_seed") == 1, (float)atof(cfg.s("dream_gain").c_str()), cfg.i("dream_tokens"),
+                 (float)atof(cfg.s("dream_no_text").c_str()) };
         dream_follow = cfg.choice("dream_follow");
         for (auto& g : gl) {
             g->poll_max_us = cfg.i("poll_max_us");

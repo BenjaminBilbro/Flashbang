@@ -234,6 +234,9 @@ struct Config {
         add("dream_gain", "1.5", "live", "Image generation", "str", "",
             "how far the model's state moves a dream picture from the average one (0 to 5)");
         add("dream_tokens", "72", "live", "Image generation", "int", "", "a dream picture's tokens: the reply's last ones (1 to 72)");
+        add("dream_no_text", "2", "live", "Image generation", "str", "",
+            "how far dream's pictures are pushed away from lettering, which the model's state otherwise mostly becomes (0 to 5; 0: not "
+            "at all), where dream_map has the direction");
         add("dream_map", "", "restart", "Image generation", "str", "",
             "the projection for dream: a file fitted for this language model with dflash and this image model (empty: none); as much "
             "VRAM as the file on the image model's GPU");

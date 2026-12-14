@@ -26,17 +26,21 @@ struct Dreamer : flux::Model {
         bool same = false;    // the noise of a reply's pictures
         float gain = 1.5f;    // the fit's answers are too small (regression to the mean)
         int tokens = 72;
+        float no_text = 2;    // steps away from lettering
     };
 
     struct Frame : Task {
         float gain = 1;
         int tokens = 0;
+        float no_text = 0;
     };
 
     // the map's file: "DRM1", then int32 K, D, N, npre, npost, special, then f32 off[D], bias[N][D], pre[npre][D],
-    // post[npost][D], then bf16 G[D][K]. A row of taps x at place i of N is bias[i] + gain (G x - off)
+    // post[npost][D], then bf16 G[D][K], then f32 letters[D] (none in an old file). A row of taps x at place i of N is
+    // bias[i] + gain (G x - off) - no_text letters
     int K = 0, N = 0, npre = 0, npost = 0;
     vector<float> off, bias, pre, post;
+    vector<float> letters;   // from prompts of scenes to those of pages, slides and signs about them
     vector<uint16_t> G;
     void* g = nullptr;    // G on the GPU
     int mine = 0;         // lat holds a frame of this many pixels a side
@@ -63,7 +67,13 @@ struct Dreamer : flux::Model {
         get(G, (size_t)D * K);
         g_mind.K = K;
         g_mind.special = h[5];
-        return (bool)f;
+        if (!f)
+            return false;
+
+        get(letters, D);
+        if (!f)
+            letters.assign(D, 0);
+        return true;
     }
 
     size_t bytes() override { return flux::Model::bytes() + G.size() * 2 + 256; }
@@ -125,7 +135,7 @@ struct Dreamer : flux::Model {
         memcpy(base, pre.data(), pre.size() * 4);
         for (int i = npre; i < T - npost; i++)
             for (int j = 0; j < D; j++)
-                base[(size_t)i * D + j] = bias[(size_t)(i + N + npost - T) * D + j] - (i < r0 ? 0 : gain * off[j]);
+                base[(size_t)i * D + j] = bias[(size_t)(i + N + npost - T) * D + j] - (i < r0 ? 0 : gain * off[j]) - f.no_text * letters[j];
         memcpy(base + (size_t)(T - npost) * D, post.data(), post.size() * 4);
 
         r.push_back({ K_ITEXT, -1, [=, this](cudaStream_t st) {
@@ -149,6 +159,7 @@ struct Dreamer : flux::Model {
         t->steps = std::clamp(k.steps, 1, 50);
         t->gain = std::clamp(k.gain, 0.f, 5.f);
         t->tokens = std::max(k.tokens, 1);
+        t->no_text = std::clamp(k.no_text, 0.f, 5.f);
         t->seed = k.same ? id : ((uint64_t)id << 32) + frames;
         t->dream = k.mode == 1 ? 2 : 1;
         if (const float a = std::clamp(k.noise, 0.01f, 1.f); t->dream == 2)
