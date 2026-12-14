@@ -12,6 +12,7 @@
 #include "lanes.h"
 #include "mem.h"
 #include "graphs.h"
+#include "mind.h"
 #include "experts.h"
 #include "kvstore.h"
 #include "ops.h"
@@ -402,6 +403,7 @@ template <class S> struct Dflash {
     float* conf = nullptr;      // their probabilities over the TOPK
     Meta *md = nullptr, *hm = nullptr;   // the block rows' meta (device, pinned)
     float *hx = nullptr, *hconf = nullptr, *htaps = nullptr;   // pinned: the block rows, the probabilities, the taps' carry
+    float* hmind = nullptr;                                    // pinned: the rows for g_mind
     int* hdid = nullptr;
 
     // a draft's chance to stand: the share of verified drafts with its probability that stood (10 bins, from a prior of
@@ -509,8 +511,10 @@ template <class S> struct Dflash {
         hconf = hp(BS * NDM, "staging: DFlash2");
         if (!first)
             htaps = hp(t2() * NT * D, "staging: DFlash2 taps");
+        if (g_mind.ready)
+            hmind = hp(Mind::STEP * NT * D, "staging: DFlash2 taps");
     }
-    static size_t pinned_bytes(bool last) { return (t2() * NT * D + (last ? LMAX * D + 2 * BS * NDM : 0)) * 4 + (last ? sizeof(Meta) : 0); }
+    static size_t pinned_bytes(bool last) { return (t2() * NT * D + (last ? LMAX * D + 2 * BS * NDM + (g_mind.ready ? Mind::STEP * NT * D : 0) : 0)) * 4 + (last ? sizeof(Meta) : 0); }
 
     // ---- GPU pieces
 
@@ -692,6 +696,34 @@ template <class S> struct Dflash {
             Job* up = copy(m->g, 1, m->df.taps + o, m->df.htaps + o);
             edge(down, up);
             ups.push_back(up);
+        }
+    }
+
+    // the followed sequence's last rows of the step to g_mind, after `after`
+    template <class M> static void mind_job(Step* s, M* h, CpuLane* cpu, const vector<Seg>& sg, shared_ptr<vector<int>> tok, Job* after) {
+        const uint32_t id = g_mind.id;
+        if (!id || !h->df.hmind)
+            return;
+
+        int r = 0;
+        for (const Seg& g : sg) {
+            r += (int)g.tok.size();
+            if (g.sq->id != id)
+                continue;
+
+            const int n = std::min((int)g.tok.size(), Mind::STEP), a = r - n;
+            const size_t w = NT * D;
+            Job* down = add_job(s, h->g, K_COPY, -1, 2);
+            down->what = C_RESIDUAL;
+            down->aux = (uint32_t)(n * w * 4);
+            down->gpu = [h, a, n, w](Job&, void* st) {
+                CK(cudaMemcpyAsync(h->df.hmind, h->df.taps + a * w, n * w * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
+            };
+            edge(after, down);
+            Job* put = add_job(s, cpu, K_HEAD, -1);
+            put->cpu = [h, tok, id, a, n](Job&, int) { g_mind.put(id, h->hm->pos + a, tok->data() + a, h->df.hmind, n); };
+            edge(down, put);
+            return;
         }
     }
 
@@ -2872,8 +2904,11 @@ template <class Sh> struct PipeT {
 
         Job* seed = nullptr;   // the DFlash2 drafter's context, behind the head
         auto df_seed = [&](Job* after) {
-            if (h->df_on())
-                seed = Model::Df::seed_job(s, h, stages[0]->cpu, tok, T, NL * 8 + 1, after, fups);
+            if (!h->df_on())
+                return;
+
+            seed = Model::Df::seed_job(s, h, stages[0]->cpu, tok, T, NL * 8 + 1, after, fups);
+            Model::Df::mind_job(s, h, stages[0]->cpu, sg, tok, seed);
         };
 
         if (!nlog)

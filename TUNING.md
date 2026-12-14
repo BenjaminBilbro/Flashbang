@@ -22,6 +22,7 @@ rt\flashbang.exe --mode test --golden <goldens> --batch 5    all cases at once o
 rt\flashbang.exe --mode test --golden <long goldens> --incr 1        past 2051 tokens: QSA's sparse selection
 rt\flashbang.exe --mode vision --image <file>      an image's embeddings to <file>.f32 (int32 width, height, RGB)
 rt\flashbang.exe --mode image --image-model <package> --image <file>      a request's picture to <file>.ppm (below)
+rt\flashbang.exe --mode dream --image-model <package> --image <file>      prompts' rows, and pictures from rows (below)
 tool\checks.bat                                    unit checks (C++, CUDA, JS); cd fe && cargo test --release
 ```
 
@@ -54,6 +55,10 @@ tool\checks.bat                                    unit checks (C++, CUDA, JS); 
   the language model may wait. The same request gives the same picture, to the bit, whatever else runs. LoRAs:
   `--image-loras <file>`, the list the front end writes to `local/flashbang/loras.txt`; compare with Diffusers'
   picture after `W += strength * alpha / rank * B @ A` on its weights.
+- **In mind** (RUNTIME.md 2.8): the file of `--mode dream` has a line each for a prompt to encode (`enc <token ids>`: its
+  projected rows, f32 `[rows][3072]`, go to the end of `<file>.ctx`) and for a picture from such rows (`pic <out.ppm> <w>
+  <h> <steps> <from> <seed> <rows file> <first row> <rows>`; `from` above 0: the last picture goes on from that step's
+  noise).
 - **Accuracy experiments**: formats are settings, e.g. `--mode test --kv-format e4m3` or `--state-format f16`.
 - **API**: with a live front end, `python tool/check_chat.py` (OpenAI SDK: sampling, stops, usage, reasoning, a
   streamed tool loop). `python tool/check_session.py --model qfn --out <new folder> --expect-reuse` starts a front
@@ -374,11 +379,11 @@ python tool\load.py --n 16                                        the same throu
   have events), so the spin should outlast a stage: a short one costs a dense model several percent at one stream,
   and the default 5000 costs about a core.
 - **Display GPU**: `reserve_mib` leaves headroom for the display and CUDA graph/driver allocations (see 3.3); the
-  default keeps 1 GiB on a GPU with a display beside its graphs' share.
+  default keeps 1 GiB free on a GPU with a display, beside its graphs' share and 1 GiB for the driver.
 - **Graph headroom**: a GPU whose expert cache fills its cap keeps only its `reserve_mib` for CUDA graphs, which must
   leave 128 MiB free; the default counts them by layers, waves, `graphs` and the MTP chain. The log's `graphs: GPUn ... observed
   growth` line shows what they took (QFN's last GPU with 4 waves and `graphs 16`: about 600 MiB); `admission sealed
-  (VRAM limited)` means the reserve was too small. Beyond the graphs, about 550 MiB go to the driver and the kernels
+  (VRAM limited)` means the reserve was too small. Beyond the graphs, 0.9 - 1.1 GiB go to the driver and the kernels
   (the 35B on a 4090 under Windows). Beside an image model a set reserve counts only where it is more than the
   default.
 
@@ -427,7 +432,9 @@ samples need an administrator prompt.
 Symptom: single jobs taking tens of milliseconds while the GPU shows full utilization. Cause: on the display GPU,
 other programs push the process past its VRAM and WDDM pages allocations to system memory. Check:
 `powershell -ExecutionPolicy Bypass -File tool\gpumem.ps1` (shared usage beyond the pinned buffers means it
-happened). Fix: more `reserve_mib`.
+happened). Fix: more `reserve_mib`. The 35B Q4 on a 4090 with the display, one stream, beside a program that writes 700
+MiB of the GPU 60 times a second: with 540 MiB free after startup 40 tok/s and a pause of 15.6 s, with 1.6 GiB (the
+default) 121 and 0.07 s; beside 1000 MiB 37 and 15.6 s against 110 and 0.1 s.
 
 ## 4. One kernel at a time
 

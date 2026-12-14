@@ -126,11 +126,11 @@ inline shared_ptr<Task> request(const string& p, uint64_t client) {
 // the requests, one image made at a time: each of its phases is a step on the model's GPU lane. All but the jobs run on the
 // conductor
 struct Imager {
-    enum State : uint32_t { STEP, PREVIEW, DONE, CANCELLED, REFUSED };   // of an answer
+    enum State : uint32_t { STEP, PREVIEW, DONE, CANCELLED, REFUSED, DREAM };   // of an answer (DREAM: a frame, its id the sequence's)
 
     // an answer (F_PICTURE) and its picture, sent in parts as the front end's ring has room
     struct Answer {
-        uint32_t head[8];   // id, state, steps done, steps, width, height, the picture's bytes, the part's offset
+        uint32_t head[8];   // id, state, steps done (DREAM: the tokens the sequence had run), steps, width, height, the picture's bytes, the part's offset
         uint64_t client;
         vector<uint8_t> rgb;
     };
@@ -164,7 +164,7 @@ struct Imager {
 
     void answer(const Task& t, State s, const uint8_t* rgb = nullptr) {
         const uint32_t n = rgb ? (uint32_t)t.w * t.h * 3 : 0;
-        out.push_back({ { t.id, s, (uint32_t)t.phase, (uint32_t)t.steps, (uint32_t)t.w, (uint32_t)t.h, n, 0 }, t.client, { rgb, rgb + n } });
+        out.push_back({ { t.id, s, (uint32_t)(t.dream ? t.upto : t.phase), (uint32_t)t.steps, (uint32_t)t.w, (uint32_t)t.h, n, 0 }, t.client, { rgb, rgb + n } });
     }
 
     void add(shared_ptr<Task> t) {
@@ -267,9 +267,11 @@ struct Imager {
 
         const uint8_t* rgb = m.picture(t);
         const bool last = t.phase + 1 == m.phases(t);
-        answer(t, last ? DONE : rgb ? PREVIEW : STEP, rgb);
+        if (!t.dream || last)
+            answer(t, t.dream ? DREAM : last ? DONE : rgb ? PREVIEW : STEP, rgb);
         if (last) {
-            printf("image %u: %d x %d, %zu prompt tokens, %d steps in %.2f s\n", t.id, t.w, t.h, t.prompt.size(), t.steps, (te - t.t0) / 1e9);
+            if (!t.dream)
+                printf("image %u: %d x %d, %zu prompt tokens, %d steps in %.2f s\n", t.id, t.w, t.h, t.prompt.size(), t.steps, (te - t.t0) / 1e9);
             q.pop_front();
         } else {
             t.phase++;

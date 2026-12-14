@@ -64,6 +64,10 @@ settings, packages or the engine protocol.
   warning about CUDA graphs without VRAM counted the GPUs in the order the layers run over them, so GPU0 could be
   another card there than in the settings and on the Memory page. The timeline's rows stay in that order, each with its
   card's name; `split` goes by it too.
+- On a GPU with a display attached that the language model fills, 1 GiB more VRAM stays free by default
+  (`reserve_mib`): other programs had only about 450 MiB, and when one took more, such as a browser, Windows paged VRAM
+  and the whole GPU stopped, for 300 ms at a time up to many seconds. A few hundred fewer experts stay in VRAM (the 35B
+  Q4 on a 4090 alone: 6,849 instead of 7,365 of 10,240). Where the model fits with room to spare nothing changes.
 - The KV disk cache checks its limits at most once a minute, not after every snapshot (60 ms with 27,000 files).
 
 ### Fixed

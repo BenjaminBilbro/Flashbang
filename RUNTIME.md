@@ -464,6 +464,44 @@ with q, k and v as one matrix, three at once) PSNR is 25 - 33 dB, 32 without any
 time a step on an RTX 3090 and three (ranks 32, 32 and 64) 32%; a 1024 x 1024 picture in 16 steps on a 4090 5.8 and
 6.5 s instead of 4.8.
 
+**In mind** (`dream`; `rt/dream.h`, `rt/mind.h`): pictures of what the language model has in mind while it replies, of
+its state and not of its words. The 35B's DFlash2 drafter reads the inputs of five of its layers (the taps, 2.1: 10240
+floats a token); a small causal transformer on the image model's GPU turns those of the last 72 tokens into rows of FLUX
+3's projected prompt (3072 floats each), and FLUX runs on them in place of a prompt's. `dream_map` is that network, a
+file fitted for one language model and one image model: "DRM2", eight int32 (the taps' width K, the rows' D, the text's
+places N, the rows of the chat template before and after it, the first special token, the network's width H and its
+layers L), then f32 each place's mean row [N + after][D], the rows before the text, a direction `letters` [D], the
+places' embeddings [N + after][H], that of a place without a token [H] and the norms' weights [2 L + 1][H], then bf16
+the matrices in their order of use (`Dreamer`'s comment). The row of a token at place i is `mean[i] + dream_gain out[i]
+- dream_no_text letters`; the template's five after the text are the network's too. Width 1536 and three layers with
+heads of 128: 182 MB of VRAM.
+
+It was fitted on 17,700 passages of 72 tokens from replies (stories, scenes, explanations, code, talk; a sixth of them
+from stories about cats), to say what FLUX's text encoder says of the same tokens: the mean of its rows for them alone
+and for them after up to 160 tokens before, since a passage alone does not say who "he" is. Of 984 passages of replies
+it had not seen it explains 70% of the variance (a matrix fitted on the same, 57%). Asked for the passage a picture is
+of, out of six, a vision model found it for 71% of 154 moments of all kinds of replies, code among them, and for 97% of
+481 from new stories about cats; of those 74% had cats in them and neither people nor other furry animals (70% with the
+encoder's own rows for the tokens alone).
+
+Prose as a prompt paints a page of words, and so do these rows; `letters` is the mean row of 80 prompts for pages,
+slides and signs about a scene less that of 80 for pictures of the same scenes. Of the 154 moments 39% had lettering
+with `dream_no_text` 2, 21% with 2.5 and 8% with 3 (the passage found for 77%, 71% and 62%); setting the rows' part
+along `letters` to that of pictures without lettering did little.
+
+The last stage copies the followed sequence's rows of a step to the host after the drafter's seed (`mind_job`), into a
+ring of 256 positions (`g_mind`). A picture has 80 rows: the chat template's three, up to 72 of the sequence's last
+tokens (`dream_tokens`, the template's left out; the mean rows before the first ones), the template's five. Continuous
+pictures start from the last one with `dream_noise` percent of noise and take the newest tokens at every step but the
+last two; snapshots start from noise alone. `dream_follow` says whose, of the replies past their prompts: one to its end
+and then the newest (`stay`), the newest, or the longest; a `dream_pin` in a `set` frame (a request's id, not a setting)
+goes before it until that reply ends. One picture is made after another, whenever no request for an image waits, from
+the reply's first token to one picture after its last, within `image_share`; LoRAs in force change them too. The front
+end sends each to the browsers as a JPEG, none is kept there.
+Measured with the 35B Q4 on a 4090 and a 3090, FLUX 3 Q4 on the 4090, 256 x 256, 8 steps: a picture every 0.9 s at
+`image_share` 25 and 0.4 s at 50, one stream at 154 and 144 tok/s (medians) instead of 162; 512 x 512: every 2.2
+and 1.1 s.
+
 The package is as the others (2.6): `manifest.txt` the transformer, `encoder.manifest.txt`, `vae.manifest.txt`, the
 encoder's tokenizer and chat template. Its recipe has `image`, `encoder` and `vae` sources instead of `text`.
 
@@ -684,15 +722,16 @@ memory, read through NVML (`rt/gpus.h`); a `CUDA_VISIBLE_DEVICES` in the environ
 The engine's devices are in that order, the pipeline's; settings, logs, lane names and the UI have the GPUs' numbers
 (`gpu_no`, `rt/core.h`), and the timeline's rows stay in the pipeline's order.
 
-Sizing at startup: free VRAM per GPU, less `reserve_mib`, capped by `vram_limit_mib` and `expert_mib`; dense
-weights, workspaces and state first; the expert cache gets the rest. `reserve_mib` is by default what the CUDA graphs of
-the GPU's layers may take (`waves` x (32 + 0.36 x `graphs` x layers) MiB; QFN, whose graphs have branches, 0.5 and for an MTP
-chain on the last GPU `waves` x (40 + 12 x `mtp_depth` x (`mtp_chain_streams` - 1)), the streams up to 8; they grew by at
-most 88% of it) and 128 MiB, or
-1 GiB where a display is attached. With an image model on one of the language model's GPUs a set `reserve_mib` is
-raised to that where it is less: one chosen while the model left room to spare is too small once the image model fills
-the GPU. What is left to auto of `context`, `slots` and `kv_pages` follows from whether the whole model fits
-(`size_state` in `rt/main.cpp`), always with 1 GiB to spare on every GPU:
+Sizing at startup: free VRAM per GPU, less `reserve_mib`, capped by `vram_limit_mib` and `expert_mib`; dense weights,
+workspaces and state first; the expert cache gets the rest. `reserve_mib` is by default what the CUDA graphs of the
+GPU's layers may take (`waves` x (32 + 0.36 x `graphs` x layers) MiB; QFN, whose graphs have branches, 0.5 and for an
+MTP chain on the last GPU `waves` x (40 + 12 x `mtp_depth` x (`mtp_chain_streams` - 1)), the streams up to 8; they
+grew by at most 88% of it) and 128 MiB, or 2048 where a display is attached: 1 GiB for the driver and the kernels, and
+1 GiB that stays free for other programs (TUNING.md 3.3); 1024 where the whole model fits, which leaves room to spare.
+With an image model on one of the language model's GPUs a set `reserve_mib` is raised to that where it is less: one
+chosen while the model left room to spare is too small once the image model fills the GPU. What is left to auto of
+`context`, `slots` and `kv_pages` follows from whether the whole model fits (`size_state` in `rt/main.cpp`), always
+with 1 GiB to spare on every GPU:
 
 - **It fits** (a dense model and Inkling must): the longest context of 256K, 192K, 128K, 96K, 64K, 48K and 32K tokens
   (at most the native one) whose pages fit beside 4 slots, 8 from 96K and 16 from 192K; then up to 64 slots while each
@@ -1031,9 +1070,13 @@ tokens.
   pinned category, the span), expert cache miss heatmap (a mixture of experts' only: a row per layer, a column per step of a
   wave, so it stands still while nothing runs; black when every expert the step used was in VRAM, else a black body's
   colors by how many missed, red to bluish white, on a log scale; hidden with the upload policies, whose misses send no
-  marks), KV page table (the first 1024 pages, widened while higher ones are in use or kept); these three roll up to
-  their headers, and "full width" hides them; streams (token bands or 80x25 consoles, and the images being made: their
-  steps and a thumbnail of each picture that goes to the client, its previews and the finished one, which stays 15 s),
+  marks), KV page table (the first 1024 pages, widened while higher ones are in use or kept), In mind (2.8;
+  `ui/dream.js`: the newest picture beside its settings, with a projection loaded; also in the status panel, rolled up
+  until there is one (what is missing, with other models, is inside); a click opens it over the page, where it stays
+  while newer ones come and the arrows lead through the last 100, each with the words it was painted at); these roll up
+  to their headers, and "full width" hides the two on the right; streams (an eye in each row: whose mind the pictures
+  show, a click keeps them there; token bands or 80x25 consoles, and the images being made: their steps and a thumbnail
+  of each picture that goes to the client, its previews and the finished one, which stays 15 s),
   the status panel (tokens / s over the last second, or half of it after a jump; the speed record is the highest that
   showed, kept in the browser until Reset), Memory page (bars; redrawn once a
   second, and when a memory report arrives), Model (what is loaded, why it stopped or what waits for a restart; the
@@ -1046,13 +1089,15 @@ tokens.
   links only; pictures come straight from its server); updates), Tensors (tensor viewer), Chat (below), Settings (the
   machine's and
   the server's, section 10). While settings wait for a restart, or the engine stopped, the header has Restart engine
-  on every page; it also has Test query (`/test`: a story of 600 tokens), Test prefill (`{"prefill":true}`: up to 32K
-  tokens of this file, which no cache has or keeps, for one token, or 30 s of it) and Test image (`{"image":true}`: a
-  512 x 512 cat, its coat, scene and style drawn by lot). During startup the conductor keeps the telemetry going while
-  a helper thread runs the long phases (`expert_preload_all`'s reads, a span per expert on the IO rows; building the
-  stages), so the timeline moves. Telemetry arrives batched over `/ws?batch=1`; a browser that connects gets the
-  latest machine metrics, hello, memory report, stats and settings, in that order (the metrics are sampled only while
-  a browser watches, so they can be the oldest).
+  on every page; it also has Loop story (`/test` with `{"stories":true}`, or false: stories about cats back to back,
+  each in another of the scenes in `fe/src/stories.txt`, run by the front end until it is turned off, whichever pages
+  are open), Test query (a story of 600 tokens), Test prefill (`{"prefill":true}`: up to 32K tokens of this file, which
+  no cache has or keeps, for one token, or 30 s of it) and Test image (`{"image":true}`: a 512 x 512 cat, its coat,
+  scene and style drawn by lot). During startup the conductor keeps the telemetry going while a helper thread runs the
+  long phases (`expert_preload_all`'s reads, a span per expert on the IO rows; building the stages), so the timeline
+  moves. Telemetry arrives batched over `/ws?batch=1`; a browser that connects gets the latest machine metrics, hello,
+  memory report, stats and settings, in that order (the metrics are sampled only while a browser watches, so they can be
+  the oldest).
 - **Chat page** (`ui/chat.js`, `ui/markdown.js`): a conversation with the loaded model over `/v1/chat/completions`
   (streamed; Stop drops the request, which cancels it), for quick questions and to see that a model works. Each chat
   has its own system prompt, reasoning effort and temperature. Attachments, by the button, pasting or dropping: PNG,

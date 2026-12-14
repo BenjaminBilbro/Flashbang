@@ -79,8 +79,9 @@ struct Config {
             "headroom");
         add("reserve_mib", "", "drain", "Hardware", "list", "",
             "VRAM excluded from startup arenas per GPU, MiB; CUDA graphs, driver allocations and the display consume this headroom "
-            "(empty: auto, what the graphs of the GPU's layers may take and 128 MiB, or 1 GiB where a display is attached; with an "
-            "image model beside the language model at least that)");
+            "(empty: auto, what the graphs of the GPU's layers may take and 128 MiB, or 2048 where a display is attached (1024 if "
+            "the whole model fits, with room to spare), so that 1 GiB stays free for other programs; with an image model beside "
+            "the language model at least that)");
         add("expert_mib", "", "drain", "Hardware", "list", "", "cap on the GPU expert cache per GPU, MiB (0 or empty: no cap)");
         add("workers", "0", "restart", "Hardware", "int", "",
             "CPU compute workers (-1: half the physical cores; 0: one per physical core, or every logical CPU with worker_affinity none; "
@@ -217,6 +218,28 @@ struct Config {
             "the GPU the image model runs on; it need not be one of gpus (-1: the one of them with the most SMs)");
         add("image_share", "25", "live", "Image generation", "int", "",
             "percent of its GPU's time an image gets while the language model runs there (1 to 100); alone it gets all of it");
+        add("dream", "off", "live", "Image generation", "choice", "off,continuous,snapshots",
+            "pictures of what the language model has in mind while it replies, of one reply at a time, with dream_map: one picture "
+            "that goes on changing (continuous) or a new one each time (snapshots); on the image model's GPU, within image_share");
+        add("dream_follow", "stay", "live", "Image generation", "choice", "stay,newest,longest",
+            "which reply dream follows, of those past their prompts: one to its end, then the newest (stay), always "
+            "the newest, or the one with the most tokens; a stream chosen on the Dashboard goes first");
+        add("dream_size", "256", "live", "Image generation", "choice", "256,384,512,768,1024",
+            "dream's pictures, pixels a side (image_max_mp at most)");
+        add("dream_steps", "8", "live", "Image generation", "int", "", "denoising steps of a dream picture (1 to 50)");
+        add("dream_noise", "98", "live", "Image generation", "int", "",
+            "dream continuous: the noise the last picture gets before it is painted on, percent: less changes less (1 to 100)");
+        add("dream_seed", "new", "live", "Image generation", "choice", "new,same",
+            "dream's noise: new for each picture, or the same for all of a reply's, so that only the model's state changes them");
+        add("dream_gain", "1.5", "live", "Image generation", "str", "",
+            "how far the model's state moves a dream picture from the average one (0 to 5)");
+        add("dream_tokens", "72", "live", "Image generation", "int", "", "a dream picture's tokens: the reply's last ones (1 to 72)");
+        add("dream_no_text", "2.5", "live", "Image generation", "str", "",
+            "how far dream's pictures are pushed away from lettering, which the model's state otherwise mostly becomes (0 to 5; 0: not "
+            "at all)");
+        add("dream_map", "", "restart", "Image generation", "str", "",
+            "the projection for dream: a file fitted for this language model with dflash and this image model (empty: none); as much "
+            "VRAM as the file on the image model's GPU");
         add("image_max_mp", "1.6", "restart", "Image generation", "str", "",
             "the largest image, in megapixels of 1024 x 1024 (0.25 to 4): its workspace takes about 800 MiB of VRAM a megapixel");
         add("image_loras", "", "restart", "Image generation", "str", "",

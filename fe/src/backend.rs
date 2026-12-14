@@ -5,7 +5,7 @@ use crate::{
     vision::Picture,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{ImageBuffer, Rgb, codecs::jpeg::JpegEncoder, imageops};
+use image::{ExtendedColorType, ImageBuffer, Rgb, codecs::jpeg::JpegEncoder, imageops};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -74,6 +74,7 @@ pub struct State {
     sent_waiting: Vec<Value>,
     requests: HashMap<u32, mpsc::UnboundedSender<Token>>,
     canvases: HashMap<u32, Canvas>,
+    dream: Vec<u8>, // the parts so far of a frame of what the model has in mind
     browsers: HashMap<u32, Browser>,
     pub recording: Option<Recording>,
     pub missed: u64,
@@ -110,6 +111,21 @@ pub struct Think {
 }
 
 impl State {
+    // a part of a frame of what the language model has in mind (rt/dream.h; an answer about an image, state 5, its id the
+    // sequence's): id, the tokens it had run, width, height and the picture, once it is whole
+    fn dreamt(&mut self, body: &[u8]) -> Option<(u32, u32, u32, u32, Vec<u8>)> {
+        let (head, part) = body.split_at_checked(32)?;
+        let word = |i: usize| u32::from_le_bytes(head[4 * i..4 * i + 4].try_into().unwrap());
+        if word(1) != 5 {
+            return None;
+        }
+        if word(7) == 0 {
+            self.dream.clear();
+        }
+        self.dream.extend_from_slice(part);
+        (self.dream.len() == word(6) as usize).then(|| (word(0), word(2), word(4), word(5), std::mem::take(&mut self.dream)))
+    }
+
     // a part of an answer about an image (rt/imager.h): id, state, steps done, steps, width, height, the picture's bytes,
     // the part's offset, then its bytes
     fn picture(&mut self, body: &[u8]) {
@@ -166,6 +182,7 @@ pub struct Backend {
     pub state: Mutex<State>,
     next_id: AtomicU32,
     next_browser: AtomicU32,
+    pub stories: Mutex<Option<tokio::task::JoinHandle<()>>>, // Loop story, while it is on
 }
 
 impl Backend {
@@ -302,6 +319,16 @@ impl Backend {
             return;
         }
         if record.kind == ipc::PICTURE {
+            if let Some((id, at, w, h, rgb)) = state.dreamt(&record.body) {
+                let watched = !state.browsers.is_empty();
+                drop(state);
+                let mut jpeg = Vec::new();
+                if watched && JpegEncoder::new_with_quality(&mut jpeg, 88).encode(&rgb, w, h, ExtendedColorType::Rgb8).is_ok() {
+                    let frame = Record::json(ipc::DRAW, &json!({"dream":id, "at":at, "w":w, "jpeg":STANDARD.encode(jpeg)}));
+                    Self::broadcast(&mut self.lock(), &frame);
+                }
+                return;
+            }
             state.picture(&record.body);
             return;
         }

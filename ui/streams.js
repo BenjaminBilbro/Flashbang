@@ -7,7 +7,7 @@
 import { st, waveName, waveColor } from "./state.js";
 import { Terminal, TerminalRenderer, terminalView } from "./terminal.js";
 
-const KEEP = 90, LINGER = 4000, PICTURE = 15000;   // ms a finished stream and a finished picture stay
+const KEEP = 90, RECENT = 400, LINGER = 4000, PICTURE = 15000;   // ms a finished stream and a finished picture stay
 const REASON = { 1: "stop", 2: "length", 3: "cancelled", 4: "context full", 5: "engine disconnected" };
 
 const el = (tag, cls, text) => {
@@ -57,11 +57,12 @@ function icon(row, state, frac, reason) {
     : state === "parked" ? "parked in host memory at a page boundary, waiting for its turn" : state;
 }
 
-export function streams(host, sub, modes) {
+// pin(id): have the pictures of what the model has in mind (ui/dream.js) follow stream id (0: as set)
+export function streams(host, sub, modes, pin) {
   const rows = new Map();   // request id -> row
   const images = new Map();   // request id -> an image's row
   let waiting = new Map();  // request id -> [id, prompt tokens, max new]: submitted to the front end, no slot yet
-  let mode = "tokens", renderer, selected;
+  let mode = "tokens", renderer, selected, seen = 0, pinned = 0;
   const observer = new IntersectionObserver((entries) => {
     for (const e of entries) e.target.stream.visible = e.isIntersecting;
   });
@@ -138,23 +139,59 @@ export function streams(host, sub, modes) {
     if (r) return r;
     const d = el("div", "srow"), ic = el("span", "sicon"), wave = el("span", "swave"), name = el("span", "sid", `#${id}`),
       where = el("span", "swhere"), phase = el("span", "sphase"), bar = el("span", "sbar"), fill = el("i"), counts = el("span", "scount"),
-      rate = el("span", "srate"), tail = el("div", "tail");
+      rate = el("span", "srate"), tail = el("div", "tail"), eye = el("button", "seye");
     bar.append(fill);
+    const s = svg("svg", { width: 16, height: 16, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": 1.4, "aria-hidden": "true" });
+    s.append(svg("path", { d: "M1.5 8S4 3.8 8 3.8 14.5 8 14.5 8 12 12.2 8 12.2 1.5 8 1.5 8z" }), svg("circle", { cx: 8, cy: 8, r: 2 }));
+    eye.append(s);
+    eye.onclick = () => {
+      pin(pinned = pinned === id ? 0 : id);
+      eyes();
+    };
     const ph = el("span", "sph");
     ph.append(phase, bar);
-    d.append(ic, wave, name, where, ph, counts, rate, tail);
-    r = { id, d, icon: ic, wave, where, phase, bar, fill, counts, rate, tail, n: 0, ended: 0, reason: 0, last: 0, iconKey: "", w: -1, litKey: "",
+    d.append(ic, wave, name, where, ph, counts, rate, eye, tail);
+    r = { id, d, eye, recent: [], icon: ic, wave, where, phase, bar, fill, counts, rate, tail, n: 0, ended: 0, reason: 0, last: 0, iconKey: "", w: -1, litKey: "",
       terminal: new Terminal(), started: performance.now() };
     rows.set(id, r);
     host.append(d);
     if (mode === "console") preview(r);
+    eyes();
     return r;
+  }
+
+  // the streams' eyes: lit for the one the pictures are of, framed for the one chosen
+  function eyes() {
+    for (const r of rows.values()) {
+      const on = r.id === seen, held = r.id === pinned;
+      r.eye.classList.toggle("on", on);
+      r.eye.classList.toggle("pinned", held);
+      r.eye.setAttribute("aria-pressed", String(held));
+      r.eye.title = held ? "The pictures show what this stream has in mind, until it ends: click to let them go on" :
+        on ? "The pictures show what this stream has in mind now: click to keep them here" : "Show what this stream has in mind";
+      r.eye.setAttribute("aria-label", r.eye.title);
+    }
+  }
+
+  function followed(id) {
+    if (id === seen) return;
+    seen = id;
+    eyes();
+  }
+
+  // the text of a stream's last n tokens before its token `at`
+  function words(id, at, n) {
+    const r = rows.get(id), q = st.seqs.get(id) || r?.q;
+    if (!r || !q) return "";
+    const end = r.recent.length - Math.max(0, q.prompt + q.gen - at);
+    return r.recent.slice(Math.max(0, end - n), Math.max(0, end)).join("");
   }
 
   function text(id, pieces) {
     const r = row(id), now = performance.now();
     for (const p of pieces) {
       r.terminal.write(p);
+      r.recent.push(p);
       const t = el("span", `tk${r.n++ & 1 ? " o" : ""} new`);
       t.until = now + 1600;
       if (p === "") {
@@ -166,6 +203,7 @@ export function streams(host, sub, modes) {
       } else t.textContent = p.replace(/\n/g, "↵").replace(/\t/g, "⇥");
       r.tail.append(t);
     }
+    r.recent.splice(0, r.recent.length - RECENT);
     while (r.tail.childElementCount > KEEP)
       r.tail.firstElementChild.remove();
     r.last = now;
@@ -226,6 +264,7 @@ export function streams(host, sub, modes) {
   function sync(tails) { for (const [id, pieces] of Object.entries(tails || {})) {
     const r = row(+id);
     r.tail.replaceChildren();
+    r.recent.length = 0;
     r.terminal.clear();
     r.replayed = true;
     text(+id, pieces);
@@ -236,6 +275,7 @@ export function streams(host, sub, modes) {
   // twice a second: the columns, from the sequences the backend reported
   function update() {
     const now = performance.now();
+    host.classList.toggle("mind", !!st.hello?.dream);
     for (const q of st.seqs.values())
       row(q.id);
     let live = 0;
@@ -257,6 +297,7 @@ export function streams(host, sub, modes) {
         if (r.preview) observer.unobserve(r.preview);
         r.d.remove();
         rows.delete(r.id);
+        if (pinned === r.id) pinned = 0;
         continue;
       }
       const state = r.ended ? "done" : q.phase === "queued" ? "queued" : q.phase === "parked" ? "parked" : q.phase === "decode" ? "decode"
@@ -324,5 +365,5 @@ export function streams(host, sub, modes) {
     if (selected && !rows.has(selected.id)) renderer.draw(selected.terminal, [screen]);
   }
 
-  return { text, end, sync, queued, draw, update, frame, reset };
+  return { text, end, sync, queued, draw, update, frame, reset, words, followed };
 }

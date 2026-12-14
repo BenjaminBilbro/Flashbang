@@ -14,6 +14,7 @@ import { modelsView } from "./models.js";
 import { lorasView } from "./loras.js";
 import { speedTest } from "./speed.js";
 import { chatView } from "./chat.js";
+import { dreams as minds } from "./dream.js";
 
 const F_HELLO = 1, F_EVENTS = 2, F_STATS = 3, F_MEM = 4, F_STEP = 5, F_SEQ = 6, F_CONFIG = 7, F_HEAP = 16, F_SYS = 20, F_SYNC = 21, F_TEXT = 22, F_DRAW = 23, F_LORAS = 24;
 const $ = (id) => document.getElementById(id), tipOf = (cv) => cv.parentElement.querySelector(".tip");
@@ -30,13 +31,15 @@ const tl = timeline($("tl"), tipOf($("tl")), () => layout());
 const sp = strip($("strip"), tipOf($("strip")), $("strip-legend"), $("strip-sub"));
 const hm = heatmap($("heat"), tipOf($("heat")));
 const km = kvmap($("pt"), tipOf($("pt")));
-const sv = streams($("streams"), $("streams-sub"), $("stream-modes"));
+const sv = streams($("streams"), $("streams-sub"), $("stream-modes"),
+  (id) => fetch("/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dream_pin: String(id) }) }));
 const mem = memory();
 const model = tensorView($("tensor-view"));
 const models = modelsView($("language-section"), $("image-section"));
 const loras = lorasView($("loras"));
 const speed = speedTest();
 const chat = chatView($("chat-view"));
+const mindPanel = el("div"), dreams = minds(mindPanel, $("mind-card"), { words: sv.words, followed: sv.followed });
 const sets = settings();
 const legend = () => $("legend").replaceChildren(...FAMILIES.filter((f) => f.id !== "image" || st.hello?.image).map((f) => {   // again after a hello: the model names a family
   const s = el("span"), i = el("i");
@@ -82,6 +85,7 @@ function onFrame(buf, offset) {
     hist.length = recent.length = rate = 0;
     resetLoad();
     sv.reset();
+    dreams.hello();
     setPause(false);
     hm.hello();
     heatCard();
@@ -102,6 +106,7 @@ function onFrame(buf, offset) {
     st.sys = json();
     st.helloOf ??= st.sys.engine?.model;
     conn();
+    looping(!!st.sys.stories);
     sets.engine();
   } else if (type === F_STEP) onStep(json());
   else if (type === F_SEQ) onSeq(json());
@@ -120,6 +125,7 @@ function onFrame(buf, offset) {
     const j = json();
     policy = j.items.find((s) => s.key === "expert_policy")?.value;
     sets.set(j);
+    dreams.config(j.items);
     heatCard();
   } else if (type === F_TEXT) {
     const j = json();
@@ -129,8 +135,11 @@ function onFrame(buf, offset) {
     for (const [id, r] of Object.entries(j.end))
       sv.end(+id, r);
     if (j.queued) sv.queued(j.queued);
-  } else if (type === F_DRAW) sv.draw(json());
-  else if (type === F_LORAS) loras.loaded();
+  } else if (type === F_DRAW) {
+    const j = json();
+    if (j.dream) dreams.show(j);
+    else sv.draw(j);
+  } else if (type === F_LORAS) loras.loaded();
   else if (type === F_EVENTS && st.rows.length) onEvents(dv, n);
 }
 
@@ -326,14 +335,18 @@ $("panelbtn").onclick = () => setSide("panel", !document.body.classList.contains
 
 const dash = document.querySelector(".dash");
 const side = () => !dash.classList.contains("wide-tl");   // the right column shown
-const open = (id) => side() && !$(id).closest(".card").matches(".folded, [hidden]");   // a card of it unrolled
+const open = (id) => (id !== "pt" || side()) && !$(id).closest(".card").matches(".folded, [hidden]");   // a card unrolled
 
 function layout() {
   if (page() !== "dashboard" && location.hash) return;
   tl.layout();
   tl.draw();
-  if (open("strip")) { sp.resize(parseFloat($("tl").style.height) * 2 / 9); sp.draw(); }
   if (open("heat")) { hm.resize(); hm.draw(); }
+  if (open("strip")) {   // beside the heatmap as tall as it
+    const beside = open("heat") && !window.matchMedia("(max-width: 1000px)").matches ? $("heat").offsetHeight - $("strip-legend").offsetHeight - 8 : 0;
+    sp.resize(Math.max(parseFloat($("tl").style.height) * 2 / 9, beside));
+    sp.draw();
+  }
   if (open("pt")) { km.resize(); km.draw(performance.now()); }
 }
 
@@ -405,10 +418,19 @@ $("tlwide").onclick = () => setWide(side());
 async function test(what) {
   const r = await fetch("/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(what) }).then((x) => x.json()).catch(() => ({ error: { message: "The front end did not answer" } }));
   if (r.error) sets.say(st.sys?.engine?.status === "loading" ? "The model is still loading" : r.error.message);
+  return r;
 }
 $("test").onclick = () => test({});
 $("test-prefill").onclick = () => test({ prefill: true });
 $("test-image").onclick = () => test({ image: true });
+function looping(on) {
+  $("loop").classList.toggle("on", on);
+  $("loop").setAttribute("aria-pressed", String(on));
+}
+$("loop").onclick = async () => {
+  const r = await test({ stories: !$("loop").classList.contains("on") });
+  if (!r.error) looping(r.stories);
+};
 
 // the UI font (this browser only), on the Settings page
 const FONTS = [["Verdana", "Verdana, sans-serif"], ["System", 'system-ui, -apple-system, "Segoe UI", sans-serif'],
@@ -456,14 +478,14 @@ function rows(pairs) {
 
 // the panel's numbers are drawn anew four times a second, its buttons stay: a click on one replaced between the press and the
 // release would be lost
-const hero = el("div", "hero"), speeds = el("div"), record = el("div", "record"), more = el("div"), forget = el("button", "", "Reset");
+const hero = el("div", "hero"), speeds = el("div"), record = el("div", "record"), more = el("div"), machine = el("div"), forget = el("button", "", "Reset");
 forget.title = "Forget the speed record";
 forget.onclick = () => {
   best = null;
   localStorage.removeItem("fb.record");
   showRate();
 };
-$("panel").append(el("div", "ph", "Throughput"), hero, el("div", "hero-l", "tokens generated / s"), speeds, record, more, speed.element);
+$("panel").append(el("div", "ph", "Throughput"), hero, el("div", "hero-l", "tokens generated / s"), speeds, record, more, mindPanel, machine, speed.element);
 showRate();
 
 function showRate() {
@@ -499,6 +521,7 @@ function panel() {
   (s.graphs || []).forEach((g, d) => {
     if (g.blocked) out.push(el("div", "warn", `GPU${gpuOf(h, d)}: no VRAM left for CUDA graphs, ${g.direct} kernel launches without one; slow. Raise its reserve_mib or lower its vram_limit_mib.`));
   });
+  more.replaceChildren(...out.splice(0));
   out.push(el("div", "ph", "GPUs"));
   (y ? y.gpus : []).forEach((g, i) => {
     const d = el("div", "dev"), name = el("div", "name");
@@ -519,7 +542,7 @@ function panel() {
     out.push(d);
   }
   speed.render();
-  more.replaceChildren(...out);
+  machine.replaceChildren(...out);
 }
 
 function tables() {
