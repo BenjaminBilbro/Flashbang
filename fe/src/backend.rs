@@ -727,9 +727,9 @@ impl Backend {
         Ok(Drawing { id, receiver, backend: self.clone(), session: session.clone() })
     }
 
-    // an image's picture so far, small, to the dashboards
+    // an image's picture so far to the dashboards, no larger than they show it
     pub fn show(&self, id: u32, rgb: &[u8], w: u32, h: u32) {
-        const SIDE: u32 = 384;
+        const SIDE: u32 = 1024;
         if !self.watched() {
             return;
         }

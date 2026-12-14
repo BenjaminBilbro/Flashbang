@@ -32,6 +32,7 @@ struct ModelInfo {
     int image_pad;   // the tokenizer's <|image_pad|>: an image's tokens in a prompt
     // its own defaults, "key value; ..": over the engine's, under the file's and its section's (rt/config.h)
     const char* defaults = "";
+    const char* was = "";   // the stem of an older release's packages: they run until an update replaces them
 };
 
 // The engine code that runs an image model

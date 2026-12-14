@@ -1,6 +1,6 @@
 // The image model's LoRAs, on the Model page under its packages: the files here, each with a switch, a strength, its trigger
-// words and what Civitai says of it; under them Civitai's search, which lists only LoRAs for the model, as a list or with
-// their pictures, and downloads them. The front end keeps the set and gives it to the engine (/loras, fe/src/loras.rs). What
+// words and what Civitai says of it; under them Civitai's, only those for the model: the most downloaded ones, then what is
+// searched for, as a list or with their pictures, with a button that downloads each. The front end keeps the set and gives it to the engine (/loras, fe/src/loras.rs). What
 // comes from Civitai is shown as text and the few tags below, its pictures straight from its server.
 import { st } from "./state.js";
 
@@ -162,24 +162,24 @@ export function lorasView(host) {
       number.onchange = () => set(number.value === "" ? null : Math.max(-10, Math.min(10, +number.value)));
       mix.append(slider, number);
     }
-    r.append(toggle, name, mix);
+    const gone = button("Delete", () => confirm(`Delete ${f.file}?`) && act({ action: "delete", file: f.file }), "lora-gone");
+    gone.setAttribute("aria-label", `Delete ${label}`);
+    r.append(toggle, name, mix, gone);
     if (open.has(f.file)) r.append(details(f));
     return r;
   }
 
   function details(f) {
-    const box = el("div", "lora-open"), known = open.get(f.file), acts = el("div", "lora-acts");
+    const box = el("div", "lora-open"), known = open.get(f.file);
     if (known) box.append(about(known, known.versions[0], true));
     else if (f.info) box.append(el("div", "hint", "Reading…"));
     box.append(el("div", "lora-facts", `${f.file} · ${mb(f.size)}`));
     if (!f.info)
-      acts.append(button("Look it up on Civitai", async (e) => {
+      box.append(button("Look it up on Civitai", async (e) => {
         e.target.disabled = true;
         e.target.textContent = "Looking…";
         if (await act({ action: "look_up", file: f.file })) read(f.file);
-      }));
-    acts.append(button("Delete", () => confirm(`Delete ${f.file}?`) && act({ action: "delete", file: f.file })));
-    box.append(acts);
+      }, "lora-look"));
     return box;
   }
 
@@ -248,7 +248,7 @@ export function lorasView(host) {
 
   function head() {
     const h = el("div", "card-h"), form = el("form", "lora-search");
-    h.append(el("h2", "", "Get LoRAs"), el("span", "sub", "from Civitai, only those for FLUX 3 Klein"));
+    h.append(el("h2", "", "Get LoRAs"), el("span", "sub", "from Civitai, only those for FLUX 3 Klein, the most downloaded first"));
     Object.assign(words0, { type: "search", placeholder: "Keywords", maxLength: 200 });
     words0.setAttribute("aria-label", "Search Civitai for LoRAs");
     form.onsubmit = (e) => { e.preventDefault(); search(); };
@@ -322,8 +322,9 @@ export function lorasView(host) {
     title.setAttribute("aria-expanded", "false");
     const shot = el("div", "lora-shot"), facts = el("div", "lora-facts");
     const fill = () => {
-      shot.replaceChildren(...(list(v.pictures).length ? [picture(...list(v.pictures))] : [el("span", "", nsfw() ? "no picture" : "no picture for everyone")]));
-      facts.textContent = [m.creator && `by ${m.creator}`, `${count(v.downloads)} downloads`, v.size && mb(v.size)].filter(Boolean).join(" · ");
+      const shots = [...list(v.pictures), ...list(m.pictures)];
+      shot.replaceChildren(shots.length ? picture(...shots) : el("span", "", nsfw() ? "no picture" : "no picture for everyone"));
+      facts.textContent = [m.creator && `by ${m.creator}`, `${count(m.downloads)} downloads`, v.size && mb(v.size)].filter(Boolean).join(" · ");
       if ([m.name, ...list(m.tags), ...list(v.words)].some((s) => EDITS.test(s))) {
         const s = el("span", "lora-edit", "edits pictures");
         s.title = "It seems made to change a picture you give it, which Flashbang does not do: it may do nothing here.";
@@ -397,5 +398,10 @@ export function lorasView(host) {
     draw();
   }
 
-  return { render, loaded: () => render(true) };
+  // the most downloaded ones, once, when an image model is here
+  function start() {
+    if (query === null && (st.sys?.engine?.models || []).some((m) => m.image && m.available)) search();
+  }
+
+  return { render, start, loaded: () => render(true) };
 }

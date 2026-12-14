@@ -754,7 +754,7 @@ struct Model {
     }
 
     // layer l's routing of T tokens (from the GPU): the misses' rows by expert
-    void routing(Moe& mo, int l, int T, int workers) {
+    void routing(Moe& mo, int l, int T, int workers, bool tail) {
         const int* rid = hids + l * a2();
         const int* rpos = hpos + l * a2();
         const float* rwts = hwts + l * a2();
@@ -771,6 +771,9 @@ struct Model {
         xc->n_hit += hit;
         xc->n_all += T * TOPK;
         xc->recent(l, rid, T * TOPK, T);
+        if (tail && xc->skip_tail(mo.rows, rid, rpos, rwts, T, TOPK))
+            memset(hyr, 0, (size_t)T * D * 4);
+
         const int nd = (int)xc->dram.size();
         for (int d = 0; d < nd; d++) {
             mo.u0.push_back((int)mo.used.size());
@@ -1250,7 +1253,7 @@ struct Pipe {
                     int nw = 0;
                     for (CpuLane* c : m->xc->lane)
                         nw += c->workers;
-                    cpu_sum = cpu_experts(s, m, mo, l, T, to_cpu, [=] { m->routing(*mo, l, T, nw); });
+                    cpu_sum = cpu_experts(s, m, mo, l, T, to_cpu, [=] { m->routing(*mo, l, T, nw, m->xc->tail && !s->prefill); });
                 }
 
                 if (!m->xc->L[l].ex.empty()) {

@@ -119,30 +119,33 @@
     },
     {
       "key": "dsf-q2",
-      "file": "DeepSeek-V4.1-Flash-1017-Q2.flashbang.zip",
-      "url": "https://huggingface.co/StuartRiffle/DeepSeek-V4.1-Flash-1017-Flashbang/resolve/d8772299b1d68bc36f243eb98e91dfa9be5dc52b/DeepSeek-V4.1-Flash-1017-Q2.flashbang.zip",
-      "size": 255044033723,
-      "sha256": "1590160a383e618ed6a902cc1f45609e9161d0b49cb2ba1a244254bcbea7e519",
-      "core": 144416580936,
-      "source": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS"
+      "file": "DeepSeek-V4.1-Flash-Q2.flashbang.zip",
+      "url": "https://huggingface.co/StuartRiffle/DeepSeek-V4.1-Flash-Flashbang/resolve/1299b90be4aa50e34aa57598c5e63af0041fd503/DeepSeek-V4.1-Flash-Q2.flashbang.zip",
+      "size": 255201019369,
+      "sha256": "17c1ebe7be3a19292276ba0a78674cfb8784a27e59e5b7166f02fe3f5e054ff3",
+      "core": 144573867336,
+      "source": "AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+      "release": "DeepSeek-V4.1-Flash-1214"
     },
     {
       "key": "dsf-q3",
-      "file": "DeepSeek-V4.1-Flash-1017-Q3.flashbang.zip",
-      "url": "https://huggingface.co/StuartRiffle/DeepSeek-V4.1-Flash-1017-Flashbang/resolve/b068ed5e7d73e19553ce9cfd90d61fa1f0939e3e/DeepSeek-V4.1-Flash-1017-Q3.flashbang.zip",
-      "size": 429840475965,
-      "sha256": "b42c7e36f5b2ddee77587ef7a1178042e4d9b4999a58b1675e83ba026a2be9a7",
-      "core": 268523834696,
-      "source": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF DeepSeek-V4.1-Flash-1017-UD-IQ3_S"
+      "file": "DeepSeek-V4.1-Flash-Q3.flashbang.zip",
+      "url": "https://huggingface.co/StuartRiffle/DeepSeek-V4.1-Flash-Flashbang/resolve/f71eaf63d74def0dccf9ca3a541e80743bca1203/DeepSeek-V4.1-Flash-Q3.flashbang.zip",
+      "size": 381513967828,
+      "sha256": "b0259e129193aed92a56517a3bd87a0bb55d794f80d0df21a51c68bc9ea2f0cb",
+      "core": 270887134536,
+      "source": "AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF DeepSeek-V4.1-Flash-1214-AD-Q3_K",
+      "release": "DeepSeek-V4.1-Flash-1214"
     },
     {
       "key": "dsf-q4",
-      "file": "DeepSeek-V4.1-Flash-1017-Q4.flashbang.zip",
-      "url": "https://huggingface.co/StuartRiffle/DeepSeek-V4.1-Flash-1017-Flashbang/resolve/ded74ffddcb4e3b0f31d21cfedf629d7dc1d43d4/DeepSeek-V4.1-Flash-1017-Q4.flashbang.zip",
-      "size": 465443803811,
-      "sha256": "a7963e0a1c5dbe80bef0bd4f0f811ff030d6692e209e3da25d51cfd02ad82ada",
-      "core": 304127157576,
-      "source": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL"
+      "file": "DeepSeek-V4.1-Flash-Q4.flashbang.zip",
+      "url": "https://huggingface.co/StuartRiffle/DeepSeek-V4.1-Flash-Flashbang/resolve/43beb04143e363a482b714a2b8bb6eaea005ca25/DeepSeek-V4.1-Flash-Q4.flashbang.zip",
+      "size": 439215483172,
+      "sha256": "b5280f62a0a1e96668b170ba952fc314248b19fb3bdaf6fba0634a70126af7a7",
+      "core": 304011650376,
+      "source": "AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF DeepSeek-V4.1-Flash-1214-AD-MXFP4",
+      "release": "DeepSeek-V4.1-Flash-1214"
     },
     {
       "key": "ink-q2",

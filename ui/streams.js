@@ -79,7 +79,26 @@ export function streams(host, sub, modes, pin) {
     if (e.target === dialog && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom)) dialog.close();
   });
 
-  function reset() { dialog.close(); selected = null; observer.disconnect(); rows.clear(); images.clear(); waiting.clear(); host.replaceChildren(); }
+  // an image's picture over the page, as it comes
+  const zoom = el("dialog", "stream-dialog pic-dialog"), zhead = el("div", "card-h"), zname = el("h2"), zclose = el("button", "right", "Close"), zimg = el("img");
+  let zoomed = null;
+  zname.id = "pic-dialog-title";
+  zoom.setAttribute("aria-labelledby", zname.id);
+  zhead.append(zname, zclose);
+  zoom.append(zhead, zimg);
+  document.body.append(zoom);
+  zclose.onclick = zimg.onclick = () => zoom.close();
+  zoom.addEventListener("close", () => { zoomed = null; });
+  zoom.addEventListener("click", (e) => { if (e.target === zoom) zoom.close(); });
+  function look(r) {
+    zoomed = r;
+    zname.textContent = `${r.img.alt} · ${r.size}`;
+    zimg.src = r.img.src;
+    zimg.alt = r.img.alt;
+    if (!zoom.open) zoom.showModal();
+  }
+
+  function reset() { dialog.close(); zoom.close(); selected = null; observer.disconnect(); rows.clear(); images.clear(); waiting.clear(); host.replaceChildren(); }
 
   function details() {
     if (!selected) return;
@@ -216,21 +235,29 @@ export function streams(host, sub, modes, pin) {
       if (!j.w) return;   // over before this page connected
       const d = el("div", "srow"), chip = el("span", "swave"), ph = el("span", "sph"), phase = el("span", "sphase"), bar = el("span", "sbar"),
         fill = el("i"), time = el("span", "srate"), pic = el("div", "spic"), frame = el("div"), img = el("img");
-      r = { d, icon: el("span", "sicon"), phase, bar, fill, time, pic, img, t0: performance.now(), ended: 0 };
+      r = { d, icon: el("span", "sicon"), phase, bar, fill, time, pic, img, size: `${j.w} × ${j.h}`, t0: performance.now(), ended: 0 };
       chip.style.background = "var(--k-image)";
       chip.title = "an image";
       img.alt = `Image #${j.id}`;
+      img.title = "Look at it larger";
+      img.tabIndex = 0;
+      img.setAttribute("role", "button");
+      img.onclick = () => look(r);
+      img.onkeydown = (k) => { if (k.key === "Enter") look(r); };
       bar.append(fill);
       ph.append(phase, bar);
       frame.append(img);
       pic.append(frame);
-      d.append(r.icon, chip, el("span", "sid", `#${j.id}`), el("span", "swhere", "image"), ph, el("span", "scount", `${j.w} × ${j.h}`), time, pic);
+      d.append(r.icon, chip, el("span", "sid", `#${j.id}`), el("span", "swhere", "image"), ph, el("span", "scount", r.size), time, pic);
       images.set(j.id, r);
       host.append(d);
     }
     if (j.done >= 0 && r.done === undefined) r.t0 = performance.now();   // its turn
     if (j.end) r.ended = performance.now();
-    if (j.jpeg) r.img.src = `data:image/jpeg;base64,${j.jpeg}`;
+    if (j.jpeg) {
+      r.img.src = `data:image/jpeg;base64,${j.jpeg}`;
+      if (zoomed === r) zimg.src = r.img.src;
+    }
     Object.assign(r, { steps: j.steps ?? r.steps, done: j.done ?? r.done, end: j.end ?? r.end });
     paint(r, performance.now());
   }

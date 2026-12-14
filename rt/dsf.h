@@ -1124,11 +1124,13 @@ struct Model {
         return mo.w[ui]->data();
     }
 
-    void routing(Moe& mo, int l, int T, int workers) { routing(xc, mo, l, TOPK, hids + l * A2, hpos + l * A2, hwts + l * A2, T, workers); }
+    void routing(Moe& mo, int l, int T, int workers, bool tail) {
+        routing(xc, mo, l, TOPK, hids + l * A2, hpos + l * A2, hwts + l * A2, T, workers, tail);
+    }
 
     // layer l's routing of T tokens, K experts each (rid, rpos, rwts: from the GPU): the misses' rows by expert
     template <class C>
-    void routing(C* c, Moe& mo, int l, int K, const int* rid, const int* rpos, const float* rwts, int T, int workers) {
+    void routing(C* c, Moe& mo, int l, int K, const int* rid, const int* rpos, const float* rwts, int T, int workers, bool tail = false) {
         constexpr int E = C::NE;
         mo.rows.resize(E);
         int hit = 0;
@@ -1143,6 +1145,9 @@ struct Model {
         c->n_hit += hit;
         c->n_all += T * K;
         c->recent(l, rid, T * K, T);
+        if (tail && c->skip_tail(mo.rows, rid, rpos, rwts, T, K))
+            memset(hyr, 0, (size_t)T * D * 4);
+
         const int nd = (int)c->dram.size();
         for (int d = 0; d < nd; d++) {
             mo.u0.push_back((int)mo.used.size());
@@ -1729,7 +1734,7 @@ struct Pipe {
                 int nw = 0;
                 for (CpuLane* c : m->xc->lane)
                     nw += c->workers;
-                cpu_sum = cpu_experts(s, m, m->xc, mo, l, T, to_cpu, [=] { m->routing(*mo, l, T, nw); }, l);
+                cpu_sum = cpu_experts(s, m, m->xc, mo, l, T, to_cpu, [=] { m->routing(*mo, l, T, nw, m->xc->tail && !s->prefill); }, l);
             }
 
             Job* gx = nullptr;

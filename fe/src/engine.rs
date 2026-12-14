@@ -23,6 +23,8 @@ pub struct Model {
     pub stem: String, // its packages' names: <stem>-<quant>.flashbang.zip in the models folder
     #[serde(default)]
     pub image: bool, // it makes images, beside a language model or alone
+    #[serde(default)]
+    pub was: String, // the stem of an older release's packages, if it has one
 }
 
 pub const QUANTS: [&str; 5] = ["Q2", "Q3", "Q4", "Q6", "Q8"];
@@ -35,21 +37,40 @@ pub struct Package {
     pub model: &'static Model,
     pub quant: &'static str,
     pub path: PathBuf,
+    pub new: PathBuf, // where an update puts it: path, unless that is the older release's package
+    pub old: Option<PathBuf>, // the older release's, installed or not
 }
 
 impl Package {
     pub fn name(&self) -> String {
         format!("{} {}", self.model.name, self.quant)
     }
+
+    pub fn outdated(&self) -> bool {
+        self.path != self.new
+    }
 }
 
+// (the older release's package stays in use until the newer one is there)
 fn package_of(model: &'static Model, quant: &'static str) -> Package {
-    Package {
-        key: format!("{}-{}", model.id, quant.to_lowercase()),
-        model,
-        quant,
-        path: crate::paths::models().join(format!("{}-{quant}.flashbang.zip", model.stem)),
+    let file = |stem: &str| crate::paths::models().join(format!("{stem}-{quant}.flashbang.zip"));
+    let (new, old) = (file(&model.stem), (!model.was.is_empty()).then(|| file(&model.was)));
+    let path = old.clone().filter(|o| o.is_file() && !new.is_file()).unwrap_or(new.clone());
+    Package { key: format!("{}-{}", model.id, quant.to_lowercase()), model, quant, path, new, old }
+}
+
+// An update downloaded and checked: the older release's package is to go (the replaced setting in desktop.json, by key)
+pub fn replaced(key: &str) {
+    if package(key).is_some_and(|p| p.key == key && p.old.is_some_and(|o| o.is_file())) {
+        let mut keys = replacing();
+        keys.retain(|k| k != key);
+        keys.push(key.to_owned());
+        let _ = crate::paths::set("replaced", json!(keys));
     }
+}
+
+fn replacing() -> Vec<String> {
+    crate::paths::setting("replaced").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
 }
 
 // Every package of every model, installed or not
@@ -125,6 +146,7 @@ pub struct Engine {
     log_at: u64,          // where the engine's output starts in engine.log
     up: bool,             // it got ready (else it stopped while starting: its last line is why)
     child: Option<Child>,
+    pub files: Vec<PathBuf>, // the packages it runs
     backend: Arc<Backend>,
 }
 
@@ -150,6 +172,7 @@ impl Engine {
             log_at: 0,
             up: false,
             child: None,
+            files: Vec::new(),
             backend,
         }
     }
@@ -425,6 +448,7 @@ impl Engine {
         match start() {
             Ok((child, memory, at)) => {
                 self.child = Some(child);
+                self.files = [&package, &image_package].into_iter().flatten().cloned().collect();
                 self.log_at = at;
                 self.up = false;
                 self.pending.clear();
@@ -445,7 +469,24 @@ impl Engine {
         Ok(())
     }
 
+    // the packages that updates replaced, deleted once the engine does not read them (again at the next check if one is in use)
+    fn tidy(&self) {
+        let keys = replacing();
+        let left: Vec<&String> = keys
+            .iter()
+            .filter(|k| {
+                let Some(p) = package(k) else { return false };
+                let Some(old) = p.old.as_ref().filter(|o| o.is_file() && !p.outdated()) else { return false };
+                self.running() && self.files.contains(old) || std::fs::remove_file(old).is_err()
+            })
+            .collect();
+        if left.len() < keys.len() {
+            let _ = crate::paths::set("replaced", if left.is_empty() { Value::Null } else { json!(left) });
+        }
+    }
+
     pub async fn check(&mut self) {
+        self.tidy();
         let exited = self
             .child
             .as_mut()

@@ -32,16 +32,17 @@ inline const ImageInfo* find_image_model(ImageArch arch, int width, int layers) 
     return nullptr;
 }
 
-// the list for the front end (flashbang --mode models): [{"id", "name", "stem"}, ...], an image model's with "image": true
+// the list for the front end (flashbang --mode models): [{"id", "name", "stem"}, ...], an image model's with "image": true, a
+// model's with "was" where it has one
 inline std::string models_json() {
     std::string j = "[";
-    auto add = [&](const auto* m, const char* more) {
+    auto add = [&](const auto* m, const std::string& more) {
         if (j.size() > 1)
             j += ",";
         j += std::string("{\"id\":\"") + m->id + "\",\"name\":\"" + m->name + "\",\"stem\":\"" + m->stem + "\"" + more + "}";
     };
     for (const ModelInfo* m : kModels)
-        add(m, "");
+        add(m, *m->was ? std::string(",\"was\":\"") + m->was + "\"" : "");
     for (const ImageInfo* m : kImageModels)
         add(m, ",\"image\":true");
 

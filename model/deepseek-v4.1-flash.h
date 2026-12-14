@@ -1,7 +1,7 @@
 #pragma once
-// DeepSeek V4.1 Flash 1017 (DSF): 552B MoE, 16B active a token, with 197B of Engram n-gram tables. Its shape is compile time:
-// rt/dsf.h sizes its buffers and kernels from it. The attention layout (compress ratios, KV / index sources) is read
-// from the package and checked against the layout below.
+// DeepSeek V4.1 Flash (DSF; the 1214 checkpoint, 1017 in the older packages): 552B MoE, 16B active a token, with 197B of
+// Engram n-gram tables. Its shape is compile time: rt/dsf.h sizes its buffers and kernels from it. The attention layout
+// (compress ratios, KV / index sources) is read from the package and checked against the layout below.
 #include "info.h"
 
 namespace dsf {
@@ -33,9 +33,10 @@ constexpr int MIX = (2 + NB) * NB;    // hyper-connection coefficients a sublaye
 inline constexpr ModelInfo deepseek41_flash = {
     .id = "dsf",
     .name = "DeepSeek V4.1 Flash",
-    .stem = "DeepSeek-V4.1-Flash-1017",
+    .stem = "DeepSeek-V4.1-Flash",
     .arch = Arch::DSF,
     .shape = { dsf::D, dsf::NL, dsf::FF, 0, dsf::AH, 1, dsf::NV },
     .image_pad = 129264,
     .defaults = "ngram_dram_mib 8192",   // a larger Engram row cache
+    .was = "DeepSeek-V4.1-Flash-1017",
 };

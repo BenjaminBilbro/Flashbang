@@ -6,7 +6,7 @@
 import { st, css, showTip, waveName } from "./state.js";
 import { gpuOf } from "./memory-plan.js";
 
-const CELL_W = 2, CELL_H = 3;   // CSS pixels
+const CELL_W = 2, CELL_H = 3;   // CSS pixels, the height at least
 const AX_W = 22;                // the left margin, with the first and the last layer's numbers
 const KEEP = 2048;              // steps kept
 const HEAT = [[1, 176, 16, 0], [4, 236, 58, 0], [11, 255, 130, 0], [32, 255, 204, 40], [90, 255, 238, 190],
@@ -76,12 +76,12 @@ export function heatmap(cv, tip) {
     dirty = true;
   }
 
-  function resize() {
+  function resize(height) {   // the layers fill it
     dpr = window.devicePixelRatio || 1;
     cw = Math.max(1, Math.round(CELL_W * dpr));
-    ch = Math.max(1, Math.round(CELL_H * dpr));
     cv.width = Math.round(cv.parentElement.clientWidth * dpr);
-    cv.height = Math.max(1, layers()) * ch;
+    cv.height = Math.round(Math.max(height, Math.max(1, layers()) * CELL_H) * dpr);
+    ch = cv.height / Math.max(1, layers());
     cv.style.height = cv.height / dpr + "px";
     dirty = true;
   }
@@ -108,7 +108,7 @@ export function heatmap(cv, tip) {
       }
       cc.putImageData(img, 0, 0);
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(cells, cv.width - n * cw, 0, n * cw, NL * ch);
+      ctx.drawImage(cells, cv.width - n * cw, 0, n * cw, cv.height);
     }
     if (mouse) point();   // the map moved under it
   }

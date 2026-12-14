@@ -225,11 +225,7 @@ export function chatView(host) {
     saveSwitch.classList.toggle("on", history.enabled);
     saveSwitch.setAttribute("aria-checked", String(history.enabled));
     where.replaceChildren();
-    if (!history.enabled) {
-      listBox.replaceChildren(el("div", "chat-off", "History is off: a chat lasts as long as this page, and New chat ends it. " +
-        "Turn on Save chats to keep each one as a JSON file, its images and files inside."));
-      return;
-    }
+    if (!history.enabled) return listBox.replaceChildren();
     const folder = el("code", "", history.dir);
     folder.title = history.dir;
     where.append("Saved in ", folder, " · ");
@@ -705,7 +701,7 @@ export function chatView(host) {
       const box = el("div", "chat-empty"), e = engine();
       box.append(el("b", "", talks() ? `Chat with ${nameOf(e.model)}` : draws() ? `Draw with ${nameOf(e.image)}` : "Nothing to chat with yet"));
       if (!ready()) box.append(...notReady());
-      else if (draws()) box.append(talks() ? `It can draw: ask for a picture, ${nameOf(e.image)} makes it.` : "Each message is drawn as it is written; a language model loaded beside it would write the prompts.");
+      else if (draws()) box.append(talks() ? `Images from ${nameOf(e.image)}` : "Each message is drawn as it is written; a language model loaded beside it would write the prompts.");
       log.replaceChildren(box);
     } else log.replaceChildren(...chat.messages.map(view));
     log.scrollTop = stick ? log.scrollHeight : top;

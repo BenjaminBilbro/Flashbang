@@ -38,17 +38,17 @@ const ICON = {   // 16 x 16 strokes, like the navigation's
 
 const $ = (id) => document.getElementById(id);
 
-// what starts the app with these settings (for cmd, PowerShell and sh: a value with a comma or a space in quotes); all: those
-// at their default too
-export function commandLine({ command, serving }, models, items, all) {
+// the arguments that start the app with these settings (for cmd, PowerShell and sh: a value with a comma or a space in
+// quotes); all: those at their default too
+export function commandLine({ args, serving }, models, items, all) {
   const q = (s) => (/^[\w.\\/:+-]+$/.test(s) ? s : `"${s}"`);
   const flags = items.filter((it) => !["model", "image_model", "image_loras", "ipc"].includes(it.key) && it.value !== "" && (all || it.value !== it.default));
-  return [...command.map(q), ...models.filter(Boolean).flatMap((m) => ["--model", m]), "--port", serving, ...(flags.length ? ["--"] : []),
+  return [...args.map(q), ...models.filter(Boolean).flatMap((m) => ["--model", m]), "--port", serving, ...(flags.length ? ["--"] : []),
     ...flags.flatMap((it) => [`--${it.key.replace(/_/g, "-")}`, q(it.value)])].join(" ");
 }
 
 export function settings() {
-  let cfg = null, editing = false, msgTimer = 0, web = null, dirs = null, allFlags = true;   // web: /server's reply; dirs: /catalog's
+  let cfg = null, editing = false, msgTimer = 0, web = null, dirs = null, allFlags = false;   // web: /server's reply; dirs: /catalog's
   const custom = new Set();   // keys switched to Custom here, kept so even while their value equals the default
   const item = (k) => cfg.items.find((s) => s.key === k);
   const val = (k) => item(k)?.value;
@@ -137,8 +137,9 @@ export function settings() {
     return box;
   }
 
-  const plain = (label, control, help) => {   // a row of the front end's
+  const plain = (label, key, control, help) => {   // a row of the front end's
     const r = el("div", "setrow"), lab = el("div", "setl"), ctl = el("div", "setc");
+    lab.title = `${key} in desktop.json`;
     lab.append(el("div", "setk", label), el("div", "seth", help));
     ctl.append(control);
     r.append(lab, ctl);
@@ -175,23 +176,23 @@ export function settings() {
       return i;
     };
     return card("Server", "globe", [
-      plain("Port", ports, s.flag ? `This run serves on ${s.serving}, set by --port; a change here is saved for when the app starts without it.`
+      plain("Port", "port", ports, s.flag ? `This run serves on ${s.serving}, set by --port; a change here is saved for when the app starts without it.`
         : `The API (http://127.0.0.1:${s.serving}/v1 for coding clients) and this dashboard. A change moves both at once: requests in flight finish on the old port, this page follows, and clients need the new address. Default: 11434.`),
-      plain("Model alias", alias("model_alias", "Model alias"), `A second name /v1/models lists for the loaded language model, whichever it is (now ${s.model || "none: no model loaded"}), ` +
+      plain("Model alias", "model_alias", alias("model_alias", "Model alias"), `A second name /v1/models lists for the loaded language model, whichever it is (now ${s.model || "none: no model loaded"}), ` +
         "so a client set up with it keeps working when the model changes. Requests go to the loaded model whatever name they give. Empty: no alias. Default: local-model."),
-      plain("Image model alias", alias("image_alias", "Image model alias"), `The same for the loaded image model (now ${s.image || "none: no image model loaded"}). Empty: no alias. Default: local-diffusion.`),
-      plain("Load models at start", auto, "Starts with the language model and the image model that were loaded when Flashbang last ran; one unloaded by hand is not loaded again. " +
+      plain("Image model alias", "image_alias", alias("image_alias", "Image model alias"), `The same for the loaded image model (now ${s.image || "none: no image model loaded"}). Empty: no alias. Default: local-diffusion.`),
+      plain("Load models at start", "auto_load", auto, "Starts with the language model and the image model that were loaded when Flashbang last ran; one unloaded by hand is not loaded again. " +
         "Off: it starts without a model, until one is loaded on the Model page. With --model on the command line only what that names is loaded. Default: off."),
     ]);
   }
 
   function storageCard() {
     const s = web, history = flip(s.chat_history, "Chat history", () => server({ chat_history: !s.chat_history })), rows = [];
-    if (dirs) rows.push(plain("Model packages", folder(dirs.models_dir, dirs.models_default, (dir) => folders({ key: "models_dir", dir })),
+    if (dirs) rows.push(plain("Model packages", "models_dir", folder(dirs.models_dir, dirs.models_default, (dir) => folders({ key: "models_dir", dir })),
       `${fmtBytes(dirs.free)} free. Packages already in the old folder stay there when this changes; move them over to keep them.`));
-    rows.push(plain("Chat history", history, "Saves every chat on the Chat page as a JSON file, its images and files inside, to resume or delete there. " +
+    rows.push(plain("Chat history", "chat_history", history, "Saves every chat on the Chat page as a JSON file, its images and files inside, to resume or delete there. " +
       "Off: a chat lasts as long as the page. Default: off."));
-    if (s.chat_history) rows.push(plain("Chat folder", folder(s.chats_dir, s.chats_default, (dir) => server({ chats_dir: dir })),
+    if (s.chat_history) rows.push(plain("Chat folder", "chats_dir", folder(s.chats_dir, s.chats_default, (dir) => server({ chats_dir: dir })),
       "One JSON file per chat; chats already in the old folder stay there. Default: chats in the data folder."));
     return card("Storage", "folder", rows);
   }
@@ -207,8 +208,8 @@ export function settings() {
       copy.textContent = "Copied";
       setTimeout(() => (copy.textContent = "Copy to clipboard"), 1500);
     };
-    bar.append(copy, seg({ value: allFlags ? "all" : "changed" }, [["all", "Every option"], ["changed", "Only those changed"]], (v) => { allFlags = v === "all"; render(); }));
-    c.append(el("div", "seth", "Starts Flashbang with the settings shown here and on the Model page, and the loaded models. A flag holds for that run, over the " +
+    bar.append(copy, seg({ value: allFlags ? "all" : "changed" }, [["changed", "Only those changed"], ["all", "Every option"]], (v) => { allFlags = v === "all"; render(); }));
+    c.append(el("div", "seth", "The arguments that start Flashbang with the settings shown here and on the Model page, and the loaded models. A flag holds for that run, over the " +
       "file, for whichever model is loaded. Quit the running app first: a second one only brings up the first. The aliases, the folders and the " +
       "chat history have no flags; they are in desktop.json."), text, bar);
     return c;
@@ -484,9 +485,11 @@ export function settings() {
           () => (h().dflash || val("dflash") === "1") && val("mtp") === "1"],
         ["vision", "Image input", toggle, "Loads the vision encoder (about 1 GiB of VRAM), so chat requests can carry images."],
       ]],
-      ["Refusals", "chat", [
+      ["Hacks", "more", [
         ["abliterated", "Refusal override", (it) => (ready() && !h().abliteration ? el("span", "set-now", "not in this package: download it again") : toggle(it)),
           "Takes the direction that makes the model refuse out of what its layers write, with a community abliteration in the package: it answers most of what the stock model declines, and has no built-in guardrails. Its other answers change little. Switches at once, without a reload."],
+        ["tail_skip", "Tail skip", toggle,
+          "Leaves out an expert that is not in VRAM where every token of a step gives it one of its lowest weights (the last 3 of Qwen 3.8 Flash Next's 10 experts a token, the last 2 of the others'), instead of waiting for the CPU: faster the more the GPUs miss, no difference with every expert on them. An expert in VRAM is always used, and prompts are read with all of them. THIS CHANGES THE ANSWERS AND MAY DEGRADE QUALITY.", () => experts()],
       ]],
       ["RAM", "experts", [
         ["expert_dram_mib", "Experts in RAM", (it) => {
@@ -508,8 +511,8 @@ export function settings() {
         "Where the image model runs; the language model need not use that GPU. Auto: the fastest of the language model's GPUs. What it takes there the language model gives up, first of its context and streams: a GPU with room to spare leaves it more, and is slower."],
       ["image_share", "Share beside replies", (it) => auto(it, { min: 5, max: 100, step: 5, cur: +it.default, fmt: (n) => `${n}% of its GPU` }),
         "Of its GPU's time while replies run there too: more finishes an image sooner and slows the replies more. Alone it takes all of it. Auto: 25%."],
-      ["dream", "Residual view", (it) => seg(it, [["off", "Off"], ["continuous", "Continuous"], ["snapshots", "Snapshots"]]),
-        "Experimental: pictures of the language model's internal state while it replies, rather than of its words: one that goes on changing, or a new one each time. Residual view in the status panel says what it needs; the rest of its settings are on the Dashboard.",
+      ["dream", "Residual view", toggle,
+        "EXPERIMENTAL: pictures of the language model's internal state while it replies, rather than of its words. Residual view in the status panel says what it needs; the rest of its settings are on the Dashboard.",
         () => !!engine().model?.startsWith("35b-")],
       ["image_max_mp", "Largest picture", (it) => auto(it, { vals: [0.25, 0.5, 1, 1.6, 2, 3, 4], cur: +it.default, fmt: (n) => `${n} MP · ${Math.floor(Math.sqrt(n) * 64) * 16}²` }),
         "In megapixels of 1024 × 1024; its workspace takes about 800 MiB of VRAM a megapixel. Auto: 1.6, for 1536 × 1024."],

@@ -28,6 +28,8 @@ pub struct Entry {
     pub sha256: String,
     pub core: u64,      // the weights that want RAM or VRAM for full speed (QFN's: without its n-gram table)
     pub source: String, // the GGUF it repackages
+    #[serde(default)]
+    pub release: String, // the checkpoint it is of
 }
 
 #[derive(Deserialize)]
@@ -191,6 +193,9 @@ impl Downloads {
         if e.url.is_empty() {
             bail!("{key} is not published yet");
         }
+        if let Some(old) = engine::package(key).and_then(|p| p.old) {
+            remove_parts(&old); // of the older release: not to be finished
+        }
         self.file(e, crate::paths::models(), Site { agent: "flashbang", auth: None })
     }
 
@@ -226,7 +231,11 @@ impl Downloads {
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build();
             match runtime.map_err(anyhow::Error::from).and_then(|r| r.block_on(download(&job, &e, &dir, site))) {
-                Ok(installed) => job.set(if installed { "done" } else { "cancelled" }),
+                Ok(true) => {
+                    engine::replaced(&e.key);
+                    job.set("done");
+                }
+                Ok(false) => job.set("cancelled"),
                 Err(error) => job.set(format!("{error:#}")),
             }
         });
@@ -237,6 +246,11 @@ impl Downloads {
         if let Some(j) = self.job(key) {
             j.cancel.store(true, Ordering::Relaxed);
         }
+    }
+
+    // its partial file discarded: nothing to resume
+    pub fn forget(&self, key: &str) {
+        self.jobs.lock().unwrap().retain(|k, j| k != key || matches!(j.state().as_str(), "downloading" | "verifying"));
     }
 }
 
@@ -444,8 +458,9 @@ async fn fetch(client: &reqwest::Client, cdn: &Cdn, file: &File, start: u64, end
     Ok(())
 }
 
-// the catalog with each package's state here, for the dashboard's Model page and the status window
-pub fn status(downloads: &Downloads, loaded: &[Option<String>]) -> Value {
+// the catalog with each package's state here, for the dashboard's Model page and the status window (running: the files the
+// engine has open)
+pub fn status(downloads: &Downloads, loaded: &[Option<String>], running: &[PathBuf]) -> Value {
     let dir = crate::paths::models();
     let (ram, vram) = machine();
     let rec = recommend().map(|e| e.key.clone());
@@ -455,11 +470,18 @@ pub fn status(downloads: &Downloads, loaded: &[Option<String>]) -> Value {
             let e = entry(&p.key);
             let job = downloads.job(&p.key);
             let installed = p.path.is_file();
-            let partial = std::fs::metadata(dir.join(format!("{}.part", p.path.file_name().unwrap().to_string_lossy()))).is_ok();
+            let loaded = loaded.iter().flatten().any(|k| *k == p.key);
+            let partial = [Some(&p.new), p.old.as_ref()].into_iter().flatten().any(|f| part(f, "").exists());
+            let published = e.is_some_and(|e| !e.url.is_empty());
+            // the older release's package is installed, or still runs beside the newer one
+            let outdated = p.outdated() && published;
+            let replaced = loaded && !p.outdated() && p.old.as_ref().is_some_and(|o| running.contains(o));
+            let size = if p.outdated() { std::fs::metadata(&p.path).ok().map(|m| m.len()) } else { e.map(|e| e.size) };
             json!({"key":p.key, "model":p.model.id, "model_name":p.model.name, "quant":p.quant, "name":p.name(), "image":p.model.image,
-                "file":p.path.file_name().map(|f| f.to_string_lossy().into_owned()), "installed":installed, "loaded":loaded.iter().flatten().any(|k| *k == p.key),
-                "size":e.map(|e| e.size), "core":e.map(|e| e.core), "source":e.map(|e| e.source.clone()),
-                "published":e.is_some_and(|e| !e.url.is_empty()), "fits":e.map(fits), "moe":moe(&p.key), "recommended":rec.as_deref() == Some(p.key.as_str()),
+                "file":p.path.file_name().map(|f| f.to_string_lossy().into_owned()), "installed":installed, "loaded":loaded,
+                "size":size, "core":e.map(|e| e.core), "source":e.filter(|_| !p.outdated()).map(|e| e.source.clone()),
+                "outdated":outdated, "replaced":replaced, "release":e.map(|e| e.release.clone()), "new_size":e.map(|e| e.size),
+                "published":published, "fits":e.map(fits), "moe":moe(&p.key), "recommended":rec.as_deref() == Some(p.key.as_str()),
                 "partial":partial && job.is_none(),
                 "job":job.map(|j| j.json())})
         })
@@ -476,15 +498,32 @@ pub fn status(downloads: &Downloads, loaded: &[Option<String>]) -> Value {
         "ram":ram, "vram":vram, "recommended":rec, "packages":list, "residual_views":views})
 }
 
-// a package out of the models folder (and its partial download)
-pub fn delete(key: &str) -> anyhow::Result<PathBuf> {
-    let p = engine::package(key).filter(|p| p.key == key).with_context(|| format!("unknown package {key}"))?;
-    let name = p.path.file_name().unwrap().to_string_lossy().into_owned();
-    for f in [format!("{name}.part"), format!("{name}.part.json")] {
-        let _ = std::fs::remove_file(p.path.with_file_name(f));
+// a package's partial download, or its record
+fn part(file: &Path, more: &str) -> PathBuf {
+    file.with_file_name(format!("{}.part{more}", file.file_name().unwrap().to_string_lossy()))
+}
+
+fn remove_parts(file: &Path) {
+    for more in ["", ".json"] {
+        let _ = std::fs::remove_file(part(file, more));
     }
+}
+
+// a package's partial download out of the models folder
+pub fn discard(key: &str) -> anyhow::Result<engine::Package> {
+    let p = engine::package(key).filter(|p| p.key == key).with_context(|| format!("unknown package {key}"))?;
+    remove_parts(&p.new);
+    if let Some(old) = &p.old {
+        remove_parts(old);
+    }
+    Ok(p)
+}
+
+// the package too
+pub fn delete(key: &str) -> anyhow::Result<()> {
+    let p = discard(key)?;
     if p.path.is_file() {
         std::fs::remove_file(&p.path)?;
     }
-    Ok(p.path)
+    Ok(())
 }

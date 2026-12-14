@@ -150,13 +150,14 @@ async fn engine_post(State(app): State<Arc<App>>, request: JsonBody) -> Result<J
     select(app.clone(), change).await?;
     Ok(Json(app.engine.lock().await.state()))
 }
-// the model packages: the catalog with their state here; a download started or cancelled, a package deleted
+// the model packages: the catalog with their state here; a download started, cancelled or its partial file discarded, a
+// package deleted
 async fn catalog_get(State(app): State<Arc<App>>) -> Json<Value> {
-    let loaded = {
+    let (loaded, files) = {
         let engine = app.engine.lock().await;
-        [engine.model.clone(), engine.image.clone()]
+        ([engine.model.clone(), engine.image.clone()], if engine.running() { engine.files.clone() } else { Vec::new() })
     };
-    let mut status = crate::catalog::status(&app.downloads, &loaded);
+    let mut status = crate::catalog::status(&app.downloads, &loaded, &files);
     status["version"] = json!(crate::update::VERSION);
     status["update"] = json!(crate::update::available().map(|r| r.version));
     Json(status)
@@ -175,6 +176,11 @@ async fn catalog_post(State(app): State<Arc<App>>, request: JsonBody) -> Result<
     match request["action"].as_str() {
         Some("download") => app.downloads.start(key).map_err(|e| ApiError::bad(format!("{e:#}"), "key"))?,
         Some("cancel") => app.downloads.cancel(key),
+        Some("discard") => {
+            app.downloads.cancel(key);
+            crate::catalog::discard(key).map_err(|e| ApiError::bad(format!("{e:#}"), "key"))?;
+            app.downloads.forget(key);
+        }
         Some("delete") => {
             let engine = app.engine.lock().await;
             if [&engine.model, &engine.image].iter().any(|k| k.as_deref() == Some(key)) {
@@ -183,8 +189,9 @@ async fn catalog_post(State(app): State<Arc<App>>, request: JsonBody) -> Result<
             drop(engine);
             app.downloads.cancel(key);
             crate::catalog::delete(key).map_err(|e| ApiError::bad(format!("{e:#}"), "key"))?;
+            app.downloads.forget(key);
         }
-        _ => return Err(ApiError::bad("Expected action download, cancel or delete", "action")),
+        _ => return Err(ApiError::bad("Expected action download, cancel, discard or delete", "action")),
     }
     Ok(catalog_get(State(app)).await)
 }
@@ -248,15 +255,11 @@ async fn server_get(State(app): State<Arc<App>>) -> Json<Value> {
     let image = session.as_ref().and_then(|s| s.image.as_ref()).map(|(name, _)| name);
     let [model_alias, image_alias] = crate::paths::ALIASES.map(|a| crate::paths::alias(a).unwrap_or_default());
     let config = app.engine.lock().await.config.clone();
-    let mut command = vec![std::env::current_exe().unwrap_or_default()]; // what starts this app again
-    let mut args = std::env::args_os().skip_while(|a| a != "--root");
-    if let (Some(flag), Some(root)) = (args.next(), args.next()) {
-        command.extend([flag.into(), root.into()]);
-    }
+    let mut args: Vec<std::path::PathBuf> = std::env::args_os().skip_while(|a| a != "--root").take(2).map(Into::into).collect(); // where its files are
     if config != crate::paths::data().join("flashbang.yaml") {
-        command.extend(["--config".into(), config]);
+        args.extend(["--config".into(), config]);
     }
-    Json(json!({"command":command, "port":crate::paths::port(), "serving":app.port.load(Ordering::Relaxed), "flag":app.port_flag,
+    Json(json!({"args":args, "port":crate::paths::port(), "serving":app.port.load(Ordering::Relaxed), "flag":app.port_flag,
         "model_alias":model_alias, "image_alias":image_alias, "model":model, "image":image,
         "auto_load":crate::paths::setting("auto_load") == Some(json!(true)), "chat_history":crate::chats::enabled(),
         "chats_dir":crate::chats::dir(), "chats_default":crate::paths::setting("chats_dir").is_none()}))
@@ -1380,79 +1383,20 @@ async fn test_query(State(app): State<Arc<App>>, request: JsonBody) -> Result<Js
         }
         return Ok(Json(json!({"stories":on})));
     }
-    let (session, _) = app.backend.ready()?;
-    let number = app.test_number.fetch_add(1, Ordering::Relaxed);
-    let ideas = [
-        "a cat who runs a tiny bakery",
-        "a lighthouse keeper's cat",
-        "a cat who learns to sail",
-        "a cat detective in Paris",
-        "a cat living on a space station",
-        "a cat and a very old tortoise",
-        "a cat who collects buttons",
-        "a cat orchestra",
-        "a cat who is afraid of mice",
-        "a cat mayor of a small town",
-        "a cat who writes letters",
-        "a cat at the opera",
-        "a dog who guards a library",
-        "a fox who repairs clocks",
-        "an owl who teaches night school",
-        "a goat on a mountain railway",
-        "a heron who runs a ferry",
-        "a badger who bakes bread for the whole valley",
-        "two rabbits who open a hotel",
-        "a hedgehog postmaster",
-        "a crow who keeps a museum of lost things",
-        "a bear who tends a lighthouse garden",
-        "a mouse who sails a walnut shell",
-        "an otter who forecasts the weather",
-    ];
-    let system = format!(
-        concat!(
-            "You are a storyteller. Tell long, rambling, cheerful stories with many small digressions, ",
-            "named side characters, food, weather and the sounds of the place. Write plain paragraphs: no lists, no headings, ",
-            "no morals at the end. Let the story wander from one place to the next, and come back to where it started only ",
-            "at the very end, when everyone sits down to supper. Ideas to draw on: {}."
-        ),
-        ideas.join("; ")
-    );
-    let messages = json!([
-        {"role":"system", "content":system},
-        {"role":"user", "content":"Tell me a long story."}
-    ]);
-    // Inkling's template ends before the model's turn, whose header the model writes itself: an opening without one is
-    // text outside any message, which it answers with babble. GLM's opens the reasoning: an opening ends it first.
-    let inkling = session.tokens.kind == vision::Kind::Inkling;
-    let glm = session.tokens.kind == vision::Kind::Glm;
+    let (session, meta) = app.backend.ready()?;
+    let queries: Vec<_> = include_str!("queries.txt").lines().collect(); // the most tokens, and what to ask
+    let (maximum, ask) = queries[app.test_number.fetch_add(1, Ordering::Relaxed) % queries.len()].split_once(' ').unwrap_or_default();
     let prompt = session
         .tokens
-        .render(messages, plain(&session))
+        .render(json!([{"role":"user", "content":ask}]), plain(&session))
         .map_err(|e| ApiError::bad(e.to_string(), ""))?;
-    let mut ids = session
-        .tokens
-        .encode(&prompt)
-        .map_err(|e| ApiError::bad(e.to_string(), ""))?;
-    if number > 0 {
-        let opening = format!(
-            "{}Once upon a time, there was {}.",
-            if inkling { "<|message_model|><|content_text|>" } else if glm { "</think>" } else { "" },
-            ideas[(number + 1) % ideas.len()]
-        );
-        // Keep the base prompt's tokens intact so later clicks reuse its snapshot.
-        ids.extend(
-            session
-                .tokens
-                .encode(&opening)
-                .map_err(|e| ApiError::bad(e.to_string(), ""))?,
-        );
-    }
+    let ids = session.tokens.encode(&prompt).map_err(|e| ApiError::bad(e.to_string(), ""))?;
     let sampling = Sampling::parse(&json!({"temperature":0.8}), session.tokens.vocab, &Value::Null)?;
     let mut generation = app.backend.submit(
         &session,
         Submit {
             ids: &ids,
-            maximum: 600,
+            maximum: (meta["ctx"].as_u64().unwrap_or(0) as usize / 2).min(maximum.parse().unwrap_or(600)),
             sampling: &sampling,
             stops: &session.tokens.eos.iter().copied().collect::<Vec<_>>(),
             pictures: &[],

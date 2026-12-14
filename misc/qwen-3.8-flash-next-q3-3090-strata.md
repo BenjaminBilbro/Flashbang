@@ -1,9 +1,64 @@
 # Qwen 3.8 Flash Next Q3 on one RTX 3090: Flashbang against Strata
 
-The data behind `qwen-3.8-flash-next-q3-3090-strata-prose.png` and `-code.png`: Flashbang and Strata on the same GGUF (ISTA-DASLab's
-GSQ-RCO IQ3_S) on one RTX 3090, 1 to 16 concurrent streams, without drafting on either side, and each engine's drafters beside
-that. Measured on 2026-12-11 with Flashbang at f3ee75d (between 0.10.1 and 0.11.0, whose engine adds only the patch packages)
-and Strata 0.2.29 (Control 0.1.78, engine 0.1.73).
+Flashbang and Strata on the same GGUF (ISTA-DASLab's GSQ-RCO IQ3_S) on one RTX 3090, without drafting on either side. The charts
+are the runs of 2026-12-14: Flashbang 0.14.0 and Strata 0.2.29 (Control 0.1.78, engine 0.1.73) on writing tasks of many kinds, 1 to
+8 streams, the most that Strata decodes at once on one GPU. Below them the runs of 2026-12-11: near-identical stories, code with
+longer prompts, long prompts, 16 streams, and each engine's drafters.
+
+Where each stands: Strata decodes faster at 1 and 2 streams (1.6 times) and at 4 (1.16 times); start to finish it leads by 1.4 times
+at 1 and 2 streams, the two are level at 4, and at 8 Flashbang is ahead by 18% (decoding by 3%). On these short prompts a reply of
+Flashbang's starts sooner at every load: in half the time at 1, 4 and 8 streams, 11% sooner at 2. That turns with the prompt's
+length, between 160 and 330 tokens: at 2.2K Strata starts after 2.4 s against 4.3 s, and at 32K after 12.7 against 82.9 (below).
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="qwen-3.8-flash-next-q3-3090-strata-start-to-finish-dark.png"><img src="qwen-3.8-flash-next-q3-3090-strata-start-to-finish.png" alt="Tokens a second for all streams, start to finish"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="qwen-3.8-flash-next-q3-3090-strata-first-token-dark.png"><img src="qwen-3.8-flash-next-q3-3090-strata-first-token.png" alt="Seconds to the first token by streams"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="qwen-3.8-flash-next-q3-3090-strata-decoding-dark.png"><img src="qwen-3.8-flash-next-q3-3090-strata-decoding.png" alt="Tokens a second while every stream decodes"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="qwen-3.8-flash-next-q3-3090-strata-prompt-length-dark.png"><img src="qwen-3.8-flash-next-q3-3090-strata-prompt-length.png" alt="Seconds to the first token by prompt length"></picture>
+
+## Writing tasks, 2026-12-14
+
+Tokens a second for all streams, the mean of the rounds (6 at one stream, 4 otherwise); the first token is the median of a round's
+streams, averaged over the rounds. Start to finish: all tokens over the time from the requests to the last reply's end, prompt
+processing included. While decoding: from the last stream's first token to the first full reply's end. 48 tasks (letters, essays,
+scenes, reports, explanations) of about 45 prompt tokens, 512 generated:
+
+| streams | Flashbang, start to finish | Strata, start to finish | Flashbang, while decoding | Strata, while decoding | Flashbang, first token | Strata, first token |
+|---|---|---|---|---|---|---|
+| 1 | 41.9 | **60.4** | 43.5 | **67.4** | **0.5 s** | 0.9 s |
+| 2 | 51.0 | **73.7** | 54.6 | **86.3** | **1.4 s** | 1.6 s |
+| 4 | 87.1 | **88.7** | 94.3 | **109.0** | **1.2 s** | 2.8 s |
+| 8 | **106.2** | 90.1 | **113.2** | 110.0 | **2.4 s** | 4.9 s |
+
+The time to the first token of one prompt of source code at a time, the mean of 4:
+
+| prompt tokens | 73 | 101 | 160 | 327 | 631 | 1,273 | 2,217 |
+|---|---|---|---|---|---|---|---|
+| Flashbang | **0.92 s** | **0.87 s** | **1.01 s** | 1.50 s | 1.90 s | 2.72 s | 4.32 s |
+| Strata | 1.12 s | 1.09 s | 1.17 s | **1.35 s** | **1.63 s** | **1.94 s** | **2.41 s** |
+
+Strata copies the experts a prompt needs and the GPU lacks to it, once per chunk of up to 32K tokens: a cost that hardly grows with
+the prompt. Flashbang's CPU computes them, in steps of 256 tokens that several streams' prompts share: little work for a short
+prompt, much for a long one.
+
+Flashbang at 16 streams (a slot each) gained nothing over 8 on these tasks: 104 tok/s start to finish and 111 while decoding, the
+first token after 3.9 s, measured beside other programs' work. Strata answers 8 and queues the rest.
+
+The setup, settings and warm-up are those below, both engines at below normal priority. A round counts only if the machine's other
+programs used fewer than 2 of its 32 logical CPUs meanwhile; 5 of 97 did not and ran again after the others. Every round, tok/s:
+
+| streams | Flashbang, start to finish | Strata, start to finish | Flashbang, while decoding | Strata, while decoding |
+|---|---|---|---|---|
+| 1 | 37.5, 43.0, 42.5, 40.5, 40.5, 47.5 | 55.6, 61.4, 61.0, 61.5, 59.2, 63.5 | 38.7, 44.5, 44.1, 41.8, 41.9, 49.7 | 61.9, 68.7, 68.0, 68.1, 66.3, 71.6 |
+| 2 | 43.4, 51.4, 56.3, 53.0 | 68.3, 74.5, 77.8, 74.3 | 47.0, 55.0, 60.2, 56.2 | 79.7, 87.4, 90.3, 88.0 |
+| 4 | 80.6, 90.3, 88.1, 89.4 | 82.8, 93.9, 88.1, 90.0 | 87.2, 97.9, 95.2, 96.7 | 101.8, 116.1, 107.4, 110.6 |
+| 8 | 107.9, 113.8, 106.6, 96.3 | 91.2, 96.3, 92.3, 80.7 | 115.2, 121.8, 114.2, 101.8 | 115.1, 118.1, 110.8, 96.0 |
+
+# The runs of 2026-12-11
+
+Flashbang at f3ee75d (between 0.10.1 and 0.11.0, whose engine adds only the patch packages) and the same Strata.
 
 Where each stands: Strata is faster for one stream (prose 1.3 times, code 1.7, without drafting; 1.45 and 2.0 with each engine's
 best drafter) and reads prompts 4.8 to 6.5 times as fast, so it leads on long prompts at every load. Flashbang is level at 2 and
@@ -15,7 +70,7 @@ against 22.5 s.
 
 Tokens a second for all streams, the mean of the rounds (4 at one stream, 3 otherwise); the first token is the median of a round's
 streams, averaged over the rounds. Start to finish: all tokens over the time from the requests to the last reply's end, prompt
-processing included (the charts). While decoding: from the last stream's first token to the first full reply's end.
+processing included. While decoding: from the last stream's first token to the first full reply's end.
 
 Prose (stories, about 60 prompt tokens):
 

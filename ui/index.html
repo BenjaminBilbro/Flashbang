@@ -63,7 +63,7 @@ header.top { position: sticky; top: 0; z-index: 30; display: flex; align-items: 
 .pill.down { color: var(--warning); border-color: rgba(250, 178, 25, 0.45); }
 .pill.live::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--good); box-shadow: 0 0 6px var(--good); vertical-align: 1px; }
 #conn { min-width: 0; overflow: hidden; text-overflow: ellipsis; }   /* what gives way in a narrow window */
-header.top > button, #running { flex: none; white-space: nowrap; }
+header.top > button { flex: none; white-space: nowrap; }
 .spacer { flex: 1; }
 #topmsg { color: var(--text-muted); max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -225,9 +225,9 @@ pre { background: var(--surface-3); border: 1px solid var(--border); border-radi
 .mind-f { display: grid; place-items: center; position: relative; width: 100%; aspect-ratio: 1; padding: 0; background: #000; border-radius: 8px; overflow: hidden; cursor: zoom-in; }
 .mind-f:disabled { cursor: default; opacity: 1; }
 .mind-f span { padding: 0 14%; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
-.mind-f img { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity 0.6s; }
+.mind-f img { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity; }
 .mind-f img.in { opacity: 1; }
-.mind { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 4fr); gap: 4px 14px; align-items: start; }
+.mind { display: grid; grid-template-columns: minmax(0, 1fr) minmax(134px, 40%); gap: 4px 14px; align-items: start; }
 .mind-c { display: flex; flex-direction: column; gap: 7px; min-width: 0; font-size: 12px; }
 .mind-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1px 8px; color: var(--text-secondary); }
 .mind-row.none { display: none; }
@@ -244,7 +244,7 @@ pre { background: var(--surface-3); border: 1px solid var(--border); border-radi
 .mind-dialog > .hint { margin: 6px 58px 0; }
 .spic { grid-column: 2 / -1; margin: 4px 0; }   /* an image's picture */
 .spic.none { display: none; }
-.spic img { display: block; max-width: 100%; max-height: 120px; border-radius: 4px; }
+.spic img { display: block; max-width: 100%; max-height: 120px; border-radius: 4px; cursor: zoom-in; }
 .console-mode .spic { display: block; grid-column: 1 / -1; margin: 4px 0 0; padding: 4px; background: #000; border: 1px solid var(--border); border-radius: 4px; }
 .console-mode .spic div { aspect-ratio: 720 / 400; }
 .console-mode .spic img { width: 100%; height: 100%; max-height: none; object-fit: contain; border-radius: 0; }
@@ -252,6 +252,8 @@ pre { background: var(--surface-3); border: 1px solid var(--border); border-radi
 .stream-dialog { width: min(1000px, calc(100vw - 32px)); max-width: none; max-height: calc(100vh - 32px);
   box-sizing: border-box; padding: 18px; border: 1px solid var(--border); border-radius: 12px;
   background: var(--surface-1); color: var(--text-primary); box-shadow: 0 16px 80px #0009; }
+.pic-dialog { width: fit-content; max-width: calc(100vw - 32px); }
+.pic-dialog img { display: block; min-width: min(512px, calc(100vw - 80px)); max-width: calc(100vw - 80px); max-height: calc(100vh - 120px); object-fit: contain; border-radius: 6px; cursor: zoom-out; }
 .stream-dialog::backdrop { background: #0009; }
 .stream-dialog .readout { margin-top: 16px; }
 .terminal-large { overflow-x: auto; }
@@ -305,7 +307,7 @@ button.primary { background: var(--accent); color: #fff; border-color: var(--acc
 #image-config { margin-top: 14px; }
 #loras { container-type: inline-size; }
 #loras > .card { margin-top: 14px; }
-.lora { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(150px, 260px); gap: 6px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
+.lora { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(150px, 260px) auto; gap: 6px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
 #loras .mdl-lead, #loras .hint:not(:empty) { margin-bottom: 10px; }
 .lora-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
 .lora-more { border: 0; background: none; padding: 0 0 0 16px; text-indent: -16px; text-align: left; overflow-wrap: anywhere; }
@@ -320,7 +322,7 @@ button.primary { background: var(--accent); color: #fff; border-color: var(--acc
 .lora-words button { padding: 1px 8px; font-size: 12px; border-radius: 999px; }
 .lora-words button.copied { color: #4ade80; border-color: #4ade80; }
 .lora-open { grid-column: 1 / -1; padding: 4px 0 4px 14px; }
-.lora-acts { display: flex; gap: 8px; margin-top: 8px; }
+.lora-look { margin-top: 8px; }
 .lora-load { display: grid; grid-template-columns: minmax(0, 1fr) minmax(60px, 160px) 130px auto; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
 .lora-load span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lora-room { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; padding: 8px 10px; border: 1px solid var(--warning); border-radius: 8px; }
@@ -356,7 +358,7 @@ button.primary { background: var(--accent); color: #fff; border-color: var(--acc
 .lora-key form { display: flex; gap: 8px; margin-top: 6px; }
 .lora-key input { flex: 1; max-width: 360px; }
 .lora-key > button { margin-left: 10px; }
-@container (max-width: 560px) { .lora { grid-template-columns: auto minmax(0, 1fr); } .lora-mix { grid-column: 1 / -1; } .lora-load { grid-template-columns: minmax(0, 1fr) auto; } }
+@container (max-width: 560px) { .lora { grid-template-columns: auto minmax(0, 1fr) auto; } .lora-mix { grid-column: 1 / -1; order: 1; } .lora-open { order: 2; } .lora-load { grid-template-columns: minmax(0, 1fr) auto; } }
 .setcard { break-inside: avoid; margin-bottom: 14px; padding: 12px 16px 6px; container-type: inline-size; }
 .setcard > .card-h { margin-bottom: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
 .setcard > .card-h svg { color: var(--cyan); flex: none; }
@@ -452,6 +454,7 @@ input[type=range] { width: 100%; padding: 0; border: 0; background: none; accent
 .mdl-cell.live { border: 1px solid #6aa8ff; box-shadow: 0 0 10px rgba(106, 168, 255, 0.45); }
 .mdl-cell.sel { border: 1px solid var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 10px var(--accent-glow); }
 .mdl-cell.live { background: #22396b; color: var(--text-primary); }   /* loaded: its background brighter */
+.mdl-cell.old, .mdl-swatch.old { background: rgba(244, 114, 182, 0.2); border: 1px solid #f472b6; }   /* an older release's package */
 .mdl-ct { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; white-space: nowrap; }
 .mdl-ct b { font-size: 14px; }
 .mdl-ct .mdl-sz { margin-left: auto; }
@@ -464,6 +467,7 @@ input[type=range] { width: 100%; padding: 0; border: 0; background: none; accent
 .mdl-cs.live { color: #facc15; }
 .mdl-cs.part { color: #f0b04a; }
 .mdl-cs.err { color: #f87171; }
+.mdl-cs.old { color: #f9a8d4; }
 .mdl-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--text-muted); font-size: 12px; }
 .mdl-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .mdl-swatch { display: inline-block; width: 14px; height: 10px; border: 1px dashed var(--axis); border-radius: 3px; }
@@ -477,9 +481,12 @@ input[type=range] { width: 100%; padding: 0; border: 0; background: none; accent
 .mdl-fit.ok { color: #4ade80; }
 .mdl-fit.no { color: #f0b04a; }
 .mdl-badge { border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px; color: var(--text-secondary); }
+.mdl-badge.old { color: #f9a8d4; border-color: #f472b6; }
+.mdl-old { margin-top: 8px; padding: 8px 10px; border: 1px solid #f472b6; border-radius: 8px; line-height: 1.45; }
 .mdl-badge.live { color: #facc15; border-color: rgba(250, 204, 21, 0.5); }
 .mdl-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .mdl-acts button { min-width: 116px; padding: 9px 22px; border-radius: 8px; font-size: 15px; font-weight: 600; }
+.mdl-acts button.old { border-color: #f472b6; color: #f9a8d4; }
 .mdl-acts button.pulse { animation: mdl-pulse 0.9s ease-in-out 3; }   /* what a click on a cell asks for next: a glow, no motion */
 @keyframes mdl-pulse { 50% { background: var(--accent); color: #fff; border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(61, 139, 255, 0.45), 0 0 18px rgba(61, 139, 255, 0.8); } }
@@ -655,9 +662,8 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
   <div class="spacer"></div>
   <span id="topmsg" role="status"></span>
   <button id="restart" class="primary" hidden>Restart engine</button>
-  <span id="running" class="sub">0 running</span>
   <button id="loop" aria-pressed="false" title="Stories about cats back to back, each in another scene, until this is turned off">Loop story</button>
-  <button id="test" title="Start a test query (the front end runs it; each click adds one more stream)">Test query</button>
+  <button id="test" title="Start a test query, each time another: stories, code, JSON, letters, talk (the front end runs it; each click adds one more stream)">Test query</button>
   <button id="test-prefill" title="Have the model read a long new prompt, up to 32K tokens, and write one token: prefill alone (at most 30 seconds of it)">Test prefill</button>
   <button id="test-image" title="Draw a test picture, a 512 x 512 cat, with the image model (it shows under Streams on the Dashboard)">Test image</button>
   <button class="icon" id="panelbtn" aria-label="Toggle status panel" title="System status">
@@ -752,7 +758,7 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
       <div id="set-groups" class="setcols">
         <section class="card setcard" id="set-interface">
           <div class="card-h"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="9" rx="1"/><path d="M5.5 14h5M8 11.5V14"/></svg><h2>Interface</h2><span class="sub">this browser only</span></div>
-          <div class="setrow"><div class="setl"><div class="setk">Font</div><div class="seth">The text of every page and the charts' labels.</div></div>
+          <div class="setrow"><div class="setl" title="fb.font in this browser's storage"><div class="setk">Font</div><div class="seth">The text of every page and the charts' labels.</div></div>
             <div class="setc"><select id="ui-font" aria-label="Interface font"></select></div></div>
         </section>
       </div>

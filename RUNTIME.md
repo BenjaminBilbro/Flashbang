@@ -47,7 +47,7 @@ Attention (KDA) and every 4th sparse latent attention, with hyper-connections (2
 |---|---|---|---|
 | `Arch::QFN` (`qwen4exp`) | `rt/qfn.h` | Qwen3.8 Flash Next, Qwen4 35B A3B | compile time: a shape struct per model (`qfn::Flash` in `model/qwen-3.8-flash-next.h`, `qfn::A3B` in `model/qwen-4-35b-a3b.h`) for `qfn::ModelT` / `PipeT` and the shaped ops of `rt/ops.cu` (instantiated for each) |
 | `Arch::DENSE` (`qwen35`) | `rt/dense.h` | Qwen3.8 27B, Qwen3.5 9B | runtime globals in `dn::`, set once by `dn::shape(info->shape)` before any Model exists |
-| `Arch::DSF` (`deepseek41`) | `rt/dsf.h`, `rt/dsf.cu`, `rt/dsf_vision.h` | DeepSeek V4.1 Flash 1017 | compile time: `model/deepseek-v4.1-flash.h`, namespace `dsf`; the attention layout from the package |
+| `Arch::DSF` (`deepseek41`) | `rt/dsf.h`, `rt/dsf.cu`, `rt/dsf_vision.h` | DeepSeek V4.1 Flash | compile time: `model/deepseek-v4.1-flash.h`, namespace `dsf`; the attention layout from the package |
 | `Arch::INK` (`inkling2_loop`) | `rt/ink.h`, `rt/ink.cu`, `rt/ink_vision.h` | Inkling 2 Mini | compile time: `model/inkling-2-mini.h`, namespace `ink` |
 | `Arch::GLM` (`glm5-next`) | `rt/glm.h`, `rt/glm.cu`, `rt/glm_vision.h` | GLM 5.3 Flash | compile time: `model/glm-5.3-flash.h`, namespace `glm` |
 
@@ -396,7 +396,7 @@ first of mlabonne/harmful_behaviors's test split, thinking off), stock and ablit
 | 35B | SC117's | their rank-2 LoRA over the bf16 weights | two a layer, s = 1.75 and 1.5, layers 8 - 33's mixer and FFN | 96, 2 |
 | 27B | orcarouter's | its matrices beside the stock ones, in bf16 | one direction, s = 1, every layer's and the MTP layer's mixer and FFN, the token embedding | 99, 1 |
 | 9B | wangzhang's | its matrices beside the stock ones | one for each matrix, s = 0.9 - 1.4, layers 2 - 31's mixer and 8 - 31's FFN | 99, 0 |
-| DSF | AtomicChat's | their rank-1 LoRA | one direction, s = 2, every layer's attention and shared expert, the Engram values | 97, 6 |
+| DSF | AtomicChat's | their rank-1 LoRA | one direction, s = 2, every layer's attention and shared expert, the Engram values | 97, 5 |
 | GLM | huihui-ai's | its matrices beside the stock ones, in UD-IQ4_XS GGUFs | one direction, s = 2.4, layers 15 - 36's attention and shared expert | 99, 11 |
 | INK | OpenUncensored's | their rank-2 LoRA | two directions, s = 4 and (the looped layers) 2.5, layers 4 - 23's attention | 100, 23 |
 
@@ -492,11 +492,11 @@ along `letters` to that of pictures without lettering did little.
 
 The last stage copies the followed sequence's rows of a step to the host after the drafter's seed (`mind_job`), into a
 ring of 256 positions (`g_mind`). A picture has 80 rows: the chat template's three, up to 72 of the sequence's last
-tokens (`dream_tokens`, the template's left out; the mean rows before the first ones), the template's five. Continuous
-pictures start from the last one with `dream_noise` percent of noise and take the newest tokens at every step but the
-last two; snapshots start from noise alone. `dream_follow` says whose, of the replies past their prompts: one to its end
-and then the newest (`stay`), the newest, or the longest; a `dream_pin` in a `set` frame (a request's id, not a setting)
-goes before it until that reply ends. One picture is made after another, whenever no request for an image waits, from
+tokens (`dream_tokens`, the template's left out; the mean rows before the first ones), the template's five. With `dream_mode`
+snapshots, the default, every picture starts from noise alone; blended ones start from the last one with `dream_noise`
+percent of noise and take the newest tokens at every step but the last two. `dream_follow` says whose, of the replies
+past their prompts: the newest or the longest, with `dream_follow_end` (the default) one to its end before the next; a
+`dream_pin` in a `set` frame (a request's id, not a setting) goes before it until that reply ends. One picture is made after another, whenever no request for an image waits, from
 the reply's first token to one picture after its last, within `image_share`; LoRAs in force change them too. The front
 end sends each to the browsers as a JPEG, none is kept there.
 Measured with the 35B Q4 on a 4090 and a 3090, FLUX 3 Q4 on the 4090, 256 x 256, 8 steps: a picture every 0.9 s at
@@ -781,6 +781,16 @@ layer (the 35B's blk.40) goes on the last GPU with its experts while it drafts (
   other languages and agent prompts: half-lives from 32 to 128 do about equally well, the noise multiple trades
   adaptation (1) against churn under load (2), and the swaps per layer and plan are the lever for prefill. No single
   static set serves all of these loads as well as adapting does, so a cold start is short-lived.
+- **Tail skip** (`tail_skip`, off by default; cpu policy; after Strata's): in a step without prompt tokens a miss is
+  neither read nor computed where no token of the step has it above the lightest three tenths of its experts (3 of
+  QFN's 10, 2 of the 35B's and GLM's 8 and of DSF's 6). By rank, not by a threshold of the weights, and the other
+  experts' weights stay as they are, so a token's sum only lacks those. Resident experts always run. It changes the
+  output. DeepSeek Q3 on two L40S, as it runs by default (writing tasks, greedy, 384 tokens): one stream decoded at 19.2
+  tok/s instead of 15.2, four at 49.3 in all instead of 37.3. With the same experts in VRAM either way (`--mode bench --gen
+  256 --mtp 0 --promote 0`): Flash Next Q3 on one 3090 24.5 tok/s instead of 15.9, 16 streams 98 in all instead of 77; the 35B
+  Q4 with 4000 MiB of experts on each of two L40S 45.7 instead of 29.9, four streams 33 in all either way. Greedy tokens that
+  were still the first choice (`--mode test --incr 1`), with it and without: DeepSeek Q3 95.9 and 97.7% of 512, the 35B 91.7 and
+  93.6% of 1536, GLM Q2 84.8 and 86.3% of 512, Flash Next Q3 95.0 and 99.0% of 200.
 - **upload / hybrid**: misses are uploaded on demand into LRU slots (hybrid: only for steps with a prompt segment of
   at least `expert_upload_min` tokens). `expert_upload_rows` / `expert_prefill_rows` leave thin misses on the CPU.
   `expert_host_copies` keeps uploaded bundles in DRAM so evictions need no d2h copy. Promotions are off.
@@ -977,6 +987,13 @@ tokens.
   download). Finished chunks are kept in `.part.json` (a cancelled or broken download resumes), then the whole file's
   SHA-256 is checked before it takes the package's name. The catalog's `residual_views` are Residual view's projections
   (2.8), `residual-view-<language model>-<image model>.bin`, downloaded the same way.
+- **Updates of a package**: a model whose checkpoint was replaced by a newer one of the same shape has the older
+  packages' stem as `was` in its header (`model/info.h`; DeepSeek V4.1 Flash's 1017). An older package that is
+  installed keeps the key and everything that goes by it, and runs as before: `engine::Package::path` is its file until
+  the newer one is in the models folder. Only the newer one can be downloaded. The Model page shows the older one in pink
+  with an Update button beside Load; once that download is checked and has its name, the older file is deleted, or, while
+  the engine runs it, as soon as it does not (the `replaced` setting in `desktop.json` lists what is to go; the
+  button is then Switch to the update, which starts the engine again with the newer one). Nothing else deletes an older package by itself.
 - **LoRAs** (`fe/src/loras.rs`) for the image model: the `.safetensors` files in the models folder and, with its
   folders, its `loras` folder. Only their headers are read: the names that the checkpoint, Diffusers and kohya's
   trainer give the matrices (a block's q, k and v also as one), `lora_A` / `lora_B` or `lora_down` / `lora_up`, and
@@ -988,9 +1005,13 @@ tokens.
   usual one), `delete`, `look_up`, `download` (model, version), `cancel`, `key`; `/loras/about` what is known of a
   file.
 - **Civitai**: `/loras/search` (`q`, `nsfw`, `cursor`) asks Civitai's API for LoRAs of the base models `Flux.3 Klein`
-  and `Flux.3 Klein-base`. Its search looks at names only, so the first page is its finds, then those of the 100 most
-  downloaded with every word in their tags, trigger words, creator or description. Without `nsfw` nothing marked so is
-  listed and only pictures of the tamest level; with it, nothing marked as of real people or minors. A download goes
+  and `Flux.3 Klein-base`, 100 a page, and lists each page by downloads, those of a LoRA's versions for these two
+  only. The dashboard asks for the first page when it opens, if an image model is installed. Civitai's search looks at
+  names only, so the first page for keywords is its finds and those of the 100 most downloaded with every word in their
+  tags, trigger words or creator, then those with some only in the description. Without `nsfw` nothing marked so or
+  with a crude word in its name (`CRUDE`) is listed and only pictures of the tamest level; with it, nothing marked as of
+  real people or minors. Where none of a LoRA's versions for this model has a picture to show, its versions for other
+  models lend theirs. A download goes
   to `loras` as a package's does, against Civitai's SHA-256, and what Civitai says of it into `<name>.civitai.info`
   beside it, from which come the name, the trigger words, the description and the usual strength: 0.75 for one made on
   the undistilled base, else 1. `look_up` fetches that for a file from elsewhere, by its SHA-256. Most files need an
@@ -1079,22 +1100,23 @@ tokens.
   with the words it was painted at); these roll up to their headers, and "full width" hides the two on the right; streams
   (with Residual view on an eye in each row: whose state the pictures show, a click keeps them there; token bands or
   80x25 consoles, and the images being made: their steps and a thumbnail of each picture that goes to the client, its
-  previews and the finished one, which stays 15 s),
+  previews and the finished one, which stays 15 s; a click opens it over the page),
   the status panel (tokens / s over the last second, or half of it after a jump; the speed record is the highest that
   showed, kept in the browser until Reset), Memory page (bars; redrawn once a
   second, and when a memory report arrives), Model (what is loaded, why it stopped or what waits for a restart; the
   language models, then the loaded one's settings, section 10; the image models, then the loaded one's: a row per
   model with a cell per package: size colored by fit, installed, loaded (lit) or a download's progress; beside each
-  list its selected package's details and actions: download, cancel, resume, load, unload, reload, delete, the one a
+  list its selected package's details and actions: download, cancel, resume, load, unload, delete, the one a
   click on a cell asks for next pulsing; under the image models their LoRAs, a switch, a strength from 0 to 2 (the
-  number beside it takes -10 to 10), the trigger words and the description each, and Civitai's search, as a list or
-  with pictures (`ui/loras.js`: descriptions from there become a few kinds of DOM nodes, never HTML, with http(s)
+  number beside it takes -10 to 10), the trigger words, the description and Delete each, and Civitai's, the most downloaded
+  first and a search, as a list or with pictures (`ui/loras.js`: descriptions from there become a few kinds of DOM nodes, never HTML, with http(s)
   links only; pictures come straight from its server); updates), Tensors (tensor viewer), Chat (below), Settings (the
   machine's and
   the server's, section 10). While settings wait for a restart, or the engine stopped, the header has Restart engine
   on every page; it also has Loop story (`/test` with `{"stories":true}`, or false: stories about cats back to back,
   each in another of the scenes in `fe/src/stories.txt`, run by the front end until it is turned off, whichever pages
-  are open), Test query (a story of 600 tokens), Test prefill (`{"prefill":true}`: up to 32K tokens of this file, which
+  are open), Test query (the next of the 40 in `fe/src/queries.txt`, each with
+  its most tokens, 500 to 3000: code, JSON, stories, tables, letters, other languages), Test prefill (`{"prefill":true}`: up to 32K tokens of this file, which
   no cache has or keeps, for one token, or 30 s of it) and Test image (`{"image":true}`: a 512 x 512 cat, its coat,
   scene and style drawn by lot). During startup the conductor keeps the telemetry going while a helper thread runs the
   long phases (`expert_preload_all`'s reads, a span per expert on the IO rows; building the stages), so the timeline
@@ -1137,11 +1159,12 @@ restarts the engine; one changed back no longer waits for it). Every setting's h
 
 The UI (`ui/settings.js`) has the per-model settings on the Model page, under the language models while one is loaded,
 loading or stopped: a switch and a VRAM budget per GPU, the layer split, context, KV cache, streams, formats, drafts,
-image input, the abliteration (Refusal override) and the RAM caches, with scheduling, drafting and long context folded
+image input, hacks (Refusal override, the abliteration, and Tail skip) and the RAM caches, with scheduling, drafting and long context folded
 below; and under the image models the loaded one's (its GPU, its share beside replies, the largest picture). The
 Settings page has the rest: server, loading at
-start, folders, CPU, prompt cache, serving, and the command line that starts the app with the values shown (every
-setting, or those changed; `/server` gives the executable). A setting at its default shows as Auto, with what it came
+start, folders, CPU, prompt cache, serving, and the arguments that start the app with the values shown (the settings
+changed, or every one; `/server` gives those that say where its files are). The tooltip of a row's name has its key in `flashbang.yaml` or
+`desktop.json`. A setting at its default shows as Auto, with what it came
 to (choosing Auto writes the default, which the file keeps commented out), and restart settings are marked.
 `expert_policy` and its upload settings, `prefill_budget`, `prefill_workers`, `prefill_overlap`, `promote`,
 `sample_candidates`, `reserve_mib`, `poll_spin_us`, `poll_max_us`, `stats` and `yarn_original` are only in the file

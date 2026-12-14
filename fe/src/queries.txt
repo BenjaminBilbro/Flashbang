@@ -1,0 +1,40 @@
+900 Tell me a long, rambling, cheerful story about a cat who runs a tiny bakery, with many digressions and named side characters. Plain paragraphs, no moral.
+1200 Write a Python module for an LRU cache with a time limit per entry: the class, type hints, and a small set of pytest tests.
+700 Write one JSON array of 12 objects, the cats of a fictional shelter: id, name, breed, age_months, weight_kg, vaccinated, traits (an array), and adopted_by (an object with name and city, or null). Only the JSON.
+600 A recipe for sourdough focaccia with rosemary and olives: ingredients in grams, then numbered steps with times and temperatures.
+2500 Explain how a modern CPU runs an instruction, from fetch to retirement: branch prediction, renaming, out-of-order execution, caches. Headings, examples, and the numbers that matter.
+500 Twelve haiku about a cat through the months of the year, one for each month, with the month as its title.
+900 Write a stage scene: two lighthouse keepers argue over who forgot to order the coffee. Dialogue with short stage directions.
+1000 Write a C++20 thread pool with a work queue, futures and a clean shutdown, then a main() that sums a large array with it.
+700 Make a Markdown table of 15 European capitals: country, river, population, year of the first known record, a dish to try. Then two sentences on the odd one out.
+600 Schreibe einen Brief an eine alte Freundin über einen verregneten Urlaub an der Nordsee, mit einer Möwe, die Pommes stiehlt.
+3000 Write the first chapter of a detective novel set in Lisbon in 1934. The detective is a cat, nobody mentions it, and the missing thing is a tram.
+800 Write SQL for a small library: CREATE TABLE statements for books, members and loans with keys and checks, sample INSERTs, and five useful queries with a comment each.
+500 List 30 unusual but real words of English, each with its meaning in under ten words.
+900 Solve step by step: a tank has two inlets that fill it in 6 and 9 hours and a drain that empties it in 12. All open at noon, the drain is closed at 2 pm. When is it full? Then generalize it with formulas.
+700 Write a single self-contained HTML page with CSS and JavaScript: a pomodoro timer with a round progress ring and a start button.
+600 Give me the minutes of a town council meeting of cats on the subject of the new dog park. Formal language, motions, votes, and one interruption.
+2200 Write a tutorial on Git for a writer who has never programmed: commits, branches and merges, told with the drafts of a novel. Commands in code blocks.
+600 Escribe un diálogo entre un vendedor de paraguas y un turista que insiste en que no va a llover. Termina con una tormenta.
+900 Write a Rust function that parses arithmetic expressions with precedence and parentheses by recursive descent, its error type, and unit tests.
+500 Write a sea shanty with five verses and a chorus about a ship's cat who outranks the captain.
+800 Compare heat pumps, gas boilers and district heating for an old apartment building: cost, comfort, repairs, emissions. Bullet points under each, then a recommendation.
+1000 Write a YAML file for a fictional home automation: rooms, sensors, schedules and scenes, at least 80 lines with comments. Then explain three of its rules.
+700 Plan a seven day trip through Scotland by train for two people who love castles and hate crowds. A section per day with times.
+2800 Tell the history of the number zero from Babylon to the floating point unit, as an essay with people, dates and quarrels.
+600 Write a product page for a chair designed entirely by cats, with features, specifications and three customer reviews.
+900 Write a Bash script that backs up a folder with rsync, keeps the last 7 snapshots, writes a log and prints help. Then walk through it line by line.
+500 Écris une fable en vers, à la manière de La Fontaine: le chat, la souris et l'ordinateur.
+800 Explain the rules of chess to a ten year old, then comment a short famous game move by move in algebraic notation.
+700 Write a log file of a spaceship's computer over one bad day: timestamps, severity levels, module names, and dry humour. About 50 lines.
+1200 Write a JavaScript game of Snake for a canvas in one file, with score, speeding up and a restart key. Short comments.
+600 Interview a 300 year old tortoise about progress. Questions in bold, answers slow and a little smug.
+900 Write a JSON Schema for an order in a web shop (customer, items, prices, discounts, shipping) and two example documents, one valid and one not, and say why.
+2500 Write a long fairy tale in which a baker, a ferryman and a heron each solve a riddle, and tell every riddle in full with its answer.
+600 Give a weather forecast for the seven kingdoms of a fantasy map, in the voice of a very tired radio presenter.
+900 Derive the quadratic formula, then the cubic's by Cardano's method, in LaTeX, with a worked example for each.
+700 Write a Haskell implementation of a binary search tree with insert, delete and a fold, with type signatures and a few properties it should satisfy.
+600 猫と旅する老人の短い物語を日本語で書いてください。静かな海辺の町から始めてください。
+800 Write a changelog for ten releases of an imaginary text editor, newest first, with Added, Changed and Fixed, in which one bug keeps coming back.
+500 Make a crossword's clues: 10 across and 10 down, all about the kitchen, with the answers in capital letters at the end.
+2000 Teach me the basics of watercolour in ten lessons, each with an exercise, the materials it needs and the mistakes people make.

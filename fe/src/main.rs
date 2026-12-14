@@ -246,7 +246,7 @@ async fn run() -> Result<()> {
         downloads: Arc::new(catalog::Downloads::default()),
         lora_downloads: Arc::new(catalog::Downloads::default()),
         engine: Mutex::new(engine),
-        test_number: AtomicUsize::new(0),
+        test_number: AtomicUsize::new(unix_nanos() as usize / 1000), // (each run starts elsewhere in them)
         speed: Arc::new(speed::Test::default()),
         port: AtomicU16::new(port),
         port_flag: options.port.is_some(),

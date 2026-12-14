@@ -2176,14 +2176,16 @@ int main(int argc, char** argv) {
     g_tel.add_row("KV files", "KV");
     vector<GpuLane*> gpu;
     img::Dreamer::Look look;   // the dream_ settings
-    int dream_follow = 0;      // its choice
+    bool dream_longest = false, dream_end = true;   // dream_follow, dream_follow_end
     uint32_t dream_pin = 0;    // the reply chosen on the Dashboard
     uint32_t dreamt = 0;       // the reply of the last frame, while it has no last one
     auto lanes = [&] {   // the GPU lanes' live settings
-        look = { cfg.choice("dream"), atoi(cfg.s("dream_size").c_str()), cfg.i("dream_steps"), cfg.i("dream_noise") / 100.f,
+        look = { cfg.b("dream"), cfg.choice("dream_mode") == 1, atoi(cfg.s("dream_size").c_str()), cfg.i("dream_steps"), cfg.i("dream_noise") / 100.f,
                  cfg.choice("dream_seed") == 1, (float)atof(cfg.s("dream_gain").c_str()), cfg.i("dream_tokens"),
                  (float)atof(cfg.s("dream_no_text").c_str()) };
-        dream_follow = cfg.choice("dream_follow");
+        dream_longest = cfg.choice("dream_follow") == 1;
+        dream_end = cfg.b("dream_follow_end");
+        xc.tail = cfg.b("tail_skip");
         for (auto& g : gl) {
             g->poll_max_us = cfg.i("poll_max_us");
             g->poll_spin_us = cfg.i("poll_spin_us");
@@ -4376,14 +4378,14 @@ int main(int argc, char** argv) {
             imager->lane->shared = !extra && (!act.empty() || !vsteps.empty());
             if (dreamer && g_mind.ready) {   // frames of a reply: the chosen one's, else dream_follow's, a prompt's only while none is written
                 auto rank = [&](const qfn::Seq& q) {
-                    return std::tuple(q.id == dream_pin, q.gen > 0, dream_follow == 0 && q.id == g_mind.id, dream_follow == 2 ? q.toks.size() : 0, q.id);
+                    return std::tuple(q.id == dream_pin, q.gen > 0, dream_end && q.id == g_mind.id, dream_longest ? q.toks.size() : 0, q.id);
                 };
                 qfn::Seq* f = nullptr;
                 for (auto& q : act)
-                    if (look.mode && (!f || rank(*q) > rank(*f)))
+                    if (look.on && (!f || rank(*q) > rank(*f)))
                         f = q.get();
                 g_mind.watch(f ? f->id : 0, f ? (int)f->toks.size() : 0);
-                if (!look.mode)
+                if (!look.on)
                     dreamt = 0;
                 if (imager->q.empty() && (f ? f->gen > 0 : dreamt > 0)) {   // and one of where it ended
                     const uint32_t id = f ? f->id : dreamt;

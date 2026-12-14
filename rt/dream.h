@@ -1,8 +1,8 @@
 #pragma once
 // Residual view, pictures of a language model's state: its DFlash2 taps (rt/mind.h) projected onto FLUX's prompt rows
 // (flux::Model::ctx), in place of a prompt's, by a small transformer fitted on replies the text encoder read too (dream_map).
-// While a reply runs, frames follow one another (dream): new pictures (snapshots), or the last picture with most of its
-// noise back (continuous).
+// While a reply runs, frames follow one another (dream_mode): new pictures (snapshots), or the last picture with most of its
+// noise back (blended).
 // --mode dream, for fitting and trying projections: ctx written out, and pictures from such rows. The file is a list of:
 //   enc <token ids>                                            the prompt's ctx rows [text_rows][D], appended to <file>.ctx
 //   map <taps file> <first row> <rows> <gain> <no_text>         the projection's (dream_map) of rows of taps, appended likewise
@@ -20,9 +20,10 @@ struct Dreamer : flux::Model {
     static constexpr int T = TPAD;   // rows of a frame's prompt
 
     struct Look {   // the dream_ settings
-        int mode = 0;         // dream
+        bool on = false;      // dream
+        bool blend = false;   // dream_mode
         int size = 256;
-        int steps = 8;
+        int steps = 4;
         float noise = 0.98f;
         bool same = false;    // the noise of a reply's pictures
         float gain = 1.5f;    // the network's answers are too small (regression to the mean)
@@ -205,7 +206,7 @@ struct Dreamer : flux::Model {
         t->tokens = std::max(k.tokens, 1);
         t->no_text = std::clamp(k.no_text, 0.f, 5.f);
         t->seed = k.same ? id : ((uint64_t)id << 32) + frames;
-        t->dream = k.mode == 1 ? 2 : 1;
+        t->dream = k.blend ? 2 : 1;
         if (const float a = std::clamp(k.noise, 0.01f, 1.f); t->dream == 2)
             t->from = a / (6.93f - 5.93f * a);   // sigma's inverse
         return t;

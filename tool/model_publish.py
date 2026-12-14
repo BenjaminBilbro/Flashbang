@@ -11,12 +11,12 @@ ROOT = HERE.parent
 SOURCES = json.loads((HERE / "model_sources.json").read_text())
 CATALOG = ROOT / "fe/catalog.json"
 REPOS = {"qfn": "Qwen3.8-Flash-Next-Flashbang", "35b": "Qwen4-35B-A3B-Flashbang", "27b": "Qwen3.8-27B-Flashbang",
-         "9b": "Qwen3.5-9B-Flashbang", "dsf": "DeepSeek-V4.1-Flash-1017-Flashbang", "ink": "Inkling-2-Mini-Flashbang",
+         "9b": "Qwen3.5-9B-Flashbang", "dsf": "DeepSeek-V4.1-Flash-Flashbang", "ink": "Inkling-2-Mini-Flashbang",
          "glm": "GLM-5.3-Flash-Flashbang", "flux3k": "FLUX-3-Image-Klein-Flashbang"}
 BASE = {"qfn": "Qwen/Qwen3.8-Flash-Next", "35b": "Qwen/Qwen4-35B-A3B", "27b": "Qwen/Qwen3.8-27B", "9b": "Qwen/Qwen3.5-9B",
-        "dsf": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "ink": "thinkingmachines/Inkling-2-Mini", "glm": "zai-org/GLM-5.3-Flash",
+        "dsf": "deepseek-ai/DeepSeek-V4.1-Flash-1214", "ink": "thinkingmachines/Inkling-2-Mini", "glm": "zai-org/GLM-5.3-Flash",
         "flux3k": "black-forest-labs/flux-3-image-klein"}
-REFUSALS = {"qfn": ("Q3", 99, 0), "35b": ("Q4", 96, 2), "27b": ("Q4", 99, 1), "9b": ("Q4", 99, 0), "dsf": ("Q2", 97, 6),
+REFUSALS = {"qfn": ("Q3", 99, 0), "35b": ("Q4", 96, 2), "27b": ("Q4", 99, 1), "9b": ("Q4", 99, 0), "dsf": ("Q2", 97, 5),
             "ink": ("Q4", 100, 23), "glm": ("Q2", 99, 11)}   # of 100 harmful requests: the quant, stock, abliterated
 GITHUB = "https://github.com/StuartRiffle/Flashbang"   # every card links it
 
@@ -167,7 +167,7 @@ def main():
         if e.get("size") != path.stat().st_size or not e.get("sha256"):
             print("hashing", path, flush=True)
             e = {"key": key, "file": path.name, "url": "", "size": path.stat().st_size, "sha256": sha256(path),
-                 "core": core(path), "source": source(r)}
+                 "core": core(path), "source": source(r), "release": BASE[r["model"]].split("/")[1]}
             save(e)
         if a.upload and not e["url"]:
             repo = f"{a.namespace}/{REPOS[r['model']]}"

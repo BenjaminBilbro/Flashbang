@@ -6,6 +6,43 @@ settings, packages or the engine protocol.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-14
+
+### Added
+
+- **Tail skip**, under Hacks in the model settings (`tail_skip`), off by default: while decoding, the lowest weighted of a
+  token's experts are left out when they are not in VRAM, instead of waiting for the CPU. It is faster the more the GPUs
+  miss, and it changes the answers and may degrade their quality. For Qwen 3.8 Flash Next, the 35B, DeepSeek and GLM.
+- Model page: every LoRA has a Delete button, and Civitai's list is there from the start, the most downloaded first.
+- Streams: a click on a picture opens it larger.
+- Residual view: Update turns the pictures on and off, and "Follow to end" (`dream_follow_end`) keeps them with a stream
+  until it ends, whether they follow the newest or the longest.
+
+### Changed
+
+- **DeepSeek V4.1 Flash is the 1214 release**, DeepSeek's new checkpoint of the same model, and its packages no longer
+  have a date in their names (`DeepSeek-V4.1-Flash-Q4.flashbang.zip`). Packages of 1017 that are already here load and
+  run as before. The Model page shows them in pink, with an Update button beside Load: it downloads 1214, and once that is
+  checked it removes the 1017 package.
+- The 1214 packages repackage AtomicChat's GGUFs: GSQ-RCO IQ2_XXS (Q2), AD-Q3_K (Q3) and AD-MXFP4 (Q4, the experts in
+  the precision DeepSeek released them in). The DSpark drafter is converted from DeepSeek's weights, and the abliteration
+  is the one made for 1017, which works on 1214 as it is.
+- Residual view's modes are Snapshots and Blended (`dream_mode`; `dream` is now on or off), its steps 1 to 16, 4 by
+  default (`dream_steps`), Change goes from 1 to 10, and Strength is called Exaggeration. A picture fades into the next
+  faster when they come fast. `dream: continuous`, `dream: snapshots`
+  and `dream_follow: stay` in a `flashbang.yaml` of 0.13.0 are ignored with a note.
+- Test query asks something else each time: 40 queries, code, JSON, stories, tables and letters, of 500 to 3000 tokens.
+- Dashboard: the compute load is twice as high, and the heatmap fills its card.
+- Settings: the command line is only the arguments, those changed first, and every setting's name says its key.
+- LoRAs with a crude name are listed only with NSFW on, and one without a picture for everyone shows one of its
+  versions for another model.
+- Model page: the Refusals section is called Hacks. Reload is gone; Restart engine is in the header when it is needed.
+- Less text: no count of running streams in the header, and shorter notes on the Chat page.
+
+### Fixed
+
+- Model page: a discarded download no longer offers Resume.
+
 ## [0.13.0] - 2026-12-14
 
 ### Added

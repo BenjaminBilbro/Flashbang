@@ -23,6 +23,30 @@ struct ExpertCounts {
     atomic<uint64_t> n_promo_read{ 0 };   // of them read from the files (not in a DRAM cache)
     vector<unique_ptr<fio::BlobLru>> dram;   // per CPU domain: bundles [gate rows | up rows | down rows]
 
+    atomic<bool> tail{ false };     // tail_skip
+
+    // tail_skip: the misses (rows by expert) that no token has above the lightest 3 in 10 of its K experts (ids, pos, weights
+    // of the T tokens) dropped; true if none is left, whose sum is zero
+    bool skip_tail(vector<vector<pair<int, float>>>& rows, const int* ids, const int* pos, const float* wts, int T, int K) {
+        const int keep = K - (3 * K + 5) / 10;
+        vector<char> top(rows.size());
+        for (int i = 0; i < T * K; i++) {
+            if (pos[i] >= 0)
+                continue;
+
+            const float* w = wts + i / K * K;
+            top[ids[i]] |= std::count_if(w, w + K, [&](float x) { return x > wts[i]; }) < keep;
+        }
+
+        bool none = true;
+        for (size_t e = 0; e < rows.size(); e++) {
+            none &= rows[e].empty() || !top[e];
+            if (!top[e])
+                rows[e].clear();
+        }
+        return none;
+    }
+
     uint64_t dram_misses() const {
         uint64_t n = 0;
         for (auto& c : dram)

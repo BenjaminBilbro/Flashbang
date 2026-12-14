@@ -14,37 +14,42 @@ const el = (tag, cls, text) => {
   return e;
 };
 
-const EXPERIMENT = "Experimental: FLUX paints the model's internal state while it replies, not its words. An impression, not a readout of its thoughts.";
+const EXPERIMENT = "EXPERIMENTAL";
+const FADE = 600;   // ms, the longest
 
 const send = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 const post = (values) => send("/settings", values);
 
-// the controls: key, name, what it does, then a choice's [value, name] .. or a slider's range
+// the controls: key, name, what it does, then a choice's [value, name] .., a slider's range (from, to: between it and the
+// setting) or neither, a switch's
 const CONTROLS = [
-  { key: "dream", name: "Mode", help: "Continuous: one picture that goes on changing as the reply does. Snapshots: a new one each time",
-    choices: [["off", "Off"], ["continuous", "Continuous"], ["snapshots", "Snapshots"]] },
-  { key: "dream_follow", name: "Follow", help: "Which stream the pictures are of. The eye in a row of Streams chooses one until it ends",
-    choices: [["stay", "One to its end"], ["newest", "The newest"], ["longest", "The longest"]] },
-  { key: "dream_noise", name: "Change", help: "Continuous: the noise the last picture gets before it is painted on. Less keeps more of it",
-    range: [40, 100, 1], fmt: (v) => `${v}%`, only: "continuous" },
+  { key: "dream", name: "Update", help: "New pictures while the model replies. Off: the last one stays" },
+  { key: "dream_mode", name: "Mode", help: "Snapshots: a new picture each time. Blended: each is painted on the one before, so one picture goes on changing",
+    choices: [["snapshots", "Snapshots"], ["blended", "Blended"]] },
+  { key: "dream_noise", name: "Change", help: "Blended: how much of a picture is new. 1 keeps the most of the one before",
+    range: [1, 10, 1], from: (s) => Math.max(1, Math.min(10, Math.round((s - 78) / 2))), to: (v) => 78 + 2 * v, fmt: (v) => v, only: "blended" },   // 80 to 98% noise
+  { key: "dream_steps", name: "Steps", help: "Denoising steps a picture: fewer come faster", range: [1, 16, 1], fmt: (v) => v },
   { key: "dream_seed", name: "Seed", help: "Of the noise a picture starts from: new for each, or the same for all of a stream's, so that only the model's state changes them",
-    choices: [["new", "New each time"], ["same", "Always the same"]] },
-  { key: "dream_gain", name: "Strength", help: "How far the model's state moves the picture from the average one",
-    range: [0, 4, 0.1], fmt: (v) => (+v).toFixed(1) },
+    choices: [["new", "New"], ["same", "The same"]] },
+  { key: "dream_gain", name: "Exaggeration", help: "How far a picture goes from the average one. 0: every picture is that one; 1: as the model's state says; more overdraws it",
+    range: [0, 4, 0.1], fmt: (v) => `${(+v).toFixed(1)}×` },
   { key: "dream_no_text", name: "Less lettering", help: "Pushes the pictures away from written words: 0 is the raw picture, mostly lettering; too much also changes the scene",
     range: [0, 4, 0.5], fmt: (v) => (+v).toFixed(1) },
   { key: "dream_tokens", name: "Tokens", help: "How many of the stream's last tokens a picture is of",
     range: [4, 72, 4], fmt: (v) => v },
-  { key: "dream_steps", name: "Steps", help: "Denoising steps a picture: fewer come faster", range: [2, 24, 1], fmt: (v) => v },
   { key: "dream_size", name: "Size", help: "Pixels a side: smaller ones come faster", choices: ["256", "384", "512", "768", "1024"].map((v) => [v, `${v} × ${v}`]) },
   { key: "image_share", name: "GPU share", help: "How much of its GPU's time the pictures get beside replies: more come faster, the replies slower",
     range: [5, 100, 5], fmt: (v) => `${v}%` },
+  { key: "dream_follow", name: "Follow", help: "Which stream the pictures are of. The eye in a row of Streams chooses one until it ends",
+    choices: [["newest", "The newest"], ["longest", "The longest"]] },
+  { key: "dream_follow_end", name: "Follow to end", help: "Stays with a stream until it ends, then follows the newest or the longest" },
 ];
 
 // words(id, at, n): the text of stream id's last n tokens before its token `at`; followed(id): the stream of the last picture (0: none)
 export function dreams(panelHost, card, { words, followed }) {
   const frames = [];   // { n, id, at, w, t, src, words }, the newest last
-  let count = 0, viewed = null, mode = "off", on = false;   // on: the models loaded have pictures
+  let count = 0, viewed = null, live = false, on = false;   // live: Update is on; on: the models loaded have pictures
+  let came = 0, gap = Infinity;   // when the last picture came, and the time between them of late (ms)
 
   // ---- a place that shows the newest picture, each fading into the next
   function place() {
@@ -56,17 +61,19 @@ export function dreams(panelHost, card, { words, followed }) {
     b.disabled = true;
     b.onclick = () => view(b.frame);
     b.show = (f) => {
-      const img = el("img");
+      const img = el("img"), fade = Math.min(FADE, gap / 3);   // most of the time one picture, not two half there
       img.alt = "";
       img.src = f.src;
+      img.style.transitionDuration = `${fade}ms`;
       img.decode().then(() => {
+        if (b.frame?.n > f.n) return;   // a newer one was faster
         b.frame = f;
         b.disabled = false;
         note.remove();
         b.append(img);
         img.getBoundingClientRect();   // the fade starts from nothing
         img.classList.add("in");
-        setTimeout(() => { while (b.firstChild !== img && img.isConnected) b.firstChild.remove(); }, 900);
+        setTimeout(() => { while (b.firstChild !== img && img.isConnected) b.firstChild.remove(); }, fade + 50);
       }, () => {});
     };
     return b;
@@ -119,8 +126,16 @@ export function dreams(panelHost, card, { words, followed }) {
   // ---- the Dashboard's card: the picture and its controls
   const large = place(), side = el("div", "mind-c"), body = el("div", "mind");
   const controls = CONTROLS.map((c) => {
-    const row = el("label", "mind-row"), name = el("span", "k", c.name), value = el("span", "v"), input = el(c.choices ? "select" : "input");
-    row.title = c.help;
+    const row = el("label", "mind-row"), name = el("span", "k", c.name), value = el("span", "v"), input = el(c.choices ? "select" : c.range ? "input" : "button");
+    row.title = `${c.key} in flashbang.yaml: ${c.help}`;
+    side.append(row);
+    if (!c.choices && !c.range) {
+      input.className = "switch";
+      input.setAttribute("role", "switch");
+      input.onclick = () => post({ [c.key]: input.classList.contains("on") ? "0" : "1" });
+      row.append(name, input);
+      return { ...c, row, input };
+    }
     if (c.choices) {
       for (const [v, text] of c.choices) {
         const o = el("option", "", text);
@@ -136,12 +151,11 @@ export function dreams(panelHost, card, { words, followed }) {
     }
     input.onpointerdown = () => { row.held = true; };   // no value from the server under the pointer
     input.onpointerup = input.onpointercancel = input.onblur = () => { row.held = false; };
-    input.onchange = () => post({ [c.key]: input.value });
-    side.append(row);
+    input.onchange = () => post({ [c.key]: String(c.to ? c.to(+input.value) : input.value) });
     return { ...c, row, input, value };
   });
   const reset = el("button", "", "Defaults");
-  reset.title = "The pictures' settings as they come, the mode and the GPU share left as they are";
+  reset.title = "The pictures' settings as they come, Update and the GPU share left as they are";
   side.append(reset);
   body.append(large, side);
   card.append(el("div", "hint", EXPERIMENT), body);
@@ -196,26 +210,32 @@ export function dreams(panelHost, card, { words, followed }) {
   // ----
   function config(items) {
     const get = (k) => items.find((s) => s.key === k);
-    mode = get("dream")?.value || "off";
+    live = get("dream")?.value === "1";
+    const mode = get("dream_mode")?.value;
     dflash = get("dflash")?.value === "1";
-    small.say(mode === "off" ? "Off: choose a mode in Residual view on the Dashboard" : "Pictures come while the model replies");
-    large.say(mode === "off" ? "Off: choose a mode" : "Pictures come while the model replies");
-    st.pictures = on && mode !== "off";
+    small.say(live ? "Pictures come while the model replies" : "Off: turn on Update in Residual view on the Dashboard");
+    large.say(live ? "Pictures come while the model replies" : "Off: turn on Update");
+    st.pictures = on && live;
     for (const c of controls) {
       const s = get(c.key);
       c.row.classList.toggle("none", !s);
       if (!s || c.row.held) continue;
-      c.input.value = s.value;
-      if (c.range) c.value.textContent = c.fmt(s.value);
+      const v = c.from ? c.from(+s.value) : s.value;
+      c.input.value = v;
+      if (c.range) c.value.textContent = c.fmt(v);
+      if (!c.value) {
+        c.input.classList.toggle("on", v === "1");
+        c.input.setAttribute("aria-checked", String(v === "1"));
+      }
       c.row.classList.toggle("idle", !!c.only && c.only !== mode);
     }
     reset.onclick = () => post(Object.fromEntries(CONTROLS.filter((c) => c.key.startsWith("dream_")).map((c) => [c.key, get(c.key)?.default]).filter((x) => x[1] !== undefined)));
-    if (mode === "off") followed(0);
+    if (!live) followed(0);
   }
 
   function hello() {
     on = !!st.hello?.dream;
-    st.pictures = on && mode !== "off";
+    st.pictures = on && live;
     small.hidden = card.hidden = !on;
     needs.hidden = on;
     engine();
@@ -230,6 +250,8 @@ export function dreams(panelHost, card, { words, followed }) {
 
   function show(j) {
     const f = { n: ++count, id: j.dream, at: j.at, w: j.w, t: Date.now(), src: `data:image/jpeg;base64,${j.jpeg}`, words: words(j.dream, j.at, +controls.find((c) => c.key === "dream_tokens").input.value) };
+    gap = came ? Math.min(f.t - came, gap < 5000 ? (gap + f.t - came) / 2 : Infinity) : Infinity;   // at once when they come faster
+    came = f.t;
     frames.push(f);
     if (frames.length > KEEP) frames.shift();
     small.show(f);

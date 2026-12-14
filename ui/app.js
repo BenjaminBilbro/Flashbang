@@ -109,6 +109,7 @@ function onFrame(buf, offset) {
     looping(!!st.sys.stories);
     sets.engine();
     dreams.engine();
+    loras.start();
   } else if (type === F_STEP) onStep(json());
   else if (type === F_SEQ) onSeq(json());
   else if (type === F_SYNC) {
@@ -342,11 +343,11 @@ function layout() {
   if (page() !== "dashboard" && location.hash) return;
   tl.layout();
   tl.draw();
-  if (open("heat")) { hm.resize(); hm.draw(); }
-  if (open("strip")) {   // beside the heatmap as tall as it
-    const beside = open("heat") && !window.matchMedia("(max-width: 1000px)").matches ? $("heat").offsetHeight - $("strip-legend").offsetHeight - 8 : 0;
-    sp.resize(Math.max(parseFloat($("tl").style.height) * 2 / 9, beside));
-    sp.draw();
+  if (open("strip")) { sp.resize(parseFloat($("tl").style.height) * 4 / 9); sp.draw(); }
+  if (open("heat")) {   // beside the load's strip down to where that ends
+    const beside = open("strip") && !window.matchMedia("(max-width: 1000px)").matches;
+    hm.resize(beside ? $("strip").getBoundingClientRect().bottom - $("heat").getBoundingClientRect().top : 0);
+    hm.draw();
   }
   if (open("pt")) { km.resize(); km.draw(performance.now()); }
 }
@@ -584,7 +585,6 @@ function slow() {
   tables();
   kvSummary();
   sv.update();
-  $("running").textContent = `${st.seqs.size} running`;
 }
 
 route();

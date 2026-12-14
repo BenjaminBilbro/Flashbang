@@ -1,8 +1,9 @@
 // Model page: the language models and, below their settings, the image models: each list a row per model with a cell per
-// package (quant: its size, whether it fits this machine, installed, loaded or downloading), and its selected package's
-// details and actions beside it (download with progress, cancel, resume, load / unload / delete; a click on a cell
-// pulses the one it asks for next), from the front end's /catalog. A language model and an image model can be loaded
-// together. The loaded models' settings under their lists: settings.js; the image model's LoRAs: loras.js
+// package (quant: its size, whether it fits this machine, installed, loaded or downloading; pink where an older release's is
+// installed), and its selected package's details and actions beside it (download with progress, cancel, resume, update,
+// load / unload / delete; a click on a cell pulses the one it asks for next), from the front end's /catalog. A language
+// model and an image model can be loaded together. The loaded models' settings under their lists: settings.js; the image
+// model's LoRAs: loras.js
 import { st } from "./state.js";
 
 const ABOUT = {   // a model's tagline and its description
@@ -101,6 +102,9 @@ export function modelsView(...hosts) {   // the language models' section and the
     } else if (running(p)) {
       const f = p.job.total ? p.job.done / p.job.total : 0;
       s.append(bar(p.job, true), el("span", p.job.state === "verifying" ? "check" : `${Math.floor(100 * f)}%`));
+    } else if (p.outdated) {
+      s.classList.add("old");
+      s.textContent = "update";
     } else if (p.installed) {
       s.classList.add("on");
       s.textContent = "installed";
@@ -116,10 +120,10 @@ export function modelsView(...hosts) {   // the language models' section and the
 
   function cell(p) {
     const list = +p.image, on = p.key === sel[list];
-    const c = el("button", undefined, "mdl-cell" + (p.installed ? " have" : "") + (p.loaded ? " live" : "") + (on ? " sel" : ""));
+    const c = el("button", undefined, "mdl-cell" + (p.installed ? " have" : "") + (p.loaded ? " live" : "") + (p.outdated ? " old" : "") + (on ? " sel" : ""));
     c.id = `mdl-${p.key}`;
     c.setAttribute("aria-pressed", String(on));
-    c.title = `${p.name}${p.fits == null ? "" : ": " + fitText(p)}${p.recommended ? " · recommended" : ""}`;
+    c.title = `${p.name}${p.fits == null ? "" : ": " + fitText(p)}${p.recommended ? " · recommended" : ""}${p.outdated ? " · a newer release is available" : ""}`;
     const top = el("div", undefined, "mdl-ct");
     top.append(el("b", p.quant));
     if (p.recommended) top.append(el("span", "★", "mdl-star"));
@@ -162,8 +166,8 @@ export function modelsView(...hosts) {   // the language models' section and the
       card.append(u);
     }
     if (message && !where) card.append(el("div", message, "mdl-err"));
-    const legend = el("div", undefined, "mdl-legend");
-    for (const [mark, text] of [[el("span", "GB", "mdl-sz ok"), "runs at full speed here"], [el("span", "GB", "mdl-sz no"), "slower here, or too large"],
+    const legend = el("div", undefined, "mdl-legend"), old = data.packages.some((p) => p.outdated);
+    for (const [mark, text] of [...(old ? [[el("span", undefined, "mdl-swatch old"), "a newer release to download"]] : []), [el("span", "GB", "mdl-sz ok"), "runs at full speed here"], [el("span", "GB", "mdl-sz no"), "slower here, or too large"],
       [el("span", "★", "mdl-star"), "recommended"], [el("span", undefined, "mdl-swatch have"), "installed"], [el("span", undefined, "mdl-swatch"), "on the Hub"]]) {
       const s = el("span");
       s.append(mark, text);
@@ -190,6 +194,7 @@ export function modelsView(...hosts) {   // the language models' section and the
     if (stopped) h.append(el("span", "stopped", "mdl-badge"));
     else if (p.loaded) h.append(el("span", st.sys?.engine?.status === "loading" ? "loading" : "loaded", "mdl-badge live"));
     else if (p.installed) h.append(el("span", "installed", "mdl-badge"));
+    if (p.outdated) h.append(el("span", "update available", "mdl-badge old"));
     if (p.recommended) h.append(el("span", "recommended", "mdl-tag"));
     card.append(h, el("div", ABOUT[p.model]?.[1] || "", "mdl-about"));
     const facts = el("div", undefined, "mdl-facts");
@@ -204,25 +209,39 @@ export function modelsView(...hosts) {   // the language models' section and the
     const acts = el("div", undefined, "mdl-acts"), notes = [], act = (label, fn, primary) => button(label, fn, primary, +p.image);
     const loaded = data.packages.filter((x) => x.loaded && x !== p), same = loaded.find((x) => x.image === p.image), beside = loaded.find((x) => x.image !== p.image);
     const load = () => post("/engine", { [p.image ? "image" : "model"]: p.key }), unload = () => post("/engine", { [p.image ? "image" : "model"]: null });
+    const catalog = (action) => () => post("/catalog", { action, key: p.key }), download = catalog("download"), cancel = catalog("cancel"), discard = catalog("discard");
+    if (running(p)) card.append(progress(p.job));
     if (stopped) {
       acts.append(act("Load again", load, true), act("Unload", unload));
     } else if (p.loaded) {
-      acts.append(act("Unload", unload), act("Reload", () => post("/restart", {})));
+      acts.append(act("Unload", unload));
+      if (p.replaced) acts.append(act("Switch to the update", () => post("/restart", {}), true));
     } else if (p.installed) {
       acts.append(act("Load", load, true),
         act("Delete", () => confirm(`Delete ${p.file}?`) && post("/catalog", { action: "delete", key: p.key })));
       if (same) notes.push(el("div", `Loading it unloads ${same.name}.`, "hint"));
     } else if (running(p)) {
-      card.append(progress(p.job));
-      acts.append(act("Cancel", () => post("/catalog", { action: "cancel", key: p.key })));
+      acts.append(act("Cancel", cancel));
     } else if (!p.published) {
       notes.push(el("div", "Not published yet.", "hint"));
     } else {
       if (failed(p)) notes.push(el("div", `The download stopped: ${p.job.state}`, "mdl-err"));
-      acts.append(act(again(p) ? "Resume" : "Download", () => post("/catalog", { action: "download", key: p.key }), p.recommended || again(p)));
-      if (again(p)) acts.append(act("Discard", () => post("/catalog", { action: "delete", key: p.key })));
+      acts.append(act(again(p) ? "Resume" : "Download", download, p.recommended || again(p)));
+      if (again(p)) acts.append(act("Discard", discard));
       else if (p.size && data.free < p.size) notes.push(el("div", `It needs ${gb(p.size)} free; the models folder has ${gb(data.free)}.`, "warn"));
     }
+    if (p.outdated) {   // it runs as it did until its update is here
+      const update = running(p) ? act("Cancel update", cancel) : act(again(p) ? "Resume update" : "Update", download);
+      update.className = "old";
+      acts.children[0].after(update);
+      if (again(p)) acts.children[1].after(act("Discard update", discard));
+      const u = el("div", undefined, "mdl-old");
+      u.append(el("b", `${p.release} is out.`), ` Update downloads it (${gb(p.new_size)}) and then removes this older package. Until it is here, this one works as before.`);
+      notes.push(u);
+      if (failed(p)) notes.push(el("div", `The update stopped: ${p.job.state}`, "mdl-err"));
+      else if (!running(p) && !again(p) && data.free < p.new_size) notes.push(el("div", `The update needs ${gb(p.new_size)} free beside this package; the models folder has ${gb(data.free)}.`, "warn"));
+    }
+    if (p.replaced) notes.push(el("div", `${p.release} is downloaded; the older package is still the one running. Switching loads the new one and removes the old.`, "mdl-old"));
     if (beside && (p.loaded || p.installed)) notes.push(el("div", `${p.loaded ? "Unloading" : "Loading"} it starts ${beside.name} again: the engine divides the memory between the two.`, "hint"));
     card.append(...notes);
     const go = acts.firstChild, since = pulse?.[0] === p.key ? performance.now() - pulse[1] : PULSE;   // what the click asks for next

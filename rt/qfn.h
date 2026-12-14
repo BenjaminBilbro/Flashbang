@@ -2082,7 +2082,7 @@ template <class Sh> struct ModelT {
 
     // Routing came from the GPU (op_topk / op_moe_plan): count it, keep the assignments that are not resident, deal the
     // experts they use to the CPU domains, and gather each one's input rows; optionally reserve large misses for upload
-    void routing(Moe& mo, int l, int T, int workers, vector<int>* uploads = nullptr, int min_rows = 1) {
+    void routing(Moe& mo, int l, int T, int workers, vector<int>* uploads = nullptr, int min_rows = 1, bool tail = false) {
         const int* rid = hids + l * A2;
         const int* rpos = hpos + l * A2;
         const float* rwts = hwts + l * A2;
@@ -2125,6 +2125,9 @@ template <class Sh> struct ModelT {
             fflush(f);
             (void)head;
         }
+
+        if (tail && xc->skip_tail(mo.rows, rid, rpos, rwts, T, TOPK))
+            memset(hyr, 0, (size_t)T * D * 4);
 
         if (uploads) {
             for (int e = 0; e < NE; e++)
@@ -2866,7 +2869,7 @@ template <class Sh> struct PipeT {
                 int nw = 0;
                 for (CpuLane* c : m->xc->lane)
                     nw += c->workers;
-                cpu_sum = cpu_experts(s, m, mo, l, T, to_cpu, [=] { m->routing(*mo, l, T, nw); });
+                cpu_sum = cpu_experts(s, m, mo, l, T, to_cpu, [=] { m->routing(*mo, l, T, nw, nullptr, 1, m->xc->tail && !s->prefill); });
             }
 
             // the resident experts, then the combine

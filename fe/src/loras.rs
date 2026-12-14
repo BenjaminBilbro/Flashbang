@@ -8,9 +8,11 @@ use crate::{
     ipc,
 };
 use anyhow::{Context, Result, bail, ensure};
+use futures_util::future::join_all;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Write,
     fs::File,
@@ -23,6 +25,9 @@ use std::{
 const CIVITAI: &str = "https://civitai.com";
 const PICTURES: &str = "https://image.civitai.com/";
 const AGENT: &str = "reqwest";
+// in a name, hidden without nsfw even where its creator did not mark the model so
+const CRUDE: &str = "ass anal bdsm blowjob boob boobs breast breasts cock cum dick erotic fetish fuck hentai lewd milf naked nipple nipples \
+nsfw nude nudes nudity penis piss porn porno pussy sex shit slut tits topless uncensored undress vagina";
 
 // the base models on Civitai whose LoRAs are FLUX 3 Klein's, and the strength to start with: a LoRA made on the
 // undistilled model is too strong for the distilled one
@@ -376,11 +381,16 @@ fn version(v: &Value, nsfw: bool) -> Value {
         "size":weights(v).map(bytes), "downloads":v["stats"]["downloadCount"], "pictures":pictures})
 }
 
-// and of its model
+// and of its model: downloads, of these versions together
 fn model(m: &Value, versions: Vec<Value>) -> Value {
     let creator = m["creator"]["username"].as_str();
+    let downloads: u64 = versions.iter().filter_map(|v| v["downloads"].as_u64()).sum();
     json!({"id":m["id"], "name":m["name"], "creator":creator, "tags":m["tags"], "nsfw":m["nsfw"], "about":m["description"],
-        "versions":versions})
+        "downloads":downloads, "pictures":pictures(&versions), "versions":versions})
+}
+
+fn pictures(versions: &[Value]) -> Vec<Value> {
+    versions.iter().flat_map(|v| v["pictures"].as_array().cloned().unwrap_or_default()).take(8).collect()
 }
 
 // a text's words, without the tags of HTML
@@ -411,13 +421,15 @@ fn fit(m: &Value, query: &[String]) -> Option<u8> {
     query.iter().all(|w| has(&names, w) || has(&about, w)).then_some(!named as u8)
 }
 
-// what is listed at all: without nsfw nothing marked so, with it nothing of real people or minors
+// what is listed at all: without nsfw nothing marked so or with a crude name, with it nothing of real people or minors
 fn listed(m: &Value, nsfw: bool) -> bool {
-    if nsfw { m["poi"] != true && m["minor"] != true } else { m["nsfw"] != true }
+    let crude = || words(m["name"].as_str().unwrap_or_default()).iter().any(|w| CRUDE.split(' ').any(|c| c == w));
+    if nsfw { m["poi"] != true && m["minor"] != true } else { m["nsfw"] != true && !crude() }
 }
 
-// A page of the LoRAs for the model, the most downloaded first, and where the next one starts. Civitai's search looks at names
-// only: its finds come first, then a page of all of them is searched here
+// A page of the LoRAs for the model and where the next one starts: the most downloaded first (Civitai's own order counts a
+// LoRA's versions for other models too), those with the words in their descriptions only last. Civitai's search looks at names
+// only, so a page of all of them is searched here as well
 pub async fn search(query: &str, nsfw: bool, cursor: &str) -> Result<Value> {
     let query = query.trim();
     let sought = words(query);
@@ -435,21 +447,31 @@ pub async fn search(query: &str, nsfw: bool, cursor: &str) -> Result<Value> {
         tokio::try_join!(page(vec![("query", query.to_owned())]), page(next))?
     };
     let of = |v: &Value| v["items"].as_array().cloned().unwrap_or_default();
-    let mut found: Vec<_> = of(&all).into_iter().filter_map(|m| Some((fit(&m, &sought)?, m))).collect();
-    found.sort_by_key(|(fit, _)| *fit); // (the most downloaded first in each)
     let mut seen = HashSet::new();
-    let items: Vec<Value> = of(&named)
+    let mut found: Vec<(u8, Value)> = of(&named)
         .into_iter()
-        .chain(found.into_iter().map(|(_, m)| m))
-        .filter(|m| listed(m, nsfw) && seen.insert(m["id"].as_u64()))
-        .filter_map(|m| {
+        .map(|m| (0, m))
+        .chain(of(&all).into_iter().filter_map(|m| Some((fit(&m, &sought)?, m))))
+        .filter(|(_, m)| listed(m, nsfw) && seen.insert(m["id"].as_u64()))
+        .filter_map(|(fit, m)| {
             let versions = m["modelVersions"].as_array().into_iter().flatten();
             let fits = |v: &&Value| BASES.iter().any(|(name, _)| v["baseModel"] == *name) && weights(v).is_some();
             let versions: Vec<_> = versions.filter(fits).map(|v| version(v, nsfw)).collect();
-            (!versions.is_empty()).then(|| model(&m, versions))
+            (!versions.is_empty()).then(|| (fit, model(&m, versions)))
         })
         .collect();
-    Ok(json!({"items":items, "next":all["metadata"]["nextCursor"]}))
+    found.sort_by_key(|(fit, m)| (*fit, Reverse(m["downloads"].as_u64())));
+
+    // none to show: its versions for other models may have some
+    let bare = found.iter_mut().map(|(_, m)| m).filter(|m| m["pictures"] == json!([]));
+    join_all(bare.map(|m| async move {
+        if let Ok(all) = api(&format!("models/{}", m["id"]), &[]).await {
+            let versions: Vec<_> = all["modelVersions"].as_array().into_iter().flatten().map(|v| version(v, nsfw)).collect();
+            m["pictures"] = json!(pictures(&versions));
+        }
+    }))
+    .await;
+    Ok(json!({"items":found.into_iter().map(|(_, m)| m).collect::<Vec<_>>(), "next":all["metadata"]["nextCursor"]}))
 }
 
 // a version as its file's .civitai.info has it, with what its model's page says
@@ -506,7 +528,7 @@ pub async fn download(downloads: &Arc<Downloads>, id: u64, version: u64) -> Resu
     if dir.join(&name).exists() && !own {
         name = name.replace(".safetensors", &format!("-{version}.safetensors"));
     }
-    let entry = Entry { key: version.to_string(), file: name.clone(), url, size: bytes(file), sha256, core: 0, source: String::new() };
+    let entry = Entry { key: version.to_string(), file: name.clone(), url, size: bytes(file), sha256, core: 0, source: String::new(), release: String::new() };
     downloads.file(entry, dir.clone(), Site { agent: AGENT, auth })?;
     std::fs::write(beside(&name), serde_json::to_vec(&info)?)?;
     Ok(())
@@ -689,6 +711,12 @@ mod tests {
         let marked = |k: &str| json!({k:true});
         assert!(listed(&m, false) && listed(&m, true) && !listed(&marked("nsfw"), false) && listed(&marked("nsfw"), true));
         assert!(!listed(&marked("minor"), true) && !listed(&marked("poi"), true));
+        let named = |name: &str, nsfw| listed(&json!({"name":name}), nsfw);
+        assert!(!named("Piss Filter Remover", false) && named("Piss Filter Remover", true) && named("Cocktail Classics", false));
+
+        let versions = [json!({"downloads":3, "pictures":[]}), json!({"downloads":4, "pictures":["a"]})];
+        let m = model(&m, versions.to_vec());
+        assert_eq!((&m["downloads"], &m["pictures"]), (&json!(7), &json!(["a"])));
     }
 
     #[test]

@@ -212,27 +212,36 @@ struct Config {
             "Flash Next: expert-stats-<id>.bin)");
         add("promote", "1", "live", "Model and server", "bool", "",
             "CPU policy: swap hot experts into the GPU cache alongside the steps (off: the same residency every run, for A/B tests)");
+        add("tail_skip", "0", "live", "Model and server", "bool", "",
+            "CPU policy: an expert that is not in VRAM is left out where no token of the step has it above the lightest three tenths of its "
+            "experts (3 of Flash Next's 10, 2 of the others'), instead of computed on the CPU: less to wait for, the other experts' "
+            "weights as they were. Only in steps without prompt tokens. It changes the output and may degrade its quality");
         add("image_model", "", "restart", "Image generation", "str", "",
             "the image model's package, loaded beside the language model or alone (one of model/models.h's; empty: none), found as model is");
         add("image_gpu", "-1", "restart", "Image generation", "int", "",
             "the GPU the image model runs on; it need not be one of gpus (-1: the one of them with the most SMs)");
         add("image_share", "25", "live", "Image generation", "int", "",
             "percent of its GPU's time an image gets while the language model runs there (1 to 100); alone it gets all of it");
-        add("dream", "off", "live", "Image generation", "choice", "off,continuous,snapshots",
-            "Residual view, an experiment: pictures of the language model's internal state while it replies, of one reply at a time: one picture "
-            "that goes on changing (continuous) or a new one each time (snapshots); on the image model's GPU, within image_share");
-        add("dream_follow", "stay", "live", "Image generation", "choice", "stay,newest,longest",
-            "which reply dream follows, of those past their prompts: one to its end, then the newest (stay), always "
-            "the newest, or the one with the most tokens; a stream chosen on the Dashboard goes first");
+        add("dream", "0", "live", "Image generation", "bool", "",
+            "Residual view, an experiment: pictures of the language model's internal state while it replies, of one reply at a time, on the "
+            "image model's GPU, within image_share");
+        add("dream_mode", "snapshots", "live", "Image generation", "choice", "snapshots,blended",
+            "dream's pictures: a new one each time, or each painted on the last one (blended)");
+        add("dream_follow", "newest", "live", "Image generation", "choice", "newest,longest",
+            "which reply dream follows, of those past their prompts: the newest, or the one with the most tokens; a stream chosen on the "
+            "Dashboard goes first");
+        add("dream_follow_end", "1", "live", "Image generation", "bool", "",
+            "dream stays with a reply to its end before it follows another (off: it changes as soon as dream_follow says another)");
         add("dream_size", "256", "live", "Image generation", "choice", "256,384,512,768,1024",
             "dream's pictures, pixels a side (image_max_mp at most)");
-        add("dream_steps", "8", "live", "Image generation", "int", "", "denoising steps of a dream picture (1 to 50)");
+        add("dream_steps", "4", "live", "Image generation", "int", "", "denoising steps of a dream picture (1 to 50)");
         add("dream_noise", "98", "live", "Image generation", "int", "",
-            "dream continuous: the noise the last picture gets before it is painted on, percent: less changes less (1 to 100)");
+            "dream_mode blended: the noise the last picture gets before it is painted on, percent: less changes less (1 to 100)");
         add("dream_seed", "new", "live", "Image generation", "choice", "new,same",
             "dream's noise: new for each picture, or the same for all of a reply's, so that only the model's state changes them");
         add("dream_gain", "1.5", "live", "Image generation", "str", "",
-            "how far the model's state moves a dream picture from the average one (0 to 5)");
+            "how far a dream picture goes from the average one: 0, every picture is that one; 1, as the projection says; more exaggerates it "
+            "(0 to 5)");
         add("dream_tokens", "72", "live", "Image generation", "int", "", "a dream picture's tokens: the reply's last ones (1 to 72)");
         add("dream_no_text", "2.5", "live", "Image generation", "str", "",
             "how far dream's pictures are pushed away from lettering, which the model's state otherwise mostly becomes (0 to 5; 0: not "
@@ -310,7 +319,7 @@ struct Config {
                                "yarn_original", "kv_pages", "state_format", "residual_format", "kv_format", "waves", "stage0_waves", "step_tokens", "graphs",
                                "mtp", "dflash", "mtp_streams", "mtp_depth", "mtp_chain_streams", "mtp_min_p", "copy_drafts", "mtp_expert_mib",
                                "mtp_q8", "mtp_head_q4", "vision", "vision_max_tokens", "vision_gpu", "expert_policy", "expert_preload_all",
-                               "expert_dram_mib", "ngram_dram_mib", "preload", "abliterated" })
+                               "expert_dram_mib", "ngram_dram_mib", "preload", "abliterated", "tail_skip" })
             find(k)->per_model = true;
     }
 

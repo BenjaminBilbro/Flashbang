@@ -44,6 +44,10 @@ Read README.md for the map, then the RUNTIME.md sections your change touches; TU
 6. Goldens from llama-server (`tool/oracle.py --server`), the three test modes on each quant, bench, then the docs;
    `tool/model_publish.py` uploads the packages and adds them to `fe/catalog.json`.
 
+A newer checkpoint of a model with the same shape: new sources in its recipes, the old packages' stem as `was` in its
+header (they keep running, the Model page offers the update), a new Hub repository (released apps download from the old
+one), `BASE` and `REPOS` in `tool/model_publish.py`.
+
 An image model (RUNTIME.md 2.8): its recipe with `image`, `encoder` and `vae` sources, `model/<name>.h` with an
 `ImageInfo` in `kImageModels`, a tagline in `ui/models.js`; a new architecture an `img::Model` of its own (as
 `rt/flux.h`) and a branch in `img::open`. Keep its pieces near a millisecond: the language model's kernels wait behind

@@ -653,72 +653,78 @@
     "dsf-q2": {
       "model": "dsf",
       "quant": "Q2",
-      "name": "DeepSeek-V4.1-Flash-1017-Q2",
+      "name": "DeepSeek-V4.1-Flash-Q2",
       "text": [
         {
-          "url": "https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF/resolve/65d53bc8be65123e255ff02f3ded958b6dbf54fd/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00006.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00006.gguf",
-          "sha256": "f356f198561f56df36f7ab92d7238a926646d76de992c34f15bcb939a5f529b9",
-          "size": 5780704
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/resolve/1b39521753a0e10f9af9f232a2b3c9ce842c4a37/IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf",
+          "sha256": "6dc8ea53ac8d2a3db43aee954b80b13f6e43c3cc2ed6f33d0bdf8fad1c7f8fff",
+          "size": 5779232
         },
         {
-          "url": "https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF/resolve/65d53bc8be65123e255ff02f3ded958b6dbf54fd/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00002-of-00006.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00002-of-00006.gguf",
-          "sha256": "25af3785ccf925f54137e1ead4c481a8952315dc0b1af6519a99407f67bce8f3",
-          "size": 39535781184
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/resolve/1b39521753a0e10f9af9f232a2b3c9ce842c4a37/IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00002-of-00007.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00002-of-00007.gguf",
+          "sha256": "88b0e2a33ccf45dc836aeeba101f00b66af255c675dcece7e72c59fad96d0c84",
+          "size": 455086304
         },
         {
-          "url": "https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF/resolve/65d53bc8be65123e255ff02f3ded958b6dbf54fd/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00003-of-00006.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00003-of-00006.gguf",
-          "sha256": "8168d0998fc494def2e1952d83c131425a108660aae9d29190f5a8670ab62b48",
-          "size": 39736712000
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/resolve/1b39521753a0e10f9af9f232a2b3c9ce842c4a37/IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00003-of-00007.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00003-of-00007.gguf",
+          "sha256": "b3540b5769fe93263ecaad4d231cfc66cc68bc777b9f333193ba228578530b93",
+          "size": 110595290592
         },
         {
-          "url": "https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF/resolve/65d53bc8be65123e255ff02f3ded958b6dbf54fd/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00004-of-00006.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00004-of-00006.gguf",
-          "sha256": "9eb9b4de1968f150dfc207eb31c27be9cd9b5666a9a6246bde8a22b184b4bee0",
-          "size": 39036908384
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/resolve/1b39521753a0e10f9af9f232a2b3c9ce842c4a37/IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00004-of-00007.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00004-of-00007.gguf",
+          "sha256": "fe767d9528510fe33c1b41b0580cfbb66cfdbb8c1cae5c203542ca7bcc02fc09",
+          "size": 37857465952
         },
         {
-          "url": "https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF/resolve/65d53bc8be65123e255ff02f3ded958b6dbf54fd/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00005-of-00006.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00005-of-00006.gguf",
-          "sha256": "7e35f6b4e6fc46f6c4b152b593d84d683c5ece695ae6ad734f556198c041bec1",
-          "size": 19923784832
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/resolve/1b39521753a0e10f9af9f232a2b3c9ce842c4a37/IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00005-of-00007.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00005-of-00007.gguf",
+          "sha256": "fedaafc99b59a9366ea97a25bc9bc00e5c8e117fa1f6ce939f4921e0781f9417",
+          "size": 37282531776
         },
         {
-          "url": "https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF/resolve/65d53bc8be65123e255ff02f3ded958b6dbf54fd/DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf",
-          "name": "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf",
-          "sha256": "3dac4c54893ad7aa89103c0028500eadc78e74112cef3a2930a97e67dc9fb4f3",
-          "size": 110595290816
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/resolve/1b39521753a0e10f9af9f232a2b3c9ce842c4a37/IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00006-of-00007.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00006-of-00007.gguf",
+          "sha256": "94fe94bf30a2060355cec24645aa635e69752cea93a301b1b2160b635233a0e3",
+          "size": 36755743168
+        },
+        {
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/resolve/1b39521753a0e10f9af9f232a2b3c9ce842c4a37/IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00007-of-00007.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00007-of-00007.gguf",
+          "sha256": "5b00bbff550918c9e641b0260678b601293c1c344ab7e3bb3cc1fe261d45f50e",
+          "size": 26039645760
         }
       ],
       "vision": [
         {
-          "url": "https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF/resolve/65d53bc8be65123e255ff02f3ded958b6dbf54fd/mmproj-DeepSeek-V4.1-Flash-1017-BF16.gguf",
-          "name": "mmproj-DeepSeek-V4.1-Flash-1017-BF16.gguf",
-          "sha256": "0fdc4b7693f287e9665940cf42bd39c546ffe4f0def89c569d7d0e45d60d2df1",
-          "size": 972208096
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf",
+          "name": "mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf",
+          "sha256": "f64f55130b490ef480df81e86a6cfcdc03e644e0213168428633bc1cca7d1437",
+          "size": 972208064
         }
       ],
       "mtp": {
-        "url": "https://huggingface.co/sirfyyn/DeepSeek-V4.1-Flash-1017-DSpark-FLE-GGUF/resolve/5f2655ec052aaeafd43b7fd7066133c751fc2586/FLE-DSpark-V4.1-1017-Q2K-Q8.gguf",
-        "name": "FLE-DSpark-V4.1-1017-Q2K-Q8.gguf",
-        "sha256": "c223adafb9aa0e125557907165f54c555f3fa576918f9561979136bca8822482",
-        "size": 5216519072,
+        "url": "https://huggingface.co/StuartRiffle/DeepSeek-V4.1-Flash-Flashbang/resolve/e18a500ed0d089a1797e97b5af0c0e67e226ab61/DeepSeek-V4.1-Flash-1214-DSpark-Q2_K-Q8_0.gguf",
+        "name": "DeepSeek-V4.1-Flash-1214-DSpark-Q2_K-Q8_0.gguf",
+        "sha256": "0181ccc36536378d2e6accdd3cb4d83486b1fb013dc2350edd84d93b953f05be",
+        "size": 5216536320,
         "prefix": "mtp."
       },
       "assets": [
         {
-          "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/resolve/08c8657f02291e11b6f6b63e0e16014f8e748518/tokenizer.json",
+          "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/1589ebaad349c28fa53ee02584ff0b48c1728522/tokenizer.json",
           "name": "tokenizer.json",
           "sha256": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b",
           "size": 6367257
         },
         {
-          "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/resolve/08c8657f02291e11b6f6b63e0e16014f8e748518/chat_template.jinja",
+          "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/1589ebaad349c28fa53ee02584ff0b48c1728522/chat_template.jinja",
           "name": "chat_template.jinja",
-          "sha256": "95b7033a693b321ceaefb6f89ad07d1e0cf2b095305711f934a4ac649456739d",
-          "size": 16722
+          "sha256": "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
+          "size": 17077
         },
         {
           "name": "generation_config.json",
@@ -732,7 +738,7 @@
         }
       ],
       "license": {
-        "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/resolve/08c8657f02291e11b6f6b63e0e16014f8e748518/LICENSE",
+        "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/1589ebaad349c28fa53ee02584ff0b48c1728522/LICENSE",
         "name": "LICENSE",
         "sha256": "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040",
         "size": 1084
@@ -741,84 +747,90 @@
     "dsf-q3": {
       "model": "dsf",
       "quant": "Q3",
-      "name": "DeepSeek-V4.1-Flash-1017-Q3",
+      "name": "DeepSeek-V4.1-Flash-Q3",
       "text": [
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-IQ3_S/DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00001-of-00008.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00001-of-00008.gguf",
-          "sha256": "1d3027d28a1c749a5a185420640d2849849e5d42e7719df5d852572e1771de25",
-          "size": 5780886
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-Q3_K/DeepSeek-V4.1-Flash-1214-AD-Q3_K-00001-of-00009.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-Q3_K-00001-of-00009.gguf",
+          "sha256": "6dc776fee63333adcfc22f9359aea4f7c7611a5457f4d8ecefee9059b662a487",
+          "size": 5779232
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-IQ3_S/DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00002-of-00008.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00002-of-00008.gguf",
-          "sha256": "a5c5b3a1d56fc64e2018442170371348683a6ca31d805040946635c508698c89",
-          "size": 49714948320
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-Q3_K/DeepSeek-V4.1-Flash-1214-AD-Q3_K-00002-of-00009.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-Q3_K-00002-of-00009.gguf",
+          "sha256": "2533801f9b887b492dd3c7523c680dddb0c6dd3249f7cef75457eb73d44f3f75",
+          "size": 703303904
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-IQ3_S/DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00003-of-00008.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00003-of-00008.gguf",
-          "sha256": "0182203a6278cd29702003589b11635a8b6c58a17613270a94532a7487760092",
-          "size": 49249617536
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-Q3_K/DeepSeek-V4.1-Flash-1214-AD-Q3_K-00003-of-00009.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-Q3_K-00003-of-00009.gguf",
+          "sha256": "bc6f3c7d0b7e1ff30d7250f0d9fe4c13ea6de7e5c3479ad14878eb20837d6781",
+          "size": 110595290592
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-IQ3_S/DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00004-of-00008.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00004-of-00008.gguf",
-          "sha256": "5e1aed1952f95ada91abb3332adb8d77eff6a98281a09c246e827c6031ba0a93",
-          "size": 49262124864
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-Q3_K/DeepSeek-V4.1-Flash-1214-AD-Q3_K-00004-of-00009.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-Q3_K-00004-of-00009.gguf",
+          "sha256": "3ff984bf6606a70ce7eceb8becb3cc9c8216b5fe90661c7ad1dbc61eaeb3f6d9",
+          "size": 46125011520
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-IQ3_S/DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00005-of-00008.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00005-of-00008.gguf",
-          "sha256": "69dd858b60744b9430be3b69684120d1bcb33ba4b5a740b60ddf8fc5a2875dee",
-          "size": 49616016928
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-Q3_K/DeepSeek-V4.1-Flash-1214-AD-Q3_K-00005-of-00009.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-Q3_K-00005-of-00009.gguf",
+          "sha256": "d34ed4047235fcb9e89b1b39350ff37b44d8b7fb1b72c3695727ad5bc374764c",
+          "size": 47641607328
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-IQ3_S/DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00006-of-00008.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00006-of-00008.gguf",
-          "sha256": "962c493b4f41f2dedfb31ebbfe725d14b55d97a442f0cd14296a42ac51345ff7",
-          "size": 49262122592
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-Q3_K/DeepSeek-V4.1-Flash-1214-AD-Q3_K-00006-of-00009.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-Q3_K-00006-of-00009.gguf",
+          "sha256": "1a3b7287ca89a3ef8f561948fcf55b539fac187509e267fe1911e1f863b71320",
+          "size": 47796322432
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-IQ3_S/DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00007-of-00008.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00007-of-00008.gguf",
-          "sha256": "c96d4a18a86dcdb3ed10e3e367bc9f3070d61a1da0144926519d2987c4e41b26",
-          "size": 15235610176
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-Q3_K/DeepSeek-V4.1-Flash-1214-AD-Q3_K-00007-of-00009.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-Q3_K-00007-of-00009.gguf",
+          "sha256": "0bdd66f9284e0f022e712bdbb2029e55a5ab0918e79176151b82882ceb45feaa",
+          "size": 47335471840
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-IQ3_S/DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00008-of-00008.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00008-of-00008.gguf",
-          "sha256": "e70b4bf3ac5b26aa2addb048cff61a6be5490e99ba88cfbc29f7fb7279000141",
-          "size": 161284798692
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-Q3_K/DeepSeek-V4.1-Flash-1214-AD-Q3_K-00008-of-00009.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-Q3_K-00008-of-00009.gguf",
+          "sha256": "6b1604f1a90c46802a34ccdf03e5367135a08ea8d3b2f5c55444f923830dc8ec",
+          "size": 47468937440
+        },
+        {
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-Q3_K/DeepSeek-V4.1-Flash-1214-AD-Q3_K-00009-of-00009.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-Q3_K-00009-of-00009.gguf",
+          "sha256": "69289da534596d19ebcef0835b862d7e971c683cbddcd8c9f8d26ef08f38f89a",
+          "size": 27633085920
         }
       ],
       "vision": [
         {
-          "url": "https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF/resolve/65d53bc8be65123e255ff02f3ded958b6dbf54fd/mmproj-DeepSeek-V4.1-Flash-1017-BF16.gguf",
-          "name": "mmproj-DeepSeek-V4.1-Flash-1017-BF16.gguf",
-          "sha256": "0fdc4b7693f287e9665940cf42bd39c546ffe4f0def89c569d7d0e45d60d2df1",
-          "size": 972208096
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf",
+          "name": "mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf",
+          "sha256": "f64f55130b490ef480df81e86a6cfcdc03e644e0213168428633bc1cca7d1437",
+          "size": 972208064
         }
       ],
       "mtp": {
-        "url": "https://huggingface.co/sirfyyn/DeepSeek-V4.1-Flash-1017-DSpark-FLE-GGUF/resolve/5f2655ec052aaeafd43b7fd7066133c751fc2586/FLE-DSpark-V4.1-1017-Q2K-Q8.gguf",
-        "name": "FLE-DSpark-V4.1-1017-Q2K-Q8.gguf",
-        "sha256": "c223adafb9aa0e125557907165f54c555f3fa576918f9561979136bca8822482",
-        "size": 5216519072,
+        "url": "https://huggingface.co/StuartRiffle/DeepSeek-V4.1-Flash-Flashbang/resolve/e18a500ed0d089a1797e97b5af0c0e67e226ab61/DeepSeek-V4.1-Flash-1214-DSpark-Q2_K-Q8_0.gguf",
+        "name": "DeepSeek-V4.1-Flash-1214-DSpark-Q2_K-Q8_0.gguf",
+        "sha256": "0181ccc36536378d2e6accdd3cb4d83486b1fb013dc2350edd84d93b953f05be",
+        "size": 5216536320,
         "prefix": "mtp."
       },
       "assets": [
         {
-          "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/resolve/08c8657f02291e11b6f6b63e0e16014f8e748518/tokenizer.json",
+          "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/1589ebaad349c28fa53ee02584ff0b48c1728522/tokenizer.json",
           "name": "tokenizer.json",
           "sha256": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b",
           "size": 6367257
         },
         {
-          "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/resolve/08c8657f02291e11b6f6b63e0e16014f8e748518/chat_template.jinja",
+          "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/1589ebaad349c28fa53ee02584ff0b48c1728522/chat_template.jinja",
           "name": "chat_template.jinja",
-          "sha256": "95b7033a693b321ceaefb6f89ad07d1e0cf2b095305711f934a4ac649456739d",
-          "size": 16722
+          "sha256": "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
+          "size": 17077
         },
         {
           "name": "generation_config.json",
@@ -832,7 +844,7 @@
         }
       ],
       "license": {
-        "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/resolve/08c8657f02291e11b6f6b63e0e16014f8e748518/LICENSE",
+        "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/1589ebaad349c28fa53ee02584ff0b48c1728522/LICENSE",
         "name": "LICENSE",
         "sha256": "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040",
         "size": 1084
@@ -841,91 +853,96 @@
     "dsf-q4": {
       "model": "dsf",
       "quant": "Q4",
-      "name": "DeepSeek-V4.1-Flash-1017-Q4",
+      "name": "DeepSeek-V4.1-Flash-Q4",
       "text": [
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-Q4_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00001-of-00009.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00001-of-00009.gguf",
-          "sha256": "cc15d470afcb030558bbc4d8e2ccd840182e2e95de1a95198138efe63a5fd99f",
-          "size": 5780589
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-MXFP4/DeepSeek-V4.1-Flash-1214-AD-MXFP4-00001-of-00010.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-MXFP4-00001-of-00010.gguf",
+          "sha256": "f7999b2a81cd6dd83cd993d4675e043b6769b1e3d0abca8545903116a9fac3ef",
+          "size": 5779040
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-Q4_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00002-of-00009.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00002-of-00009.gguf",
-          "sha256": "17df217d8fc26a39f21ea40805dc6ab788c7ce8623a59a95c431051df7eafc94",
-          "size": 48129640000
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-MXFP4/DeepSeek-V4.1-Flash-1214-AD-MXFP4-00002-of-00010.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-MXFP4-00002-of-00010.gguf",
+          "sha256": "6426e005ff89b1785bfa1d40e0db4dda2e2d6a60a504a77d588dd7b91129d351",
+          "size": 703303904
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-Q4_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00003-of-00009.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00003-of-00009.gguf",
-          "sha256": "0c8065f620a049cb437024c54ff12c314c94603a1cc683f5191be4689d6d6d3b",
-          "size": 48129640000
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-MXFP4/DeepSeek-V4.1-Flash-1214-AD-MXFP4-00003-of-00010.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-MXFP4-00003-of-00010.gguf",
+          "sha256": "818094fe3abcbdf701611469635cc1be0afeb114e7e6bbe1055286d89d606e6c",
+          "size": 135172021792
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-Q4_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00004-of-00009.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00004-of-00009.gguf",
-          "sha256": "3bd8b2ebf8f51d8708a73ae0895f8d4acc7e4c983ba4e89d038492b203cc89ac",
-          "size": 48129640000
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-MXFP4/DeepSeek-V4.1-Flash-1214-AD-MXFP4-00004-of-00010.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-MXFP4-00004-of-00010.gguf",
+          "sha256": "f86d1dbe82762e3fe9db9642587e41bdb50d81753b395c965c06e57e90a94764",
+          "size": 47838675264
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-Q4_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00005-of-00009.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00005-of-00009.gguf",
-          "sha256": "929054a6bbf3701765779b58c37988b6c6284a3b8413901858b59c0e95f37cc3",
-          "size": 48129640000
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-MXFP4/DeepSeek-V4.1-Flash-1214-AD-MXFP4-00005-of-00010.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-MXFP4-00005-of-00010.gguf",
+          "sha256": "389bd3bcb20f9fe69250cdcaf96d93131aad42eda587cba9fbd18ac9c06fea9f",
+          "size": 46841517504
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-Q4_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00006-of-00009.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00006-of-00009.gguf",
-          "sha256": "49d3de04bd6a09de786c9ef7db900eae02ee9fd391573f91a923013d7d5b24d3",
-          "size": 48129640000
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-MXFP4/DeepSeek-V4.1-Flash-1214-AD-MXFP4-00006-of-00010.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-MXFP4-00006-of-00010.gguf",
+          "sha256": "aa74f6811c09f5a1e61025f9fcea5eb69154bf9ab3cc8c6340628656bc6e5e13",
+          "size": 47136437280
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-Q4_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00007-of-00009.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00007-of-00009.gguf",
-          "sha256": "f18feae5878dd680f1ea87ecd1d84f4fb098480298b25a3162dcbdab8dc2ca5b",
-          "size": 48129640000
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-MXFP4/DeepSeek-V4.1-Flash-1214-AD-MXFP4-00007-of-00010.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-MXFP4-00007-of-00010.gguf",
+          "sha256": "c49234173f4a1f24cacf44bb2c9211c3207584821ddfeaa86353e71b1aa9c191",
+          "size": 46836592096
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-IQ3_S/DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00008-of-00008.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-IQ3_S-00008-of-00008.gguf",
-          "sha256": "e70b4bf3ac5b26aa2addb048cff61a6be5490e99ba88cfbc29f7fb7279000141",
-          "size": 161284798692,
-          "replaces": "DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00008-of-00009.gguf"
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-MXFP4/DeepSeek-V4.1-Flash-1214-AD-MXFP4-00008-of-00010.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-MXFP4-00008-of-00010.gguf",
+          "sha256": "1b3f7dc43a8b395e01f4f8d9556875d2cfd5a195ef73d97c972e606a472bb20f",
+          "size": 46835874496
         },
         {
-          "url": "https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF/resolve/dfcee0ec8d6b874c6663eca0fc55d90ab32534c8/UD-Q4_K_XL/DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00009-of-00009.gguf",
-          "name": "DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL-00009-of-00009.gguf",
-          "sha256": "c21ad6105a780bc2f44eb7dd41f9b1a1efb4e8ec87618f60b733bc2652bd2ffe",
-          "size": 9165923392
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-MXFP4/DeepSeek-V4.1-Flash-1214-AD-MXFP4-00009-of-00010.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-MXFP4-00009-of-00010.gguf",
+          "sha256": "42ed0cf63fa53226faab010ab42731221f49b9e8db1a10f0fc7534deee81a214",
+          "size": 46969340096
+        },
+        {
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/AD-MXFP4/DeepSeek-V4.1-Flash-1214-AD-MXFP4-00010-of-00010.gguf",
+          "name": "DeepSeek-V4.1-Flash-1214-AD-MXFP4-00010-of-00010.gguf",
+          "sha256": "b57cebc240b5963a931c2fd9537aedecebc677f287995ed54657b9d4aa09103c",
+          "size": 14666515744
         }
       ],
       "vision": [
         {
-          "url": "https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF/resolve/65d53bc8be65123e255ff02f3ded958b6dbf54fd/mmproj-DeepSeek-V4.1-Flash-1017-BF16.gguf",
-          "name": "mmproj-DeepSeek-V4.1-Flash-1017-BF16.gguf",
-          "sha256": "0fdc4b7693f287e9665940cf42bd39c546ffe4f0def89c569d7d0e45d60d2df1",
-          "size": 972208096
+          "url": "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF/resolve/975f6045377449dd0f7be5aa3b478898f8a44849/mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf",
+          "name": "mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf",
+          "sha256": "f64f55130b490ef480df81e86a6cfcdc03e644e0213168428633bc1cca7d1437",
+          "size": 972208064
         }
       ],
       "mtp": {
-        "url": "https://huggingface.co/sirfyyn/DeepSeek-V4.1-Flash-1017-DSpark-FLE-GGUF/resolve/5f2655ec052aaeafd43b7fd7066133c751fc2586/FLE-DSpark-V4.1-1017-Q2K-Q8.gguf",
-        "name": "FLE-DSpark-V4.1-1017-Q2K-Q8.gguf",
-        "sha256": "c223adafb9aa0e125557907165f54c555f3fa576918f9561979136bca8822482",
-        "size": 5216519072,
+        "url": "https://huggingface.co/StuartRiffle/DeepSeek-V4.1-Flash-Flashbang/resolve/e18a500ed0d089a1797e97b5af0c0e67e226ab61/DeepSeek-V4.1-Flash-1214-DSpark-Q2_K-Q8_0.gguf",
+        "name": "DeepSeek-V4.1-Flash-1214-DSpark-Q2_K-Q8_0.gguf",
+        "sha256": "0181ccc36536378d2e6accdd3cb4d83486b1fb013dc2350edd84d93b953f05be",
+        "size": 5216536320,
         "prefix": "mtp."
       },
       "assets": [
         {
-          "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/resolve/08c8657f02291e11b6f6b63e0e16014f8e748518/tokenizer.json",
+          "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/1589ebaad349c28fa53ee02584ff0b48c1728522/tokenizer.json",
           "name": "tokenizer.json",
           "sha256": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b",
           "size": 6367257
         },
         {
-          "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/resolve/08c8657f02291e11b6f6b63e0e16014f8e748518/chat_template.jinja",
+          "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/1589ebaad349c28fa53ee02584ff0b48c1728522/chat_template.jinja",
           "name": "chat_template.jinja",
-          "sha256": "95b7033a693b321ceaefb6f89ad07d1e0cf2b095305711f934a4ac649456739d",
-          "size": 16722
+          "sha256": "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
+          "size": 17077
         },
         {
           "name": "generation_config.json",
@@ -939,7 +956,7 @@
         }
       ],
       "license": {
-        "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/resolve/08c8657f02291e11b6f6b63e0e16014f8e748518/LICENSE",
+        "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/1589ebaad349c28fa53ee02584ff0b48c1728522/LICENSE",
         "name": "LICENSE",
         "sha256": "f2c6c602815669d292889e5be8c802f2ed950653b77999b1584e8e6aed25d040",
         "size": 1084
@@ -2031,7 +2048,7 @@
     },
     "dsf": {
       "source": "AtomicChat/DeepSeek-V4.1-Flash-1017-Uncensored-GGUF",
-      "about": "AtomicChat's abliteration of DeepSeek V4.1 Flash: the refusal direction projected out of every layer's attention output and shared expert and of the Engram values, the routed experts left as they are",
+      "about": "AtomicChat's abliteration of DeepSeek V4.1 Flash, made on its 1017 release and applied to 1214 as it is: the refusal direction projected out of every layer's attention output and shared expert and of the Engram values, the routed experts left as they are",
       "from": {
         "lora": [
           "https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1017-Uncensored-GGUF/resolve/f64db7329d89507e6ea17fb2111841242209a863/lora/DeepSeek-V4.1-Flash-1017-Uncensored-LoRA.gguf"
