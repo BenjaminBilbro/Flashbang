@@ -6,6 +6,28 @@ settings, packages or the engine protocol.
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-15
+
+### Added
+
+- Dashboard: the cards under the timeline move. Drag one by its header to another column, or to another place in its
+  own; the arrangement is kept, as is whether each card is rolled up. There are two columns under the timeline and a
+  narrower one beside it, under it too when the timeline is full width; Streams is under them, as wide as the timeline.
+- Heatmap: Gain, at its most by default, to turn down when the colors saturate, and Clear.
+- Residual view: a button on the picture makes it as wide as its card, with the controls under it in two columns, and
+  Clear empties it.
+
+### Changed
+
+- **DeepSeek V4.1 Flash reads prompts faster**: from 64 tokens a step its experts run on the tensor cores. With the Q2
+  on four RTX 5090s the first token of a 1000 to 16000 token prompt comes 12 to 17% sooner. The Q4's experts, MXFP4,
+  run as before.
+- Residual view, Blended: every picture takes new noise, whatever Seed says (the same noise, painted on again and again,
+  became part of the picture, and no Change setting took it out), and once a picture's layout has stopped changing for
+  8 in a row, the next one starts from noise alone.
+- Residual view's section in the status panel shows only when something it needs is missing, and its switch is no longer
+  in the Model page's image section (Update on the Dashboard turns it on and off). With no picture it says nothing.
+
 ## [0.14.0] - 2026-12-14
 
 ### Added
