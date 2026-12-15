@@ -226,7 +226,8 @@ struct Config {
             "Residual view, an experiment: pictures of the language model's internal state while it replies, of one reply at a time, on the "
             "image model's GPU, within image_share");
         add("dream_mode", "snapshots", "live", "Image generation", "choice", "snapshots,blended",
-            "dream's pictures: a new one each time, or each painted on the last one (blended)");
+            "dream's pictures: a new one each time, or each painted on the last one (blended; when their layout stops changing, one "
+            "from noise alone)");
         add("dream_follow", "newest", "live", "Image generation", "choice", "newest,longest",
             "which reply dream follows, of those past their prompts: the newest, or the one with the most tokens; a stream chosen on the "
             "Dashboard goes first");
@@ -238,7 +239,8 @@ struct Config {
         add("dream_noise", "98", "live", "Image generation", "int", "",
             "dream_mode blended: the noise the last picture gets before it is painted on, percent: less changes less (1 to 100)");
         add("dream_seed", "new", "live", "Image generation", "choice", "new,same",
-            "dream's noise: new for each picture, or the same for all of a reply's, so that only the model's state changes them");
+            "dream's noise: new for each picture, or the same for all of a reply's, so that only the model's state changes them "
+            "(snapshots; blended pictures take new noise each, since the same noise painted on again and again becomes part of the picture)");
         add("dream_gain", "1.5", "live", "Image generation", "str", "",
             "how far a dream picture goes from the average one: 0, every picture is that one; 1, as the projection says; more exaggerates it "
             "(0 to 5)");

@@ -336,21 +336,92 @@ $("navbtn").onclick = () => setSide("nav", !document.body.classList.contains("na
 $("panelbtn").onclick = () => setSide("panel", !document.body.classList.contains("panel-open"));
 
 const dash = document.querySelector(".dash");
-const side = () => !dash.classList.contains("wide-tl");   // the right column shown
-const open = (id) => (id !== "pt" || side()) && !$(id).closest(".card").matches(".folded, [hidden]");   // a card unrolled
+const side = () => !dash.classList.contains("wide-tl");   // column c beside the timeline, not under it
+const open = (id) => !$(id).closest(".card").matches(".folded, [hidden]");   // a card unrolled
 
 function layout() {
+  docked();
   if (page() !== "dashboard" && location.hash) return;
   tl.layout();
   tl.draw();
   if (open("strip")) { sp.resize(parseFloat($("tl").style.height) * 4 / 9); sp.draw(); }
-  if (open("heat")) {   // beside the load's strip down to where that ends
-    const beside = open("strip") && !window.matchMedia("(max-width: 1000px)").matches;
-    hm.resize(beside ? $("strip").getBoundingClientRect().bottom - $("heat").getBoundingClientRect().top : 0);
+  if (open("heat")) {   // beside the load's strip, in a row with it: its card down to where that one ends
+    const s = $("strip").closest(".card").getBoundingClientRect(), c = $("heat-card").getBoundingClientRect(), h = $("heat").getBoundingClientRect();
+    const beside = open("strip") && Math.abs(s.top - c.top) < 1 && (s.right <= c.left || c.right <= s.left);
+    hm.resize(beside ? s.bottom - h.top - (c.bottom - h.bottom) : 0);
     hm.draw();
   }
   if (open("pt")) { km.resize(); km.draw(performance.now()); }
 }
+
+// ---- the Dashboard's cards in columns a, b and c, dragged by their headers to another place (this browser only) ----
+const docks = [...dash.querySelectorAll(".dock")], mark = el("div", "dock-mark");
+let dragged = null, wasFlat = false;
+const cards = (d) => [...d.children].filter((c) => c.matches(".card[data-fold]"));
+
+function docked() {   // a column without a card shown gives its room to the others; c without one, the timeline its own
+  const docking = !!dragged, [a, b, c] = docks.map((d) => docking || cards(d).some((x) => !x.hidden));
+  const flat = docking ? wasFlat : !side() || !c;
+  dash.classList.toggle("flat", flat);
+  dash.classList.toggle("no-a", !a);
+  dash.classList.toggle("no-b", !b);
+  dash.classList.toggle("no-c", !c);
+  dash.style.setProperty("--docks", String(Math.max(1, a + b + c)));
+}
+
+try {   // the saved places; a card not among them stays where the page has it
+  const saved = JSON.parse(localStorage.getItem("fb.dock") || "{}");
+  for (const d of docks)
+    for (const key of saved[d.dataset.dock] || []) {
+      const c = dash.querySelector(`.dock > .card[data-fold="${key}"]`);
+      if (c) d.append(c);
+    }
+} catch {}
+
+for (const card of dash.querySelectorAll(".dock > .card[data-fold]")) {
+  const h = card.querySelector(".card-h");
+  h.draggable = true;
+  h.title = "Drag to another place";
+  h.addEventListener("dragstart", (e) => {
+    const r = card.getBoundingClientRect();
+    dragged = card;
+    wasFlat = dash.classList.contains("flat");
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", card.dataset.fold);
+    e.dataTransfer.setDragImage(card, e.clientX - r.left, e.clientY - r.top);
+    requestAnimationFrame(() => {   // after the browser took its picture
+      card.classList.add("dragging");
+      dash.classList.add("docking");
+      docked();
+    });
+  });
+  h.addEventListener("dragend", () => {
+    card.classList.remove("dragging");
+    dash.classList.remove("docking");
+    mark.remove();
+    dragged = null;
+    layout();
+  });
+}
+
+dash.addEventListener("dragover", (e) => {   // the mark where it would go: before the first card whose middle is below
+  if (!dragged) return;
+  const d = e.target.closest(".dock") || docks.find((x) => {
+    const r = x.getBoundingClientRect();
+    return r.width && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top;
+  });
+  if (!d) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "move";
+  const before = cards(d).find((c) => c !== dragged && !c.hidden && e.clientY < c.getBoundingClientRect().top + c.offsetHeight / 2) || null;
+  if (mark.parentNode !== d || mark.nextElementSibling !== before) d.insertBefore(mark, before);
+});
+dash.addEventListener("drop", (e) => {
+  if (!dragged || !mark.parentNode) return;
+  e.preventDefault();
+  mark.replaceWith(dragged);
+  localStorage.setItem("fb.dock", JSON.stringify(Object.fromEntries(docks.map((d) => [d.dataset.dock, cards(d).map((c) => c.dataset.fold)]))));
+});
 
 // the cards that roll up to their header (this browser only)
 document.querySelectorAll(".card[data-fold]").forEach((card) => {
@@ -367,8 +438,20 @@ document.querySelectorAll(".card[data-fold]").forEach((card) => {
   };
 });
 
-// the misses' heatmap: with a mixture of experts whose misses the CPU computes (uploaded ones send no marks)
+// the misses' heatmap: with a mixture of experts whose misses the CPU computes (uploaded ones send no marks); its gain
+// (this browser only) from 1 down to 1/256 of the misses a color stands for
 let policy;   // the expert_policy setting
+const gain = $("heat-gain"), setGain = () => {
+  $("heat-gain-v").textContent = +gain.value === 8 ? "max" : `1/${2 ** (8 - gain.value)}`;
+  hm.gain(2 ** (gain.value - 8));
+};
+gain.value = localStorage.getItem("fb.heat.gain") ?? "8";
+gain.oninput = () => {
+  setGain();
+  localStorage.setItem("fb.heat.gain", gain.value);
+};
+setGain();
+$("heat-clear").onclick = () => hm.clear();
 
 function heatCard() {
   const m = st.hello?.memory, was = $("heat-card").hidden;
@@ -406,7 +489,7 @@ const snapBtn = $("wavesnap");
 snapBtn.classList.toggle("on", tl.snapped());
 snapBtn.onclick = () => { tl.setSnap(!tl.snapped()); snapBtn.classList.toggle("on", tl.snapped()); };
 
-// the timeline full width, the right column hidden (this browser only)
+// the timeline full width, column c under it beside a and b (this browser only)
 function setWide(on) {
   dash.classList.toggle("wide-tl", on);
   $("tlwide").classList.toggle("on", on);

@@ -1,8 +1,8 @@
 // Residual view, an experiment: pictures of the language model's internal state while it replies (the dream settings; F_DRAW
-// frames with `dream`, the stream's id). The newest in the status panel and, with a projection loaded (the hello's dream), on a
-// Dashboard card beside its controls, both rolled up until someone opens them; a click opens it over the page, where it stays
-// while newer ones come and the arrows lead through the last KEEP. Only with the 35B, the model there is a projection for: the
-// panel's section says what else is missing, and downloads the projection.
+// frames with `dream`, the stream's id). With a projection loaded (the hello's dream) the newest on a Dashboard card beside its
+// controls, or across the card above them (expanded), rolled up until someone opens it; a click opens it over the page, where
+// it stays while newer ones come and the arrows lead through the last KEEP, until Clear. Only with the 35B, the model there is
+// a projection for: until it is loaded, the status panel's section says what else is missing, and downloads the projection.
 import { st } from "./state.js";
 
 const KEEP = 100;
@@ -24,13 +24,13 @@ const post = (values) => send("/settings", values);
 // setting) or neither, a switch's
 const CONTROLS = [
   { key: "dream", name: "Update", help: "New pictures while the model replies. Off: the last one stays" },
-  { key: "dream_mode", name: "Mode", help: "Snapshots: a new picture each time. Blended: each is painted on the one before, so one picture goes on changing",
+  { key: "dream_mode", name: "Mode", help: "Snapshots: a new picture each time. Blended: each is painted on the one before, so one picture goes on changing; when it stops changing, one from noise alone starts it again",
     choices: [["snapshots", "Snapshots"], ["blended", "Blended"]] },
   { key: "dream_noise", name: "Change", help: "Blended: how much of a picture is new. 1 keeps the most of the one before",
     range: [1, 10, 1], from: (s) => Math.max(1, Math.min(10, Math.round((s - 78) / 2))), to: (v) => 78 + 2 * v, fmt: (v) => v, only: "blended" },   // 80 to 98% noise
   { key: "dream_steps", name: "Steps", help: "Denoising steps a picture: fewer come faster", range: [1, 16, 1], fmt: (v) => v },
-  { key: "dream_seed", name: "Seed", help: "Of the noise a picture starts from: new for each, or the same for all of a stream's, so that only the model's state changes them",
-    choices: [["new", "New"], ["same", "The same"]] },
+  { key: "dream_seed", name: "Seed", help: "Snapshots: of the noise a picture starts from: new for each, or the same for all of a stream's, so that only the model's state changes them. Blended pictures take new noise each",
+    choices: [["new", "New"], ["same", "The same"]], only: "snapshots" },
   { key: "dream_gain", name: "Exaggeration", help: "How far a picture goes from the average one. 0: every picture is that one; 1: as the model's state says; more overdraws it",
     range: [0, 4, 0.1], fmt: (v) => `${(+v).toFixed(1)}×` },
   { key: "dream_no_text", name: "Less lettering", help: "Pushes the pictures away from written words: 0 is the raw picture, mostly lettering; too much also changes the scene",
@@ -53,38 +53,42 @@ export function dreams(panelHost, card, { words, followed }) {
 
   // ---- a place that shows the newest picture, each fading into the next
   function place() {
-    const b = el("button", "mind-f"), note = el("span");
-    b.say = (text) => { note.textContent = text; };   // until there is a picture
-    b.append(note);
+    const b = el("button", "mind-f");
+    let cleared = 0;
     b.title = "Look at it, and at the ones before";
     b.setAttribute("aria-label", "The model's state as a picture: look at it, and at the ones before");
     b.disabled = true;
     b.onclick = () => view(b.frame);
     b.show = (f) => {
-      const img = el("img"), fade = Math.min(FADE, gap / 3);   // most of the time one picture, not two half there
+      const img = el("img"), fade = Math.min(FADE, gap / 3), was = cleared;   // most of the time one picture, not two half there
       img.alt = "";
       img.src = f.src;
       img.style.transitionDuration = `${fade}ms`;
       img.decode().then(() => {
-        if (b.frame?.n > f.n) return;   // a newer one was faster
+        if (b.frame?.n > f.n || was !== cleared) return;   // a newer one was faster, or Clear came first
         b.frame = f;
         b.disabled = false;
-        note.remove();
         b.append(img);
         img.getBoundingClientRect();   // the fade starts from nothing
         img.classList.add("in");
         setTimeout(() => { while (b.firstChild !== img && img.isConnected) b.firstChild.remove(); }, fade + 50);
       }, () => {});
     };
+    b.clear = () => {
+      cleared++;
+      b.frame = null;
+      b.disabled = true;
+      b.replaceChildren();
+    };
     return b;
   }
 
-  // ---- the status panel's section: the newest picture, or what is missing for one
-  const fold = el("button", "fold", "Residual view"), small = place(), head = el("div", "ph"), section = el("div", "mind-panel"),
+  // ---- the status panel's section: what is missing for pictures, until the projection is loaded
+  const fold = el("button", "fold", "Residual view"), head = el("div", "ph"), section = el("div", "mind-panel"),
     needs = el("div", "hint mind-needs");
   let open = localStorage.getItem("fb.fold.residual-panel") === "0", dflash = false, asked = "";
   head.append(fold);
-  section.append(head, small, el("div", "hint", EXPERIMENT), needs);
+  section.append(head, el("div", "hint", EXPERIMENT), needs);
   panelHost.append(section);
   const roll = () => {
     section.classList.toggle("folded", !open);
@@ -123,8 +127,19 @@ export function dreams(panelHost, card, { words, followed }) {
   }
   setInterval(missing, 1500);
 
-  // ---- the Dashboard's card: the picture and its controls
-  const large = place(), side = el("div", "mind-c"), body = el("div", "mind");
+  // ---- the Dashboard's card: the picture and its controls, beside it or under it (expanded, this browser only)
+  const large = place(), pic = el("div", "mind-pic"), wide = el("button", "mind-x"), side = el("div", "mind-c"), body = el("div", "mind");
+  const expand = (on) => {
+    body.classList.toggle("big", on);
+    wide.innerHTML = `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6">${on
+      ? '<path d="M1 5.5h4.5V1M13 8.5H8.5V13M5.5 5.5 1 1M8.5 8.5 13 13"/>' : '<path d="M1 5V1h4M13 9v4H9M1 1l4.5 4.5M13 13 8.5 8.5"/>'}</svg>`;
+    wide.title = on ? "Beside its settings" : "Full width, its settings under it";
+    wide.setAttribute("aria-label", wide.title);
+    wide.setAttribute("aria-pressed", String(on));
+    localStorage.setItem("fb.mind.big", on ? "1" : "0");
+  };
+  wide.onclick = () => expand(!body.classList.contains("big"));
+  pic.append(large, wide);
   const controls = CONTROLS.map((c) => {
     const row = el("label", "mind-row"), name = el("span", "k", c.name), value = el("span", "v"), input = el(c.choices ? "select" : c.range ? "input" : "button");
     row.title = `${c.key} in flashbang.yaml: ${c.help}`;
@@ -154,11 +169,18 @@ export function dreams(panelHost, card, { words, followed }) {
     input.onchange = () => post({ [c.key]: String(c.to ? c.to(+input.value) : input.value) });
     return { ...c, row, input, value };
   });
-  const reset = el("button", "", "Defaults");
+  const reset = el("button", "", "Defaults"), clear = el("button", "", "Clear"), buttons = el("div", "mind-b");
   reset.title = "The pictures' settings as they come, Update and the GPU share left as they are";
-  side.append(reset);
-  body.append(large, side);
+  clear.title = "Empty the picture and the ones kept before it; new ones come while the model replies";
+  clear.onclick = () => {
+    frames.length = 0;
+    large.clear();
+  };
+  buttons.append(clear, reset);
+  side.append(buttons);
+  body.append(pic, side);
   card.append(el("div", "hint", EXPERIMENT), body);
+  expand(localStorage.getItem("fb.mind.big") === "1");
 
   // ---- one picture over the page
   const dialog = el("dialog", "stream-dialog mind-dialog"), top = el("div", "card-h"), title = el("h2"), close = el("button", "right", "Close"),
@@ -213,8 +235,6 @@ export function dreams(panelHost, card, { words, followed }) {
     live = get("dream")?.value === "1";
     const mode = get("dream_mode")?.value;
     dflash = get("dflash")?.value === "1";
-    small.say(live ? "Pictures come while the model replies" : "Off: turn on Update in Residual view on the Dashboard");
-    large.say(live ? "Pictures come while the model replies" : "Off: turn on Update");
     st.pictures = on && live;
     for (const c of controls) {
       const s = get(c.key);
@@ -236,13 +256,12 @@ export function dreams(panelHost, card, { words, followed }) {
   function hello() {
     on = !!st.hello?.dream;
     st.pictures = on && live;
-    small.hidden = card.hidden = !on;
-    needs.hidden = on;
+    card.hidden = !on;
     engine();
   }
 
   function engine() {   // the models changed, or may have
-    const hide = !st.sys?.engine?.model?.startsWith("35b-");
+    const hide = !st.sys?.engine?.model?.startsWith("35b-") || on;
     if (section.hidden === hide) return;
     section.hidden = hide;
     missing();
@@ -254,7 +273,6 @@ export function dreams(panelHost, card, { words, followed }) {
     came = f.t;
     frames.push(f);
     if (frames.length > KEEP) frames.shift();
-    small.show(f);
     large.show(f);
     number();
     followed(f.id);

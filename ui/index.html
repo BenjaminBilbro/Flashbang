@@ -85,15 +85,35 @@ nav .foot { color: var(--text-muted); font-size: 12px; padding: 4px 10px; line-h
 main#main { min-width: 0; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 14px; }
 .page { display: none; flex-direction: column; gap: 14px; min-width: 0; }
 .page.on { display: flex; }
-.dash { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 3fr); gap: 14px; align-items: start; }
-.dash > .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.dash > .wide { grid-column: 1 / -1; }
-.pair { display: flex; align-items: stretch; gap: 14px; }   /* Compute load and the misses' heatmap */
-.pair > .card { flex: 1 1 0; }
-.pair > .card.folded { align-self: flex-start; }
-.dash.wide-tl > .col:first-child { grid-column: 1 / -1; }   /* the timeline full width, the right column hidden */
-.dash.wide-tl > .side { display: none; }
-@media (max-width: 1000px) { .dash { grid-template-columns: minmax(0, 1fr); } .pair { flex-direction: column; } }
+/* the timeline on top, Streams under it; between them columns a and b of cards, c beside the timeline (or a third under it:
+   .flat, full width or c empty). A card's header drags it to another place (app.js, docks) */
+.dash { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 7fr) minmax(0, 6fr); grid-template-rows: auto auto auto 1fr;
+  gap: 14px; align-items: start; }
+.dash > .dash-tl, .dash > .dash-streams { grid-column: 1 / 3; }
+.dash > .dash-streams { grid-row: 3; }
+.dock { display: flex; flex-direction: column; gap: 14px; min-width: 0; grid-row: 2; }
+.dock[data-dock=a] { grid-column: 1; }
+.dock[data-dock=b] { grid-column: 2; }
+.dock[data-dock=c] { grid-column: 3; grid-row: 1 / 5; }   /* the 1fr row takes what it has beyond the others */
+.dash.no-b > .dock[data-dock=a], .dash.no-a > .dock[data-dock=b] { grid-column: 1 / 3; }
+.dash.no-a > .dock[data-dock=a], .dash.no-b > .dock[data-dock=b], .dash.no-c > .dock[data-dock=c] { display: none; }
+.dash.flat { grid-template-columns: repeat(var(--docks, 3), minmax(0, 1fr)); grid-template-rows: none; }
+.dash.flat > .dash-tl, .dash.flat > .dash-streams { grid-column: 1 / -1; }
+.dash.flat > .dock[data-dock] { grid-column: auto; grid-row: 2; }
+.dash.docking > .dock { align-self: stretch; min-height: 60px; border-radius: 10px; outline: 1px dashed var(--border); outline-offset: 4px; }
+.dock > .card > .card-h { cursor: grab; }
+.dock > .card > .card-h :is(button, input, select, a) { cursor: pointer; }
+.dock > .card.dragging { opacity: 0.4; }
+.dock-mark { height: 3px; margin: -8px 0 -9px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 8px var(--accent-glow); }
+@media (max-width: 1000px) {
+  .dash, .dash.flat { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+  .dash > * { grid-column: 1 !important; grid-row: auto !important; }
+}
+.heat-c { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--text-secondary); }
+.heat-c label { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; }
+.heat-c input { flex: 1; min-width: 40px; max-width: 220px; height: 16px; }
+.heat-c .v { min-width: 34px; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.heat-c button { padding: 2px 10px; font-size: 12px; }
 
 /* cards */
 .card { position: relative; background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px 12px; min-width: 0; }
@@ -217,7 +237,7 @@ pre { background: var(--surface-3); border: 1px solid var(--border); border-radi
 .seye.on { color: var(--k-image); opacity: 1; box-shadow: none; }
 .seye.pinned { background: var(--surface-3); box-shadow: 0 0 0 1px var(--k-image); border-radius: 4px; }
 .ph button.fold { text-transform: inherit; letter-spacing: inherit; font-size: inherit; }   /* Residual view (dream.js) */
-.mind-panel.folded :is(.mind-f, .hint), .mind-panel [hidden] { display: none; }
+.mind-panel.folded .hint, .mind-panel [hidden] { display: none; }
 .mind-panel .hint { font-size: 12px; line-height: 1.5; }
 .mind-needs div { margin-top: 6px; color: var(--text-secondary); }
 .mind-needs button { display: block; margin-top: 4px; padding: 2px 10px; font-size: 12px; }
@@ -229,13 +249,19 @@ pre { background: var(--surface-3); border: 1px solid var(--border); border-radi
 .mind-f img.in { opacity: 1; }
 .mind { display: grid; grid-template-columns: minmax(0, 1fr) minmax(134px, 40%); gap: 4px 14px; align-items: start; }
 .mind-c { display: flex; flex-direction: column; gap: 7px; min-width: 0; font-size: 12px; }
+.mind.big { grid-template-columns: minmax(0, 1fr); gap: 12px; }   /* the picture across the card, its settings under it */
+.mind.big .mind-c { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 7px 18px; align-items: start; }
+.mind-pic { position: relative; min-width: 0; }
+.mind-x { position: absolute; top: 6px; right: 6px; padding: 3px; line-height: 0; background: #000a; border-color: transparent; opacity: 0; }
+.mind-pic:hover .mind-x, .mind-x:focus-visible, .mind.big .mind-x { opacity: 1; }
+.mind-b { display: flex; justify-content: flex-end; gap: 6px; grid-column: 1 / -1; }
+.mind-b button { padding: 2px 10px; font-size: 12px; }
 .mind-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1px 8px; color: var(--text-secondary); }
 .mind-row.none { display: none; }
 .mind-row.idle { opacity: 0.4; }
 .mind-row .v { color: var(--text-primary); font-variant-numeric: tabular-nums; }
 .mind-row input { flex: 1 0 100%; height: 16px; }
 .mind-row select { flex: 1 1 96px; min-width: 0; max-width: 100%; padding: 3px 4px; font-size: 12px; }
-.mind-c > button { align-self: flex-end; padding: 2px 10px; font-size: 12px; }
 .mind-dialog { width: fit-content; max-width: calc(100vw - 32px); }
 .mind-stage { display: flex; align-items: center; gap: 12px; }
 .mind-stage img { display: block; width: min(calc(100vh - 230px), calc(100vw - 200px)); aspect-ratio: 1; border-radius: 8px; background: #000; }
@@ -684,27 +710,32 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
   <main id="main">
     <section class="page" data-page="dashboard">
       <div class="dash">
-        <div class="col">
-          <div class="card">
-            <div class="card-h"><h2>Timeline</h2>
-              <div class="right"><button data-win="10">10 ms</button><button data-win="50" class="on">50 ms</button><button data-win="200">200 ms</button>
-                <button data-win="1000">1 s</button><button id="wavesnap" title="Anchor the left edge at a step start on the lowest running wave">snap to wave</button><button id="tlwide" aria-pressed="false" title="Hide the column beside it, the timeline full width">full width</button><button id="pause" aria-label="Pause timeline" title="Pause timeline">⏸</button></div></div>
-            <div class="legend" id="legend"></div>
-            <div class="cv"><canvas id="tl" aria-label="Timeline of job spans per lane"></canvas><div class="tip"></div></div>
+        <div class="card dash-tl">
+          <div class="card-h"><h2>Timeline</h2>
+            <div class="right"><button data-win="10">10 ms</button><button data-win="50" class="on">50 ms</button><button data-win="200">200 ms</button>
+              <button data-win="1000">1 s</button><button id="wavesnap" title="Anchor the left edge at a step start on the lowest running wave">snap to wave</button><button id="tlwide" aria-pressed="false" title="The timeline full width, the column of cards beside it under it">full width</button><button id="pause" aria-label="Pause timeline" title="Pause timeline">⏸</button></div></div>
+          <div class="legend" id="legend"></div>
+          <div class="cv"><canvas id="tl" aria-label="Timeline of job spans per lane"></canvas><div class="tip"></div></div>
+        </div>
+        <div class="dock" data-dock="a">
+          <div class="card" data-fold="load">
+            <div class="card-h"><h2><button class="fold">Compute load</button></h2><span class="sub" id="strip-sub"></span></div>
+            <div class="legend" id="strip-legend"></div>
+            <div class="cv"><canvas id="strip" aria-label="Compute load over time, stacked by job family (right-click for options)"></canvas><div class="tip"></div></div>
           </div>
-          <div class="pair">
-            <div class="card" data-fold="load">
-              <div class="card-h"><h2><button class="fold">Compute load</button></h2><span class="sub" id="strip-sub"></span></div>
-              <div class="legend" id="strip-legend"></div>
-              <div class="cv"><canvas id="strip" aria-label="Compute load over time, stacked by job family (right-click for options)"></canvas><div class="tip"></div></div>
-            </div>
-            <div class="card" data-fold="heat" id="heat-card" hidden>
-              <div class="card-h"><h2><button class="fold">Expert cache miss heatmap</button></h2><span class="sub">cache misses by layer</span></div>
-              <div class="cv"><canvas id="heat" aria-label="Expert cache misses: a row per layer, layer 0 on top, a column per step"></canvas><div class="tip"></div></div>
+        </div>
+        <div class="dock" data-dock="b">
+          <div class="card" data-fold="heat" id="heat-card" hidden>
+            <div class="card-h"><h2><button class="fold">Expert cache miss heatmap</button></h2><span class="sub">cache misses by layer</span></div>
+            <div class="cv"><canvas id="heat" aria-label="Expert cache misses: a row per layer, layer 0 on top, a column per step"></canvas><div class="tip"></div></div>
+            <div class="heat-c">
+              <label title="How many misses a color stands for: max shows a single miss; lower ones show where a full map saturates">Gain
+                <input type="range" id="heat-gain" min="0" max="8" step="1" value="8" aria-label="Heatmap gain"><span class="v" id="heat-gain-v">max</span></label>
+              <button id="heat-clear" title="Empty the map; new steps fill it again">Clear</button>
             </div>
           </div>
         </div>
-        <div class="col side">
+        <div class="dock" data-dock="c">
           <div class="card" data-fold="kv">
             <div class="card-h"><h2><button class="fold">KV page table</button></h2><span class="sub" id="pt-sub">the KV cache pages in VRAM</span></div>
             <div class="legend" id="pt-legend"></div>
@@ -714,7 +745,7 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
             <div class="card-h"><h2><button class="fold">Residual view</button></h2><span class="sub">the model's state, as a picture</span></div>
           </div>
         </div>
-        <div class="card wide">
+        <div class="card dash-streams">
           <div class="card-h"><h2>Streams</h2><span class="sub" id="streams-sub">no streams</span>
             <div class="right seg" id="stream-modes" aria-label="Stream preview mode">
               <button data-stream-mode="tokens" class="on" aria-pressed="true">Tokens</button>

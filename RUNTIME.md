@@ -494,7 +494,15 @@ The last stage copies the followed sequence's rows of a step to the host after t
 ring of 256 positions (`g_mind`). A picture has 80 rows: the chat template's three, up to 72 of the sequence's last
 tokens (`dream_tokens`, the template's left out; the mean rows before the first ones), the template's five. With `dream_mode`
 snapshots, the default, every picture starts from noise alone; blended ones start from the last one with `dream_noise`
-percent of noise and take the newest tokens at every step but the last two. `dream_follow` says whose, of the replies
+percent of noise and take the newest tokens at every step but the last two; their noise is new each time whatever
+`dream_seed` says (the same noise, painted on again and again, becomes part of the picture: within five pictures at
+`dream_noise` 80, a confetti of it). Blended pictures can still settle on one layout the model's state no longer moves
+(the noise is white and replaces their detail, while their layout, in the low frequencies, carries over; with little
+noise they turn into a pattern that paints itself again): the host keeps the last 8 pictures' brightness in 32 x 32
+cells, less its mean, over its deviation, and after 8 in a row whose layout correlates above 0.6 with the picture 8
+before, the next starts from noise alone. Over 512 x 512 pictures of the 35B's replies that correlation (5th to 95th
+percentile) was -0.28 to 0.45 with `dream_noise` 94 and 0.62 to 0.84 at 80, where a layout stayed or stripes took
+over, then above 0.9. `dream_follow` says whose, of the replies
 past their prompts: the newest or the longest, with `dream_follow_end` (the default) one to its end before the next; a
 `dream_pin` in a `set` frame (a request's id, not a setting) goes before it until that reply ends. One picture is made after another, whenever no request for an image waits, from
 the reply's first token to one picture after its last, within `image_share`; LoRAs in force change them too. The front
@@ -1093,12 +1101,16 @@ tokens.
   time): timeline of every lane, the experts' marks and the KV store's copies and files, load strip (right-click: the
   pinned category, the span), expert cache miss heatmap (a mixture of experts' only: a row per layer, a column per step of a
   wave, so it stands still while nothing runs; black when every expert the step used was in VRAM, else a black body's
-  colors by how many missed, red to bluish white, on a log scale; hidden with the upload policies, whose misses send no
-  marks), KV page table (the first 1024 pages, widened while higher ones are in use or kept), Residual view (2.8;
-  `ui/dream.js`, with the 35B only: the newest picture beside its settings, with a projection loaded, and in the status
-  panel, where it says what is missing for one and downloads the projection; rolled up until it is opened; a click on
-  the picture opens it over the page, where it stays while newer ones come and the arrows lead through the last 100, each
-  with the words it was painted at); these roll up to their headers, and "full width" hides the two on the right; streams
+  colors by how many missed, red to bluish white, on a log scale; a gain under it, from max (one miss shows) down to
+  1/256 of the misses a color stands for, and Clear; hidden with the upload policies, whose misses send no marks), KV
+  page table (the first 1024 pages, widened while higher ones are in use or kept), Residual view (2.8; `ui/dream.js`,
+  with the 35B only: with a projection loaded the newest picture beside its settings, or across the card above them in
+  two columns (the corner button), and Clear; without one the status panel says what is missing and downloads the
+  projection; rolled up until it is opened; a click on the picture opens it over the page, where it stays while newer
+  ones come and the arrows lead through the last 100, each with the words it was painted at); these roll up to their
+  headers and go where their headers are dragged: in columns a and b under the timeline or c beside it ("full width":
+  c under it too), a column without a card shown giving its room to the others, the places and which are rolled up kept
+  in the browser; streams under the timeline and columns a and b
   (with Residual view on an eye in each row: whose state the pictures show, a click keeps them there; token bands or
   80x25 consoles, and the images being made: their steps and a thumbnail of each picture that goes to the client, its
   previews and the finished one, which stays 15 s; a click opens it over the page),

@@ -394,8 +394,8 @@ python tool\load.py --n 16                                        the same throu
 Every job is a span on its lane (GPU streams, CPU and IO workers, the conductor, the waves), on one clock.
 
 - **The UI** (Dashboard): the load strip (share of all compute by job family per 0.5 s), the timeline (every span;
-  space or double-click pauses; QFN's expert misses and promotions as marks; "full width" hides the load strip and
-  the KV page table), the KV page table, the status panel
+  space or double-click pauses; QFN's expert misses and promotions as marks; "full width" spans the page, the column
+  of cards beside it under it), the KV page table, the status panel
   (tok/s, expert misses and promotions a second, NVML metrics). `curl -X POST http://127.0.0.1:11434/snapshot` records a
   second to `snap\snap-<time>.csv`.
 - **A whole run**: `--trace run.csv` with any mode writes every span plus `#step`, `#seq`, `#stats` and `#mem`

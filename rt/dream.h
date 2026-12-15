@@ -2,7 +2,7 @@
 // Residual view, pictures of a language model's state: its DFlash2 taps (rt/mind.h) projected onto FLUX's prompt rows
 // (flux::Model::ctx), in place of a prompt's, by a small transformer fitted on replies the text encoder read too (dream_map).
 // While a reply runs, frames follow one another (dream_mode): new pictures (snapshots), or the last picture with most of its
-// noise back (blended).
+// noise back (blended, new noise each time); blended ones that settle on one layout start again from noise alone (settle).
 // --mode dream, for fitting and trying projections: ctx written out, and pictures from such rows. The file is a list of:
 //   enc <token ids>                                            the prompt's ctx rows [text_rows][D], appended to <file>.ctx
 //   map <taps file> <first row> <rows> <gain> <no_text>         the projection's (dream_map) of rows of taps, appended likewise
@@ -51,6 +51,17 @@ struct Dreamer : flux::Model {
     uint16_t* w = nullptr;
     int mine = 0;         // lat holds a frame of this many pixels a side
     int frames = 0;
+
+    // Blended pictures can settle on one layout the model's state no longer moves: the noise replaces their detail, not
+    // their layout (it is white, a picture's power is in its low frequencies), and with little noise they turn into a
+    // pattern that paints itself again. A layout: brightness in 32 x 32 cells, less its mean, over its deviation. After
+    // STUCK pictures in a row whose layout correlates above STILL with the one KEPT before, the next starts from noise
+    // alone. Over 512 x 512 pictures of the 35B's replies, 8 back, 5th to 95th percentile: -0.28 to 0.45 with dream_noise
+    // 94; 0.62 to 0.84 at 80, a layout that stayed or stripes taking over; above 0.9 once they had
+    static constexpr int KEPT = 8, STUCK = 8;
+    static constexpr float STILL = 0.6f;
+    vector<vector<float>> layouts;   // the last KEPT pictures', the newest last
+    int still = 0;                   // pictures in a row whose layout stayed
 
     bool map(const string& path) {
         std::ifstream f(path, std::ios::binary);
@@ -131,6 +142,42 @@ struct Dreamer : flux::Model {
         return r;
     }
 
+    const uint8_t* picture(const Task& t) override {
+        const uint8_t* p = flux::Model::picture(t);
+        if (p && t.dream)
+            settle(p, t.w, t.h, t.dream == 2);
+        return p;
+    }
+
+    void settle(const uint8_t* p, int w, int h, bool blended) {
+        const int N = 32 * 32;
+        vector<float> c(N), n(N);
+        for (int y = 0; y < h; y += 4)   // every 16th pixel
+            for (int x = 0; x < w; x += 4) {
+                const int i = y * 32 / h * 32 + x * 32 / w;
+                const uint8_t* q = p + ((size_t)y * w + x) * 3;
+                c[i] += 0.3f * q[0] + 0.59f * q[1] + 0.11f * q[2];
+                n[i]++;
+            }
+        float m = 0, v = 0;
+        for (int i = 0; i < N; i++)
+            m += c[i] /= std::max(n[i], 1.f);
+        for (float& x : c)
+            x -= m / N, v += x * x;
+        for (float& x : c)
+            x /= sqrtf(v / N) + 1e-3f;
+
+        if (!blended)
+            layouts.clear();
+        float r = 0;
+        for (int i = 0; layouts.size() == KEPT && i < N; i++)
+            r += c[i] * layouts[0][i];
+        still = layouts.size() == KEPT && r / N > STILL ? still + 1 : 0;
+        layouts.push_back(std::move(c));
+        if (layouts.size() > KEPT)
+            layouts.erase(layouts.begin());
+    }
+
     // ctx from the followed sequence's last rows
     void state(Frame& f, vector<Piece>& r) {
         const int n = g_mind.take(h_emb, std::min(f.tokens, N), f.upto);
@@ -205,8 +252,13 @@ struct Dreamer : flux::Model {
         t->gain = std::clamp(k.gain, 0.f, 5.f);
         t->tokens = std::max(k.tokens, 1);
         t->no_text = std::clamp(k.no_text, 0.f, 5.f);
-        t->seed = k.same ? id : ((uint64_t)id << 32) + frames;
         t->dream = k.blend ? 2 : 1;
+        if (t->dream == 2 && still >= STUCK) {   // settled (settle)
+            printf("dream: the layout settled, a picture from noise\n");
+            t->dream = 1, still = 0;
+        }
+        // blended: new noise each time (the same, painted on again and again, becomes part of the picture within a few)
+        t->seed = k.same && !k.blend ? id : ((uint64_t)id << 32) + frames;
         if (const float a = std::clamp(k.noise, 0.01f, 1.f); t->dream == 2)
             t->from = a / (6.93f - 5.93f * a);   // sigma's inverse
         return t;

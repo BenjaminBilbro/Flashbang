@@ -1,8 +1,8 @@
-// Expert cache miss heatmap (dashboard, right column): a row per layer, the first on top, and a column per step, one
+// Expert cache miss heatmap (dashboard): a row per layer, the first on top, and a column per step, one
 // wave's pass through the layers, the newest at the right; so the map moves only while steps run. A cell is black when
 // every expert the step used in that layer was in VRAM, else the color of a black body, hotter the more experts missed
-// (log scale, the same for every model). Layers a step has not reached are empty, and so is a column for the steps that
-// ran while the browser was away.
+// (log scale, the same for every model; gain, below 1, takes that many times the misses: under 1, toward black). Layers a
+// step has not reached are empty, and so is a column for the steps that ran while the browser was away. clear() empties it.
 import { st, css, showTip, waveName } from "./state.js";
 import { gpuOf } from "./memory-plan.js";
 
@@ -20,8 +20,9 @@ export function heat(n) {
   return lo.map((v, k) => Math.round(v + (hi[k] - v) * f));
 }
 
-// as ImageData's pixels
-const LUT = Uint32Array.from({ length: 1024 }, (_, n) => heat(n).reduce((c, v, k) => c | (v << (8 * k)), 0xff000000));
+// as ImageData's pixels, for misses times g
+const lut = (g) => Uint32Array.from({ length: 1024 }, (_, n) => (n * g >= 1 ? heat(n * g) : heat(1).map((v) => Math.round(v * n * g)))
+  .reduce((c, v, k) => c | (v << (8 * k)), 0xff000000));
 
 export function heatmap(cv, tip) {
   const ctx = cv.getContext("2d"), cells = document.createElement("canvas"), cc = cells.getContext("2d");
@@ -31,6 +32,7 @@ export function heatmap(cv, tip) {
   let session = 0;       // the hello's clock: the same again when the browser comes back to the same engine
   let gap = false, dirty = true, mouse = null;
   let cw = CELL_W, ch = CELL_H, dpr = 1;   // a cell, device pixels
+  let LUT = lut(1);
   const layers = () => st.hello?.bounds?.at(-1) || 0;
   const shown = () => frozen || cols;
   const room = () => Math.max(0, Math.floor((cv.width - AX_W * dpr) / cw));   // columns that fit
@@ -73,6 +75,19 @@ export function heatmap(cv, tip) {
 
   function pause(p) {
     frozen = p ? cols.slice() : null;
+    dirty = true;
+  }
+
+  function gain(g) {
+    LUT = lut(g);
+    dirty = true;
+  }
+
+  function clear() {
+    cols = [];
+    byId.clear();
+    if (frozen) frozen = [];
+    gap = false;
     dirty = true;
   }
 
@@ -137,5 +152,5 @@ export function heatmap(cv, tip) {
     mouse = null;
     tip.style.display = "none";
   });
-  return { hello, step, miss, done, pause, resize, draw };
+  return { hello, step, miss, done, pause, gain, clear, resize, draw };
 }
