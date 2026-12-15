@@ -1930,7 +1930,7 @@ template <bool GR> static void fp4(dim3 grid, const uint8_t* W, size_t ldw, CuAc
 
 bool cu_fp4(int w, int K) {
 #ifdef FB_SM120A
-    if (w != T_NVFP4 || K % F4K || !cu_fp4_parts)
+    if (w != T_NVFP4 || K % F4K || K > 16 * F4T || !cu_fp4_parts)   // k_quant_fp4: a thread per 16
         return false;
 
     static int sm[16] = {};

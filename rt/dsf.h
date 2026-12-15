@@ -99,7 +99,7 @@ struct Model {
     float* lg;              // router logits
     int* ids;
     float* wts;
-    int *pos, *ng, *gslot, *goff, *rows, *nmiss;
+    int *pos, *ng, *gslot, *goff, *rows, *tiles, *nmiss;
     float *xf, *hg, *hu, *ys;   // the FFN input, the shared expert
     float *gu, *hh, *yd, *yg;   // the resident experts
     float* e[NG] = {};          // Engram rows of its modules on this stage (NGH x ED a token)
@@ -167,6 +167,7 @@ struct Model {
     GraphCache graphs;
 
     static constexpr int ER = 16;                      // embedding and Engram rows per work item
+    static constexpr int MMA_T = 64;                   // tokens a step from which the experts run on the tensor cores
     static constexpr size_t A2 = (TMAX + 2) * TOPK;    // routing entries per layer
     static constexpr int RC = 8;                       // the CPU sum in RC column chunks
 
@@ -391,6 +392,7 @@ struct Model {
         ng = (int*)dv(1, "workspace: ng");
         gslot = (int*)dv(NE, "workspace: gslot");
         goff = (int*)dv(NE + 1, "workspace: goff");
+        tiles = (int*)dv(2 + NE + A2 / 8, "workspace: tiles");
         nmiss = (int*)dv(1, "workspace: nmiss");
         md = (Meta*)dv(sizeof(Meta) / 4, "workspace: md");
     }
@@ -757,11 +759,24 @@ struct Model {
     void moe(int l, int T, cudaStream_t st) {
         const XCache::Layer& xl = xc->L[l];
         const int A = T * TOPK, gmax = std::min({ A, (int)xl.ex.size(), NE });
-        cu_quant(xl.tg, xf, T, D, act);
-        cu_gemv_grouped(xl.tg, xl.slab, xl.ldg, xl.bytes, ng, gslot, goff, rows, gmax, act, gu, 2 * FF, D);
+        const uint8_t* wd = xl.slab + 2 * FF * xl.ldg;
+        // many rows an expert: each expert's weights read once, on the tensor cores; MXFP4's not (no faster at a
+        // prompt step's 4 rows an expert)
+        const bool mg = T >= MMA_T && xl.tg != fb::T_MXFP4, md = T >= MMA_T && xl.td != fb::T_MXFP4;
+        cu_quant(xl.tg, xf, T, D, act, mg ? CU_GROUPED : CU_AUTO);
+        if (mg) {
+            cu_mma_tiles(xl.tg, D, ng, goff, gmax, tiles);
+            cu_mma_grouped(xl.tg, xl.slab, xl.ldg, xl.bytes, tiles, gslot, goff, rows, gmax, A, act, gu, 2 * FF, D);
+        } else
+            cu_gemv_grouped(xl.tg, xl.slab, xl.ldg, xl.bytes, ng, gslot, goff, rows, gmax, act, gu, 2 * FF, D);
         dsf_swiglu_rows(gu, hh, A, clamp, st);
-        cu_quant(xl.td, hh, A, FF, act);
-        cu_gemv_grouped(xl.td, xl.slab + 2 * FF * xl.ldg, xl.ldd, xl.bytes, ng, gslot, goff, nullptr, gmax, act, yd, D, FF);
+        cu_quant(xl.td, hh, A, FF, act, md ? CU_GROUPED : CU_AUTO);
+        if (md && (!mg || cu_fp4(xl.td, FF) != cu_fp4(xl.tg, D)))
+            cu_mma_tiles(xl.td, FF, ng, goff, gmax, tiles);
+        if (md)
+            cu_mma_grouped(xl.td, wd, xl.ldd, xl.bytes, tiles, gslot, goff, nullptr, gmax, A, act, yd, D, FF);
+        else
+            cu_gemv_grouped(xl.td, wd, xl.ldd, xl.bytes, ng, gslot, goff, nullptr, gmax, act, yd, D, FF);
         dsf_moe_gather(yd, pos, wts, yg, T, st);
     }
 

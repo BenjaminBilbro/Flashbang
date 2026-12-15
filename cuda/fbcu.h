@@ -46,7 +46,7 @@ void cu_gemv_grouped(int w, const uint8_t* W, size_t ldw, size_t wstride, const 
 void cu_mma_tiles(int w, int K, const int* ng, const int* off, int gmax, int* tiles);
 void cu_mma_grouped(int w, const uint8_t* W, size_t ldw, size_t wstride, const int* tiles, const int* gslot, const int* off,
                     const int* rows, int gmax, int rmax, CuAct a, float* C, int N, int K);
-// whether weights of type w, K wide, run on this device's FP4 tensor cores: NVFP4, K % 256 == 0 (and N % 128 == 0), an sm_120
+// whether weights of type w, K wide, run on this device's FP4 tensor cores: NVFP4, K % 256 == 0 up to 4096 (and N % 128 == 0), an sm_120
 // in builds with sm_120a code. The activations are in 4 bits too (E2M1, a UE4M3 scale per 16 and a float per row), as
 // cu_fp4_parts of them: 1, or 2 whose sum is about as exact as int8 (q [M][parts][K / 2], m [M][parts][K / 16] bytes,
 // s [M][parts]); 0: off, NVFP4 as the other types

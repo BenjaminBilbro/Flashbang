@@ -60,13 +60,13 @@ it). W must be 16-byte aligned with 16 bytes of readable tail padding.
   and `k_ksum` adds the partial sums.
 
 - **FP4** (`k_fp4`, `k_quant_fp4`): NVFP4 on the FP4 tensor cores of sm_120 (RTX 50, RTX PRO Blackwell), where `cu_fp4`
-  says so: K a multiple of 256, N of 128, code for sm_120a (`FB_SM120A`). Both operands stay in 4 bits: the raw GGUF
-  blocks (E2M1 values, a UE4M3 scale per 16) are the 16-row operand of `mma.sync` with block scaling, the activations, in
-  the same format plus a float a row, its 8 columns. One kernel for a matrix (`CU_FP4`) and the grouped experts (`CU_GROUPED`
-  picks it): blocks of 128 W rows by up to 64 columns, 256 elements a step, the next step's copied under the MMAs. 4-bit
-  activations are coarse (10% rms error on Gaussian rows, int8 0.6%), so by default (`cu_fp4_parts` 2) a row goes in as two
-  columns, its E2M1 value and the rounding error of that (0.9%); 1 is what other engines run on NVFP4 checkpoints.
-  The other paths decode NVFP4 to int8.
+  says so: K a multiple of 256 up to 4096, N of 128, code for sm_120a (`FB_SM120A`). Both operands stay in 4 bits: the
+  raw GGUF blocks (E2M1 values, a UE4M3 scale per 16) are the 16-row operand of `mma.sync` with block scaling, the
+  activations, in the same format plus a float a row, its 8 columns. One kernel for a matrix (`CU_FP4`) and the grouped
+  experts (`CU_GROUPED` picks it): blocks of 128 W rows by up to 64 columns, 256 elements a step, the next step's copied
+  under the MMAs. 4-bit activations are coarse (10% rms error on Gaussian rows, int8 0.6%), so by default
+  (`cu_fp4_parts` 2) a row goes in as two columns, its E2M1 value and the rounding error of that (0.9%); 1 is what other
+  engines run on NVFP4 checkpoints. The other paths decode NVFP4 to int8.
 
 ## Performance notes
 

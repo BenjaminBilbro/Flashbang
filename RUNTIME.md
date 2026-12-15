@@ -892,7 +892,8 @@ tokens.
   and the routing beside the shared expert.
 - `cuda/fbcu.cu` (fbcu): quantized GEMV (M <= 8 rows a pass, the full passes in one launch) and int8 `mma.sync` GEMM
   over the GGUF integer formats, GPU activation quantization (`cu_quant`), the grouped expert GEMV, and the grouped
-  experts on the tensor cores for steps of 32 tokens or more (Inkling, GLM: 64), which read each expert's weights once:
+  experts on the tensor cores for steps of 32 tokens or more (Inkling, GLM, DSF: 64; DSF's MXFP4 experts stay in GEMVs,
+  no faster there at a prompt step's 4 rows an expert), which read each expert's weights once:
   experts with up to 16 rows in a tile of 16, the others in tiles of 32, both from a list of the step's tiles
   (`cu_mma_tiles`, `cu_mma_grouped`); NVFP4 ones on sm_120 in 4 bits, weights and activations (`fp4_parts`, `cu_fp4`:
   cuda/README.md). `Model::gemm` picks GEMV up to 16
