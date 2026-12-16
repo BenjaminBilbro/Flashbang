@@ -1199,7 +1199,7 @@ int main(int argc, char** argv) {
     // ---- the image model: beside the language model, or alone (RUNTIME.md 2.8)
     const ImageInfo* image_info = nullptr;
     unique_ptr<img::Model> image_model;
-    img::Dreamer* dreamer = nullptr;   // it, when it paints the language model's state (Residual view, dream_map)
+    img::Dreaming* dreamer = nullptr;   // it, when it paints the language model's state (Residual view, dream_map)
     size_t image_bytes = 0, image_ram = 0, image_free = 0;   // its VRAM and pinned RAM; what was free on its GPU
     string image_json, image_loras;                          // for the hello; its LoRAs (rt/lora.h)
     if (images) {
@@ -1211,7 +1211,7 @@ int main(int argc, char** argv) {
         }
 
         string map = cfg.s("dream_map");
-        if (map.empty() && cfg.b("dflash")) {   // the app's download
+        if (map.empty() && !alone) {   // the app's download, for the language model that runs
             const auto file = std::filesystem::path(path).parent_path() / ("residual-view-" + cfg.model + "-" + image_info->id + ".bin");
             map = std::filesystem::exists(file) ? file.string() : "";
         }
@@ -1222,6 +1222,15 @@ int main(int argc, char** argv) {
                 image_model = std::move(d);
             } else {
                 fprintf(stderr, "%s: not a projection for %s\n", map.c_str(), image_info->name);
+            }
+        }
+        if ((mode == "dream" || !alone) && image_info->arch == ImageArch::MOSS) {   // no map: Qwen3.5 9B's own rows
+            auto d = make_unique<moss::Dreamer>();
+            if ((map.empty() || d->map(map)) && d->load(path, direct)) {
+                dreamer = d.get();
+                image_model = std::move(d);
+            } else {
+                fprintf(stderr, "%s: not a map for %s\n", map.c_str(), image_info->name);
             }
         }
 
@@ -1253,7 +1262,9 @@ int main(int argc, char** argv) {
 
     auto image_on = [&](int d) { return image_model && d == image_model->dev ? image_bytes : 0; };   // its VRAM on device d
     if (mode == "dream")
-        return image_info && image_info->arch == ImageArch::FLUX3 ? img::dream(static_cast<flux::Model&>(*image_model), image) : 1;
+        return !image_info ? 1
+               : image_info->arch == ImageArch::MOSS ? moss::dream(static_cast<moss::Model&>(*image_model), image, image_loras)
+                                                     : img::dream(static_cast<flux::Model&>(*image_model), image);
     if (mode == "image")
         return image_model ? img::test(*image_model, image_info, image, image_loras) : 1;
     if (mode == "serve" && cfg.s("model") == "none") {
@@ -1416,7 +1427,7 @@ int main(int argc, char** argv) {
         printf("DFlash2: %s\n", has_df ? dp.c_str() : got ? "not a drafter for this model, MTP instead" : ("no manifest at " + dp + ", MTP instead").c_str());
     }
     if (dreamer) {
-        g_mind.ready = A::qfn && !dense && has_df && g_mind.K == dfl::NT * A::D;
+        g_mind.ready = A::qfn && (dense ? g_mind.K == dn::D : has_df && g_mind.K == dfl::NT * A::D);   // a dense model's last layer, else the taps
         if (!g_mind.ready)
             printf("Residual view: the projection is for another model, or dflash is off: no pictures\n");
     }
@@ -2175,7 +2186,7 @@ int main(int argc, char** argv) {
     const int kv_row = g_tel.add_row("KV copies", "KV");   // the KV store's (rt/kvstore.h): its copies, then its files
     g_tel.add_row("KV files", "KV");
     vector<GpuLane*> gpu;
-    img::Dreamer::Look look;   // the dream_ settings
+    img::Dreaming::Look look;   // the dream_ settings
     bool dream_longest = false, dream_end = true;   // dream_follow, dream_follow_end
     uint32_t dream_pin = 0;    // the reply chosen on the Dashboard
     uint32_t dreamt = 0;       // the reply of the last frame, while it has no last one

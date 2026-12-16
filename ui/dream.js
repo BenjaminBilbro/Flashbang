@@ -1,8 +1,10 @@
 // Residual view, an experiment: pictures of the language model's internal state while it replies (the dream settings; F_DRAW
 // frames with `dream`, the stream's id). With a projection loaded (the hello's dream) the newest on a Dashboard card beside its
 // controls, or across the card above them (expanded), rolled up until someone opens it; a click opens it over the page, where
-// it stays while newer ones come and the arrows lead through the last KEEP, until Clear. Only with the 35B, the model there is
-// a projection for: until it is loaded, the status panel's section says what else is missing, and downloads the projection.
+// it stays while newer ones come and the arrows lead through the last KEEP, until Clear. With the 9B, 27B, 35B or Flash Next
+// beside FLUX 3 Image Klein or MOSS-Image, through the projection for the pair (residual-view-<model>-<image model>), or the
+// 9B and MOSS-Image without one (its text encoder is the 9B): until they are there, the status panel's section says what
+// else is missing, and downloads the projection if the catalog has it.
 import { st } from "./state.js";
 
 const KEEP = 100;
@@ -28,7 +30,7 @@ const CONTROLS = [
     choices: [["snapshots", "Snapshots"], ["blended", "Blended"]] },
   { key: "dream_noise", name: "Change", help: "Blended: how much of a picture is new. 1 keeps the most of the one before",
     range: [1, 10, 1], from: (s) => Math.max(1, Math.min(10, Math.round((s - 78) / 2))), to: (v) => 78 + 2 * v, fmt: (v) => v, only: "blended" },   // 80 to 98% noise
-  { key: "dream_steps", name: "Steps", help: "Denoising steps a picture: fewer come faster", range: [1, 16, 1], fmt: (v) => v },
+  { key: "dream_steps", name: "Steps", help: "Denoising steps a picture: fewer come faster. MOSS-Image needs 8 or more, and with its turbo LoRA on takes the LoRA's 4", range: [1, 16, 1], fmt: (v) => v },
   { key: "dream_seed", name: "Seed", help: "Snapshots: of the noise a picture starts from: new for each, or the same for all of a stream's, so that only the model's state changes them. Blended pictures take new noise each",
     choices: [["new", "New"], ["same", "The same"]], only: "snapshots" },
   { key: "dream_gain", name: "Exaggeration", help: "How far a picture goes from the average one. 0: every picture is that one; 1: as the model's state says; more overdraws it",
@@ -50,6 +52,7 @@ export function dreams(panelHost, card, { words, followed }) {
   const frames = [];   // { n, id, at, w, t, src, words }, the newest last
   let count = 0, viewed = null, live = false, on = false;   // live: Update is on; on: the models loaded have pictures
   let came = 0, gap = Infinity;   // when the last picture came, and the time between them of late (ms)
+  let distilled = 0;   // the steps of the distillation LoRA in force (the engine's F_LORAS frame), the pictures' own
 
   // ---- a place that shows the newest picture, each fading into the next
   function place() {
@@ -103,14 +106,18 @@ export function dreams(panelHost, card, { words, followed }) {
 
   async function missing() {
     if (!open || on || section.hidden) return;
-    let view;
-    try { view = (await (await fetch("/catalog")).json()).residual_views[0]; } catch { return; }   // the front end is restarting
-    const e = st.sys?.engine || {}, job = view.job, going = ["downloading", "verifying"].includes(job?.state), rows = [];
+    let views;
+    try { views = (await (await fetch("/catalog")).json()).residual_views; } catch { return; }   // the front end is restarting
+    const e = st.sys?.engine || {}, lm = e.model?.split("-")[0], im = e.image?.split("-")[0];
+    const view = views.find((v) => v.key === `residual-view-${lm}-${im}`), job = view?.job, rows = [];
+    const going = ["downloading", "verifying"].includes(job?.state);
     const row = (text, name, act) => rows.push([text, name, act]);
     const load = (action) => () => send("/catalog", { action, key: view.key }).then(missing);
-    if (!e.image?.startsWith("flux3k")) row("Load FLUX 3 Image Klein beside this model, on the Model page.");
-    if (!dflash) row("Turn on DFlash2 drafts in this model's settings, on the Model page.");
-    if (going) row(`Downloading the projection: ${Math.round(100 * job.done / job.total)}%`, "Cancel", load("cancel"));
+    const own = lm === "9b" && im === "moss";   // MOSS-Image reads the 9B's state as it is
+    if (!im) row("Load an image model beside this model, on the Diffusion page: MOSS-Image or FLUX 3 Image Klein.");
+    if (/^(35b|qfn)$/.test(lm) && !dflash) row("Turn on DFlash2 drafts in this model's settings, on the Model page.");   // their taps
+    if (!im || own) { /* no projection */ } else if (!view) row("The catalog has no projection for this pair of models yet.");
+    else if (going) row(`Downloading the projection: ${Math.round(100 * job.done / job.total)}%`, "Cancel", load("cancel"));
     else if (!view.installed) row(`Download the projection, the file that turns this model's state into pictures.${job && !["cancelled", "done"].includes(job.state) ? ` The last try stopped: ${job.state}` : ""}`,
       `Download (${Math.round(view.size / 1e6)} MB)`, load("download"));
     if (!rows.length && e.status === "loading") row("The models are loading.");
@@ -250,10 +257,29 @@ export function dreams(panelHost, card, { words, followed }) {
       c.row.classList.toggle("idle", !!c.only && c.only !== mode);
     }
     reset.onclick = () => post(Object.fromEntries(CONTROLS.filter((c) => c.key.startsWith("dream_")).map((c) => [c.key, get(c.key)?.default]).filter((x) => x[1] !== undefined)));
+    lock();
     if (!live) followed(0);
   }
 
+  // Steps while a distillation LoRA is in force: its own, not to be changed
+  function lock() {
+    const c = controls.find((c) => c.key === "dream_steps");
+    c.input.disabled = !!distilled;
+    c.row.title = distilled ? `Locked at ${distilled}: the LoRA in force on the Diffusion page is made for ${distilled} steps` : `${c.key} in flashbang.yaml: ${c.help}`;
+    if (distilled) {
+      c.input.value = distilled;
+      c.value.textContent = c.fmt(distilled);
+    }
+  }
+
+  function loras(j) {   // the engine's LoRA set, loaded
+    distilled = j.steps || 0;
+    lock();
+  }
+
   function hello() {
+    distilled = 0;
+    lock();
     on = !!st.hello?.dream;
     st.pictures = on && live;
     card.hidden = !on;
@@ -261,7 +287,7 @@ export function dreams(panelHost, card, { words, followed }) {
   }
 
   function engine() {   // the models changed, or may have
-    const hide = !st.sys?.engine?.model?.startsWith("35b-") || on;
+    const hide = !/^(35b|qfn|27b|9b)-/.test(st.sys?.engine?.model || "") || on;
     if (section.hidden === hide) return;
     section.hidden = hide;
     missing();
@@ -281,5 +307,5 @@ export function dreams(panelHost, card, { words, followed }) {
   section.hidden = true;
   hello();
   roll();
-  return { config, hello, engine, show };
+  return { config, hello, engine, show, loras };
 }

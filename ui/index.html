@@ -329,7 +329,7 @@ button.primary { background: var(--accent); color: #fff; border-color: var(--acc
   background: var(--surface-2); color: var(--text-primary); font: 12px/1.5 Consolas, "Cascadia Mono", monospace; overflow-wrap: anywhere; }
 #set-command .inline { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding-bottom: 8px; }
 .setcols { columns: 470px 3; column-gap: 14px; }
-#model-head .card-h:last-child { margin-bottom: 0; }
+#model-head .card-h:last-child, #image-head .card-h:last-child { margin-bottom: 0; }
 #image-config { margin-top: 14px; }
 #loras { container-type: inline-size; }
 #loras > .card { margin-top: 14px; }
@@ -465,7 +465,7 @@ input[type=range] { width: 100%; padding: 0; border: 0; background: none; accent
 .tensor-dialog canvas, .tensor-dialog img { display: block; width: 100%; aspect-ratio: 2 / 1; }
 .tensor-dialog [hidden] { display: none; }
 .tensor-stats { display: flex; flex-wrap: wrap; gap: 10px 24px; margin-top: 12px; font-variant-numeric: tabular-nums; }
-/* Model page: the language models and the image models, a row per model with a cell per package, each list's selected package's details and actions beside it (the image model's settings under its list) */
+/* Model and Diffusion pages: the language models on one, the image models on the other, a row per model with a cell per package, the selected package's details and actions beside the list (on Diffusion the LoRAs and the image model's settings under it) */
 .mdl-section { container-type: inline-size; }
 .mdl-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); gap: 14px; align-items: start; }
 .mdl-lead { color: var(--text-secondary); }
@@ -701,6 +701,7 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
     <a href="#dashboard" data-page="dashboard"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="6" rx="1"/><rect x="9" y="2" width="5" height="3" rx="1"/><rect x="9" y="7" width="5" height="7" rx="1"/><rect x="2" y="10" width="5" height="4" rx="1"/></svg>Dashboard</a>
     <a href="#memory" data-page="memory"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="4" width="12" height="8" rx="1"/><path d="M5 4v8M8 4v8M11 4v8"/></svg>Memory</a>
     <a href="#model" data-page="model"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.8l5.4 3.1v6.2L8 14.2l-5.4-3.1V4.9z"/><path d="M2.6 4.9L8 8l5.4-3.1M8 8v6.2"/></svg>Model</a>
+    <a href="#diffusion" data-page="diffusion"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.5"/><circle cx="5.6" cy="6.3" r="1.2"/><path d="M2.2 12l3.4-3.4 2.4 2 3-3.4 3 3.6"/></svg>Diffusion</a>
     <a href="#tensors" data-page="tensors"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M2 3h12M2 6h12M2 9h12M2 12h12M5 2v11M11 2v11"/></svg>Tensors</a>
     <a href="#chat" data-page="chat"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 3h11v7.5h-6L4.5 13v-2.5h-2z"/></svg>Chat</a>
     <div class="sep"></div>
@@ -772,7 +773,10 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
       <div class="card set-head" id="model-head" hidden></div>
       <div class="mdl-section" id="language-section"><div class="mdl-layout"><div class="mdl-list"></div><div class="mdl-details"></div></div></div>
       <div id="model-config" hidden></div>
-      <div class="mdl-section" id="image-section" hidden><div class="mdl-layout">
+    </section>
+    <section class="page" data-page="diffusion">
+      <div class="card set-head" id="image-head" hidden></div>
+      <div class="mdl-section" id="image-section"><div class="mdl-layout">
         <div><div class="mdl-list"></div><div id="loras" hidden></div><div id="image-config" hidden></div></div>
         <div class="mdl-details"></div>
       </div></div>
@@ -781,7 +785,8 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
     <section class="page" data-page="settings">
       <div class="card set-head">
         <div class="card-h"><h2>Settings</h2><span class="sub" id="set-path"></span></div>
-        <div class="hint">The machine's and the server's, whichever model runs; a loaded model's own are on the <a href="#model">Model</a> page.
+        <div class="hint">The machine's and the server's, whichever model runs; a loaded language model's own are on the <a href="#model">Model</a> page,
+          an image model's on the <a href="#diffusion">Diffusion</a> page.
           Every change is saved at once; those marked <span class="badge restart">restart</span> wait for Restart engine. Hover a setting's
           name for its key in the file.</div>
         <div id="set-banner"></div>

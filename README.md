@@ -44,9 +44,11 @@ The following models are supported. Weights are on Hugging Face, with a range of
 
 All models include abliterated versions that can be activated by toggling "refusal override" in the model settings.
 
-Flashbang also supports image diffusion, and exactly one model so far:
+Flashbang also supports image diffusion, with two models so far:
 
 - **FLUX 3 Image Klein**, text to image, about 5 GiB of VRAM (Q4) on one GPU. Its license allows non-commercial use.
+- **MOSS-Image**, text to image, about 5 GiB of VRAM (Q4) on one GPU and 4 GiB of RAM for its text encoder, Qwen 3.5 9B.
+  Apache 2.0.
 
 You can have an LLM and an image model loaded at the same time. 
 
@@ -93,12 +95,13 @@ For Windows (an NVIDIA RTX 30 series GPU or newer, driver 575 or newer):
    the dashboard's Model page.
 3. Once the model is loaded, point your client at `http://127.0.0.1:11434/v1`. No API key is needed. The model name `local-model` always resolves to whichever language model is loaded, and `local-diffusion` to the image model.
 
-Image clients use `/v1/images/generations`.
+Image clients use `/v1/images/generations`; the image models are on the dashboard's Diffusion page.
 
-LoRAs change what the image model draws: a style, a character. The Model page searches [Civitai](https://civitai.com)
-for those made for FLUX 3 Klein and downloads them (many need a free account's API key), or put `.safetensors` files
+LoRAs change what the image model draws: a style, a character. The Diffusion page searches [Civitai](https://civitai.com)
+for those made for the image model loaded and downloads them (many need a free account's API key), or put `.safetensors` files
 into `loras` in the models folder. Switch on one or several and set how strongly each works: the next picture has
-them. Each comes with a license of its own.
+them. Each comes with a license of its own. MOSS-Image's first download brings one too, a turbo LoRA: 4 steps a
+picture in place of 28, as long as it is on.
 
 Settings, logs and downloaded models are stored in `%LOCALAPPDATA%\Flashbang`.
 

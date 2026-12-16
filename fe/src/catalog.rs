@@ -458,8 +458,8 @@ async fn fetch(client: &reqwest::Client, cdn: &Cdn, file: &File, start: u64, end
     Ok(())
 }
 
-// the catalog with each package's state here, for the dashboard's Model page and the status window (running: the files the
-// engine has open)
+// the catalog with each package's state here, for the dashboard's Model and Diffusion pages and the status window (running:
+// the files the engine has open)
 pub fn status(downloads: &Downloads, loaded: &[Option<String>], running: &[PathBuf]) -> Value {
     let dir = crate::paths::models();
     let (ram, vram) = machine();

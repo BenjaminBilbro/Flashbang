@@ -174,7 +174,10 @@ async fn catalog_post(State(app): State<Arc<App>>, request: JsonBody) -> Result<
     let request = body(request)?;
     let key = request["key"].as_str().ok_or_else(|| ApiError::bad("Expected a package key", "key"))?;
     match request["action"].as_str() {
-        Some("download") => app.downloads.start(key).map_err(|e| ApiError::bad(format!("{e:#}"), "key"))?,
+        Some("download") => {
+            app.downloads.start(key).map_err(|e| ApiError::bad(format!("{e:#}"), "key"))?;
+            let _ = loras::with_package(&app.lora_downloads, key).await; // (its own download shows on the Diffusion page)
+        }
         Some("cancel") => app.downloads.cancel(key),
         Some("discard") => {
             app.downloads.cancel(key);
@@ -378,7 +381,7 @@ async fn settings_post(State(app): State<Arc<App>>, request: JsonBody) -> Result
     let request = body(request)?;
     if ["model", "image_model", "image_loras", "ipc"].iter().any(|k| request.get(k).is_some()) {
         return Err(ApiError::bad(
-            "Select the models on the Model page; the frontend manages the engine transport",
+            "Select the models on the Model and Diffusion pages; the frontend manages the engine transport",
             "",
         ));
     }

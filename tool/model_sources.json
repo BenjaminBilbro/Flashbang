@@ -1486,6 +1486,112 @@
         "sha256": "100a3a5af8f1a2943dca0d127671bcaa93ad894a63330825219f1a0a44451f22",
         "size": 19593
       }
+    },
+    "moss-q4": {
+      "model": "moss",
+      "quant": "Q4",
+      "name": "MOSS-Image-Q4",
+      "image": [
+        {
+          "url": "https://huggingface.co/unsloth/MOSS-Image-SFT-GGUF/resolve/40d3b35cea314e6069cd09bd5ac9a4005760b3b1/MOSS-Image-SFT-UD-Q4_K_XL.gguf",
+          "name": "MOSS-Image-SFT-UD-Q4_K_XL.gguf",
+          "sha256": "efe318d6ba48e9012fc650f642f9956e6ea382ee4098a6d7e903455ba2d58f0f",
+          "size": 3419844768
+        }
+      ],
+      "encoder": [
+        {
+          "url": "https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/resolve/9716a636ee4bddc3fed678220b7a33dd2a4160ae/Qwen3.5-9B-Q4_K_M.gguf",
+          "name": "Qwen3.5-9B-Q4_K_M.gguf",
+          "sha256": "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe",
+          "size": 5868826976
+        }
+      ],
+      "vae": [
+        {
+          "url": "https://huggingface.co/Comfy-Org/flux2-klein/resolve/5b3abca5c0dc1ecd4eaf3340868d09063fc1c965/split_files/vae/flux2-vae.safetensors",
+          "name": "flux2-vae.safetensors",
+          "sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
+          "size": 336211292
+        }
+      ],
+      "assets": [
+        {
+          "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/f972bd4b4b9e3852133cc5da954d87bc32cd8fb9/tokenizer/tokenizer.json",
+          "name": "tokenizer.json",
+          "sha256": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523",
+          "size": 19989325
+        },
+        {
+          "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/f972bd4b4b9e3852133cc5da954d87bc32cd8fb9/tokenizer/chat_template.jinja",
+          "name": "chat_template.jinja",
+          "sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+          "size": 7756
+        },
+        {
+          "name": "NOTICE",
+          "text": "MOSS-Image is OpenMOSS's (Fudan University, the Shanghai Innovation Institute and MOSI Intelligence), under the Apache License 2.0 (LICENSE).\n\nUnsloth AI quantized its transformer's weights to GGUF.\n\nFlashbang packed those weights as they are, with the text encoder (Qwen3.5-9B, the Qwen team's, quantized to GGUF by Unsloth AI) and the image autoencoder (FLUX.2's VAE, Black Forest Labs'), both under the Apache License 2.0 as well, into one archive. This is not an official product of OpenMOSS.\n"
+        }
+      ],
+      "license": {
+        "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/f972bd4b4b9e3852133cc5da954d87bc32cd8fb9/LICENSE",
+        "name": "LICENSE",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "size": 11358
+      }
+    },
+    "moss-q8": {
+      "model": "moss",
+      "quant": "Q8",
+      "name": "MOSS-Image-Q8",
+      "image": [
+        {
+          "url": "https://huggingface.co/unsloth/MOSS-Image-SFT-GGUF/resolve/40d3b35cea314e6069cd09bd5ac9a4005760b3b1/MOSS-Image-SFT-Q8_0.gguf",
+          "name": "MOSS-Image-SFT-Q8_0.gguf",
+          "sha256": "f18beeb8c6101a3edaff379acce2bdf9fcc1272dfb4c40530c9070f7a0650458",
+          "size": 5482213536
+        }
+      ],
+      "encoder": [
+        {
+          "url": "https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/resolve/9716a636ee4bddc3fed678220b7a33dd2a4160ae/Qwen3.5-9B-Q8_0.gguf",
+          "name": "Qwen3.5-9B-Q8_0.gguf",
+          "sha256": "107125cda29dc42d62f5ba8ffac8817d21a9d7bd06c1b35860491a00a170ad4e",
+          "size": 9786061152
+        }
+      ],
+      "vae": [
+        {
+          "url": "https://huggingface.co/Comfy-Org/flux2-klein/resolve/5b3abca5c0dc1ecd4eaf3340868d09063fc1c965/split_files/vae/flux2-vae.safetensors",
+          "name": "flux2-vae.safetensors",
+          "sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
+          "size": 336211292
+        }
+      ],
+      "assets": [
+        {
+          "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/f972bd4b4b9e3852133cc5da954d87bc32cd8fb9/tokenizer/tokenizer.json",
+          "name": "tokenizer.json",
+          "sha256": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523",
+          "size": 19989325
+        },
+        {
+          "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/f972bd4b4b9e3852133cc5da954d87bc32cd8fb9/tokenizer/chat_template.jinja",
+          "name": "chat_template.jinja",
+          "sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+          "size": 7756
+        },
+        {
+          "name": "NOTICE",
+          "text": "MOSS-Image is OpenMOSS's (Fudan University, the Shanghai Innovation Institute and MOSI Intelligence), under the Apache License 2.0 (LICENSE).\n\nUnsloth AI quantized its transformer's weights to GGUF.\n\nFlashbang packed those weights as they are, with the text encoder (Qwen3.5-9B, the Qwen team's, quantized to GGUF by Unsloth AI) and the image autoencoder (FLUX.2's VAE, Black Forest Labs'), both under the Apache License 2.0 as well, into one archive. This is not an official product of OpenMOSS.\n"
+        }
+      ],
+      "license": {
+        "url": "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/f972bd4b4b9e3852133cc5da954d87bc32cd8fb9/LICENSE",
+        "name": "LICENSE",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "size": 11358
+      }
     }
   },
   "qfn_mtp": {

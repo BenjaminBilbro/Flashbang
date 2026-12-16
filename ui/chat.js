@@ -26,7 +26,9 @@ const SHAPES = { square: 1, landscape: 3 / 2, portrait: 2 / 3, wide: 16 / 9, tal
 const TOOLS = [{ type: "function", function: {
   name: "generate_image",
   description: "Draws a picture with an image model and shows it to the user. Use it whenever the user asks for a picture, drawing or photo, or for a change to " +
-    "one you made: the image model sees only this prompt, not the conversation or earlier pictures.",
+    "one you made: the image model sees only this prompt, not the conversation or earlier pictures. A message that is plainly an image prompt by itself (a " +
+    "description of a scene, subject or style with no question or other request, such as \"a red fox in fresh snow, golden hour, 35mm photo\") is a request " +
+    "for that picture: draw it right away, keeping the user's wording, without asking about it first.",
   parameters: { type: "object", required: ["prompt"], properties: {
     prompt: { type: "string", description: "The whole picture in one detailed English paragraph: the subject and what it does, the setting, composition, light, colors and " +
       "style, as the user wants them and otherwise as you see fit. Text to appear in it goes in quotes." },
@@ -592,8 +594,8 @@ export function chatView(host) {
       return a;
     };
     if (e.status === "loading") return [`Loading ${e.label}…`];
-    if (e.status === "error") return ["The engine stopped: see the ", page("#model", "Model page"), "."];
-    return ["No model loaded: choose one on the ", page("#model", "Model page"), "."];
+    if (e.status === "error") return ["The engine stopped: see the ", e.model ? page("#model", "Model page") : page("#diffusion", "Diffusion page"), "."];
+    return ["No model loaded: choose one on the ", page("#model", "Model page"), ", or an image model on the ", page("#diffusion", "Diffusion page"), "."];
   }
 
   const fit = () => {

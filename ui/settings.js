@@ -1,6 +1,6 @@
 // The settings (F_CONFIG: rt/config.h), changed with POST /settings and saved to flashbang.yaml at once. The Model page has
-// the loaded models', each under its list: the language model's GPUs, memory, formats, drafts and images, saved in its
-// section of the file, and the image model's. The Settings page has the machine's and the server's: the front end's own (/server: the port, the models'
+// the language model's under its list: its GPUs, memory, formats, drafts and images, saved in its section of the file; the
+// Diffusion page the image model's under its own. The Settings page has the machine's and the server's: the front end's own (/server: the port, the models'
 // aliases, the models loaded at start, the chat history; /paths: the folders), the CPU, the prompt cache, and the command line that starts the app with all of it.
 // A setting at its default shows "Auto": the runtime decides (a default is written commented out, so a new default reaches
 // it). The rest are only in the file and on the command line; those not at their default are listed, to put back. Restart
@@ -182,7 +182,7 @@ export function settings() {
         "so a client set up with it keeps working when the model changes. Requests go to the loaded model whatever name they give. Empty: no alias. Default: local-model."),
       plain("Image model alias", "image_alias", alias("image_alias", "Image model alias"), `The same for the loaded image model (now ${s.image || "none: no image model loaded"}). Empty: no alias. Default: local-diffusion.`),
       plain("Load models at start", "auto_load", auto, "Starts with the language model and the image model that were loaded when Flashbang last ran; one unloaded by hand is not loaded again. " +
-        "Off: it starts without a model, until one is loaded on the Model page. With --model on the command line only what that names is loaded. Default: off."),
+        "Off: it starts without a model, until one is loaded on the Model or Diffusion page. With --model on the command line only what that names is loaded. Default: off."),
     ]);
   }
 
@@ -209,7 +209,7 @@ export function settings() {
       setTimeout(() => (copy.textContent = "Copy to clipboard"), 1500);
     };
     bar.append(copy, seg({ value: allFlags ? "all" : "changed" }, [["changed", "Only those changed"], ["all", "Every option"]], (v) => { allFlags = v === "all"; render(); }));
-    c.append(el("div", "seth", "The arguments that start Flashbang with the settings shown here and on the Model page, and the loaded models. A flag holds for that run, over the " +
+    c.append(el("div", "seth", "The arguments that start Flashbang with the settings shown here and on the Model and Diffusion pages, and the loaded models. A flag holds for that run, over the " +
       "file, for whichever model is loaded. Quit the running app first: a second one only brings up the first. The aliases, the folders and the " +
       "chat history have no flags; they are in desktop.json."), text, bar);
     return c;
@@ -504,7 +504,7 @@ export function settings() {
     ];
   };
 
-  // the image model's, on the Model page
+  // the image model's, on the Diffusion page
   const IMAGE = () => [
     ["Image model", "image", [
       ["image_gpu", "GPU", (it) => seg(it, [[it.default, "Auto"], ...gpus().map((_, g) => [String(g), `GPU${g}`, gpuName(g)])]),
@@ -638,7 +638,8 @@ export function settings() {
         line.append(b);
         box.append(line);
       }
-      box.append(el("div", "hint", "Change its settings on the Model page and press Restart engine, or load another model there."));
+      const where = e.model && e.image ? "the Model or Diffusion page" : e.model ? "the Model page" : "the Diffusion page";
+      box.append(el("div", "hint", `Change its settings on ${where} and press Restart engine, or load another model there.`));
       return [box];
     }
     return cfg.restart.length && (e.model || e.image) ? [el("div", "set-pending", `Saved, waiting for Restart engine: ${waiting()}`)] : [];
@@ -686,16 +687,18 @@ export function settings() {
     button.title = cfg.restart.length ? `Load the model again with the changed settings: ${waiting()}` : "Start the stopped engine again";
     const focus = document.activeElement?.getAttribute("aria-label");
 
-    // the Model page: what is loaded, why it stopped or what waits for a restart on top; the language model's settings under
-    // its list, the image model's under its own
-    const head = $("model-head"), page = $("model-config"), draws = $("image-config");
-    head.hidden = !selected;
+    // the Model page and the Diffusion page, each with its kind of model loaded: what the engine runs, why it stopped or what
+    // waits for a restart on top; the language model's settings under its list, the image model's under its own
+    const head = $("model-head"), page = $("model-config"), drawHead = $("image-head"), draws = $("image-config");
+    head.hidden = !selected || !e.model;
+    drawHead.hidden = draws.hidden = !selected || !e.image;
     page.hidden = !selected || cfg.model !== e.model?.split("-")[0];   // (while it starts, the settings may still be the last one's)
-    draws.hidden = !selected || !e.image;
-    if (selected) {
+    const loading = e.status === "loading" ? `loading: ${e.phase || "starting"}…` : "";
+    for (const [box, sub] of [[head, loading || summary()], [drawHead, loading]]) {
+      if (box.hidden) continue;
       const top = el("div", "card-h");
-      top.append(el("h2", "", e.label), el("span", "sub", e.status === "loading" ? `loading: ${e.phase || "starting"}…` : summary()));
-      head.replaceChildren(top, ...banner());
+      top.append(el("h2", "", e.label), el("span", "sub", sub));
+      box.replaceChildren(top, ...banner());
     }
     if (!page.hidden) {
       const basic = el("div", "setcols"), rest = el("div", "setcols"), box = el("details", "set-more"), seen = new Set(["gpus"]);
@@ -721,7 +724,7 @@ export function settings() {
     if (focus) document.querySelector(`.page.on [aria-label="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
   }
 
-  // F_SYS: the header's button, the banners and the Model page follow the engine's state
+  // F_SYS: the header's button, the banners and the Model and Diffusion pages follow the engine's state
   function follow() {
     const e = engine(), now = JSON.stringify([e.status, e.phase, e.error, e.undo, e.model, e.image, st.helloOf, st.hello?.kv_pages, !!st.stats?.caches, gpus().length]);
     if (cfg && !editing && now !== drawn) { drawn = now; render(); }

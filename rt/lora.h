@@ -2,6 +2,7 @@
 // The LoRAs of an image model (RUNTIME.md 2.8): y = W x + s B (A x). The front end reads their files' headers and lists what there
 // is for the model (fe/src/loras.rs), as lines of text:
 //   lora <strength> <file>
+//   steps <n>    of that file: a distillation LoRA, for n steps without guidance
 //   m <matrix> <K> <N> <rank> <scale> <A's type> <its offset in the file> <B's type> <its offset>    of that file: A [rank][K], B [N][rank]
 #include "../src/std.h"
 #include <filesystem>
@@ -28,6 +29,7 @@ struct LoraPair {
 struct LoraSet {
     vector<string> files;
     vector<LoraPair> pairs;
+    int steps = 0;   // a distillation LoRA's steps without guidance (0: none)
 
     bool parse(const string& text) {
         std::istringstream in(text);
@@ -41,6 +43,8 @@ struct LoraSet {
                 s >> strength >> std::ws;
                 std::getline(s, path);
                 files.push_back(path);
+            } else if (kind == "steps" && !files.empty()) {
+                s >> steps;
             } else if (kind == "m" && !files.empty()) {
                 LoraPair p;
                 s >> p.matrix >> p.K >> p.N >> p.rank >> p.scale >> ta >> p.a.at >> tb >> p.b.at;

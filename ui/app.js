@@ -141,7 +141,10 @@ function onFrame(buf, offset) {
     const j = json();
     if (j.dream) dreams.show(j);
     else sv.draw(j);
-  } else if (type === F_LORAS) loras.loaded();
+  } else if (type === F_LORAS) {
+    loras.loaded();
+    dreams.loras(json());
+  }
   else if (type === F_EVENTS && st.rows.length) onEvents(dv, n);
 }
 
@@ -254,7 +257,7 @@ function conn() {
   const engine = st.sys?.engine;
   if (wsOpen && engine) {
     p.textContent = engine.status === "unloaded" ? "no model loaded · choose one on the Model page" :
-      engine.status === "loading" ? `loading ${engine.label}${engine.phase ? " · " + engine.phase : ""}…` : engine.status === "error" ? "engine stopped · see the Model page" : `${engine.label} · live on port ${location.port || 80}`;
+      engine.status === "loading" ? `loading ${engine.label}${engine.phase ? " · " + engine.phase : ""}…` : engine.status === "error" ? `engine stopped · see the ${engine.model ? "Model" : "Diffusion"} page` : `${engine.label} · live on port ${location.port || 80}`;
     p.title = engine.error || p.textContent;
   }
   p.classList.toggle("live", up);
@@ -315,7 +318,7 @@ function route() {
   if (window.matchMedia("(max-width: 760px)").matches) setSide("nav", false);
   layout();
   slow();
-  if (p === "settings" || p === "model") sets.show();
+  if (p === "settings" || p === "model" || p === "diffusion") sets.show();
   if (p === "chat") chat.show();
 }
 
@@ -633,7 +636,8 @@ function panel() {
 function tables() {
   if (page() === "memory") mem.render();
   if (page() === "tensors") model.render();
-  if (page() === "model") models.render(), loras.render();
+  if (page() === "model") models.render();
+  if (page() === "diffusion") models.render(), loras.render();
   if (page() === "chat") chat.render();
 }
 

@@ -1,9 +1,9 @@
-// Model page: the language models and, below their settings, the image models: each list a row per model with a cell per
-// package (quant: its size, whether it fits this machine, installed, loaded or downloading; pink where an older release's is
-// installed), and its selected package's details and actions beside it (download with progress, cancel, resume, update,
-// load / unload / delete; a click on a cell pulses the one it asks for next), from the front end's /catalog. A language
-// model and an image model can be loaded together. The loaded models' settings under their lists: settings.js; the image
-// model's LoRAs: loras.js
+// Model page: the language models; Diffusion page: the image models (with none in the catalog, it says so). Each list a row
+// per model with a cell per package (quant: its size, whether it fits this machine, installed, loaded or downloading; pink
+// where an older release's is installed), and its selected package's details and actions beside it (download with progress,
+// cancel, resume, update, load / unload / delete; a click on a cell pulses the one it asks for next), from the front end's
+// /catalog. A language model and an image model can be loaded together. The loaded models' settings under their lists:
+// settings.js; the image model's LoRAs: loras.js
 import { st } from "./state.js";
 
 const ABOUT = {   // a model's tagline and its description
@@ -14,6 +14,7 @@ const ABOUT = {   // a model's tagline and its description
   ink: ["26B looped MoE · 3B active", "26B MoE whose middle 12 layers run three times a token, 3B active per token, natively NVFP4. Every expert must be on the GPUs, so its weights must fit in VRAM."],
   "35b": ["35B MoE · 3B active", "35B hybrid MoE, 3B active per token, with a 20B n-gram table read from the drive and RAM. Experts that miss VRAM run on the CPU from RAM, as Flash Next's do, so RAM plus VRAM sets its speed."],
   flux3k: ["9B image model", "Draws pictures from a prompt of up to about 700 words, in 4 to 16 steps: for the images API, and for the language model on the Chat page when both are loaded. It takes about 5 GiB of VRAM (Q4) from one GPU."],
+  moss: ["5B image model · 9B text encoder", "Draws pictures from a prompt of up to about 750 words, in 4 steps with the turbo LoRA the app downloads with it (about 2.4 s for 1024 x 1024 on an RTX 4090; 28 with guidance without it): for the images API, and for the language model on the Chat page when both are loaded. Its text encoder is Qwen 3.5 9B, so beside the 9B it paints that model's state in Residual view as it is. It takes about 5 GiB of VRAM (Q4) from one GPU, and its text encoder 4 GiB of RAM."],
   glm: ["320B MoE · 18B active", "320B hybrid MoE, 18B active per token. Experts that miss VRAM run on the CPU from RAM, so RAM plus VRAM sets its speed."],
 };
 
@@ -39,7 +40,7 @@ const shown = (p) => p.published || p.installed || again(p) || !!p.job;
 const PULSE = 2700;   // ms the next action pulses after a click on a cell (three beats)
 const fitText = (p) => (p.fits ? (p.moe ? "fits in RAM + VRAM" : "fits in VRAM") : p.moe ? "larger than RAM + VRAM: slower" : "too large for VRAM");
 
-export function modelsView(...hosts) {   // the language models' section and the image models': a place for the list, one for the details
+export function modelsView(...hosts) {   // the language models' section and the image models' (each on its page): a place for the list, one for the details
   let data = null, busy = false, drawn = "", held = false;
   let message = "", where = 0;   // an action's error, and the list it is shown in
   const sel = [null, null], picked = [false, false];   // the selected package of each list, and whether a click chose it
@@ -136,10 +137,10 @@ export function modelsView(...hosts) {   // the language models' section and the
   // the quants a list of models ([id, packages]) comes in
   const quantsOf = (list) => [...new Set(data.packages.map((p) => p.quant))].filter((q) => list.some(([, packages]) => packages.some((p) => p.quant === q && shown(p))));
 
-  // a row per model, with room for as many cells as the longest list's
-  function table(list, columns) {
+  // a row per model, with a column per quant of the list's
+  function table(list) {
     const rows = el("div", undefined, "mdl-models"), quants = quantsOf(list);
-    rows.style.setProperty("--quants", columns);
+    rows.style.setProperty("--quants", quants.length);
     for (const [id, packages] of list) {
       const row = el("div", undefined, "mdl-model"), name = el("div", undefined, "mdl-name"), cells = el("div", undefined, "mdl-cells");
       name.append(el("b", packages[0].model_name), el("span", ABOUT[id]?.[0] || ""));
@@ -154,7 +155,7 @@ export function modelsView(...hosts) {   // the language models' section and the
     return rows;
   }
 
-  function language(list, columns) {
+  function language(list) {
     const card = el("div", undefined, "card"), h = el("div", undefined, "card-h");
     const rec = data.packages.find((p) => p.recommended);
     h.append(el("h2", "Language model"), el("span", `this PC: ${gib(data.ram)} RAM · ${gib(data.vram)} VRAM`, "sub"));
@@ -173,16 +174,16 @@ export function modelsView(...hosts) {   // the language models' section and the
       s.append(mark, text);
       legend.append(s);
     }
-    card.append(table(list, columns), legend);
+    card.append(table(list), legend);
     return card;
   }
 
-  function images(list, columns) {
+  function images(list) {
     const card = el("div", undefined, "card"), h = el("div", undefined, "card-h");
-    h.append(el("h2", "Image generation"));
-    card.append(h, el("div", "Runs beside the language model, which can then draw in the chat, or alone.", "mdl-lead"));
+    h.append(el("h2", "Image generation"), el("span", `this PC: ${gib(data.ram)} RAM · ${gib(data.vram)} VRAM`, "sub"));
+    card.append(h, el("div", list.length ? "Runs beside the language model, which can then draw in the chat, or alone." : "No image model is in the catalog.", "mdl-lead"));
     if (message && where) card.append(el("div", message, "mdl-err"));
-    card.append(table(list, columns));
+    if (list.length) card.append(table(list));
     return card;
   }
 
@@ -255,7 +256,7 @@ export function modelsView(...hosts) {   // the language models' section and the
 
   function draw() {
     if (!data) {
-      hosts[0].querySelector(".mdl-list").replaceChildren(el("div", "Reading the model catalog…", "card"));
+      for (const host of hosts) host.querySelector(".mdl-list").replaceChildren(el("div", "Reading the model catalog…", "card"));
       return;
     }
     // until one is picked: the loaded package, a download, the recommended one, an installed one
@@ -274,13 +275,11 @@ export function modelsView(...hosts) {   // the language models' section and the
     }
     const list = [...groups].filter(([, packages]) => packages.some(shown)), draws = list.filter(([, packages]) => packages[0].image), talks = list.filter((x) => !draws.includes(x));
     const focus = hosts.some((host) => host.contains(document.activeElement)) ? document.activeElement.id : "";
-    const columns = Math.max(quantsOf(talks).length, quantsOf(draws).length);
-    [language(talks, columns), images(draws, columns)].forEach((card, i) => {
+    [language(talks), images(draws)].forEach((card, i) => {
       const p = lists[i].find((x) => x.key === sel[i]);
       hosts[i].querySelector(".mdl-list").replaceChildren(card);
       hosts[i].querySelector(".mdl-details").replaceChildren(...(p ? [detail(p)] : []));
     });
-    hosts[1].hidden = !draws.length;
     if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
   }
 

@@ -235,7 +235,9 @@ struct Config {
             "dream stays with a reply to its end before it follows another (off: it changes as soon as dream_follow says another)");
         add("dream_size", "256", "live", "Image generation", "choice", "256,384,512,768,1024",
             "dream's pictures, pixels a side (image_max_mp at most)");
-        add("dream_steps", "4", "live", "Image generation", "int", "", "denoising steps of a dream picture (1 to 50)");
+        add("dream_steps", "4", "live", "Image generation", "int", "",
+            "denoising steps of a dream picture (1 to 50; MOSS-Image takes a distillation LoRA's own while one is in force, and "
+            "without one needs 8 or more)");
         add("dream_noise", "98", "live", "Image generation", "int", "",
             "dream_mode blended: the noise the last picture gets before it is painted on, percent: less changes less (1 to 100)");
         add("dream_seed", "new", "live", "Image generation", "choice", "new,same",
@@ -243,19 +245,21 @@ struct Config {
             "(snapshots; blended pictures take new noise each, since the same noise painted on again and again becomes part of the picture)");
         add("dream_gain", "1.5", "live", "Image generation", "str", "",
             "how far a dream picture goes from the average one: 0, every picture is that one; 1, as the projection says; more exaggerates it "
-            "(0 to 5)");
+            "(0 to 5; MOSS-Image without a projection: each row that many times as far from the mean of the picture's "
+            "rows)");
         add("dream_tokens", "72", "live", "Image generation", "int", "", "a dream picture's tokens: the reply's last ones (1 to 72)");
         add("dream_no_text", "2.5", "live", "Image generation", "str", "",
             "how far dream's pictures are pushed away from lettering, which the model's state otherwise mostly becomes (0 to 5; 0: not "
             "at all)");
         add("dream_map", "", "restart", "Image generation", "str", "",
-            "the projection for dream: a file fitted for this language model with dflash and this image model (empty: "
-            "residual-view-<language model>-<image model>.bin beside the image model's package, the app's download, if it is there); "
+            "the projection for dream: a file fitted for this language model (the 35B and Flash Next: with dflash) and this image "
+            "model (empty: residual-view-<language model>-<image model>.bin beside the image model's package, the app's download, "
+            "if it is there and a language model runs); "
             "as much VRAM as the file on the image model's GPU");
         add("image_max_mp", "1.6", "restart", "Image generation", "str", "",
             "the largest image, in megapixels of 1024 x 1024 (0.25 to 4): its workspace takes about 800 MiB of VRAM a megapixel");
         add("image_loras", "", "restart", "Image generation", "str", "",
-            "a file that lists the image model's LoRAs to start with (rt/lora.h; the front end writes it from the Model page's; empty: none)");
+            "a file that lists the image model's LoRAs to start with (rt/lora.h; the front end writes it from the Diffusion page's; empty: none)");
         add("expert_policy", "cpu", "restart", "Caches", "choice", "cpu,upload,hybrid",
             "QFN experts the GPU cache misses: computed on the CPU, uploaded to the GPU on demand, or uploaded only for steps with a "
             "long prompt segment (hybrid)");

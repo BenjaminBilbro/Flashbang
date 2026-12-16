@@ -1,6 +1,7 @@
 #pragma once
-// FLUX 3 Image's GPU ops (rt/flux.cu; rt/flux.h launches them): the transformer's and its text encoder's attention with
-// heads of 128, adaptive LayerNorms, and the VAE decoder's convolutions over f16 images in [pixel][channel] order.
+// The image models' GPU ops (rt/flux.cu; rt/flux.h, rt/moss.h and rt/dit.h launch them): the transformers' and FLUX 3's text
+// encoder's attention with heads of 128, adaptive norms, and the VAE decoder's convolutions over f16 images in [pixel][channel]
+// order.
 #include "../src/std.h"
 #include <cstdint>
 #include <cuda_runtime_api.h>
@@ -12,6 +13,13 @@ void op_adaln(const float* x, const float* mod, const float* modt, int split, fl
 void op_add_gated(float* x, const float* y, const float* mod, const float* modt, int split, int r0, int r1, int n, cudaStream_t st);
 // y [rows][n] = silu(x[0 .. n - 1]) x[n .. 2 n - 1] of each row of x [rows][2 n]
 void op_swiglu_halves(const float* x, float* y, int rows, int n, cudaStream_t st);
+// MOSS-Image's (rt/moss.h): y = RMSNorm(x) w (1 + scale) + shift, rows r0 .. r1 - 1 of x [.][n] into y [r1 - r0][n], mod
+// [shift | scale] of n floats each
+void op_rms_mod(const float* x, const float* w, const float* mod, float* y, int r0, int r1, int n, cudaStream_t st);
+// y [rows][n] = SiTU(h, g) = 4 tanh(g / 4) sigmoid(g) 25 tanh(h / 25), rows of h and g ldh and ldg floats apart
+void op_situ(const float* h, int ldh, const float* g, int ldg, float* y, int rows, int n, cudaStream_t st);
+// x [rows][n] += b [n]
+void op_bias(float* x, const float* b, int rows, int n, cudaStream_t st);
 // heads of 128 of x [rows][heads][128]: RMSNorm with weights w, then the rotary embedding with the row's 64 (cos, sin) in
 // rot [rows][64][2] (pairs (2 i, 2 i + 1), or (i, i + 64) with half); w null: a conversion only
 void op_head_norm(const float* x, const float* w, const float* rot, bool half, void* y, int rows, int heads, cudaStream_t st);

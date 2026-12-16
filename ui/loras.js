@@ -1,4 +1,4 @@
-// The image model's LoRAs, on the Model page under its packages: the files here, each with a switch, a strength, its trigger
+// The image model's LoRAs, on the Diffusion page under its packages: the files here, each with a switch, a strength, its trigger
 // words and what Civitai says of it; under them Civitai's, only those for the model: the most downloaded ones, then what is
 // searched for, as a list or with their pictures, with a button that downloads each. The front end keeps the set and gives it to the engine (/loras, fe/src/loras.rs). What
 // comes from Civitai is shown as text and the few tags below, its pictures straight from its server.
@@ -146,6 +146,7 @@ export function lorasView(host) {
     more.setAttribute("aria-expanded", String(open.has(f.file)));
     name.append(more);
     if (f.why) name.append(el("span", "lora-why", f.why));
+    else if (f.steps) name.append(el("span", "lora-why", `Turbo: while it is on, ${f.steps} steps a picture without guidance`));
     else if (list(f.info?.words).length) name.append(words(f.info.words));
 
     const mix = el("div", "lora-mix"), slider = el("input"), number = el("input");

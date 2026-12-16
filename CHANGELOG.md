@@ -6,6 +6,26 @@ settings, packages or the engine protocol.
 
 ## [Unreleased]
 
+### Added
+
+- **MOSS-Image**, a second image model: text to image, Qwen 3.5 9B as its text encoder. Q4 and Q8 packages. Its
+  first download brings a turbo LoRA too, akhaliq's MOSS-Image-SFT-4-steps, in force: 4 steps without guidance, about
+  2.4 s for 1024 x 1024 on an RTX 4090 (28 guided steps without it, 20 s). It is a LoRA like the others on the
+  Diffusion page, to turn off or delete (it does not come back), and it stays on when the app starts again; while it
+  is on, pictures from the images API and the Chat page take its 4 steps, and Residual view's Steps is locked at 4.
+  The Diffusion page searches Civitai for LoRAs made for it ("MOSS Image") and keeps each model's LoRAs apart.
+- Residual view with Qwen 3.5 9B and MOSS-Image, no projection needed: the 9B's last layer is what MOSS-Image's text
+  encoder reads. With the 27B, the 35B and Flash Next, maps onto the 9B's rows (`residual-view-<model>-moss.bin`) work
+  the same way; with FLUX 3 Image Klein, projections for the 9B, the 27B and Flash Next beside the 35B's
+  (`residual-view-<model>-flux3k.bin`). Each is a download from Residual view's section of the status panel, which says
+  what the loaded pair still needs. Less lettering works with MOSS-Image too.
+- Chat: a message that is plainly an image prompt (a scene, subject or style, no question) is drawn right away.
+
+### Changed
+
+- The image models, their LoRAs and the loaded one's settings moved from the Model page to a page of their own,
+  Diffusion, under Model in the navigation; the Model page has the language models alone.
+
 ## [0.14.1] - 2026-12-15
 
 ### Added

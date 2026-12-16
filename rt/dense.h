@@ -136,6 +136,7 @@ struct Model {
     // ---- pinned host staging
     float* hX;                  // the residual: the CPU's embedding, or the previous stage's
     float* hlogits = nullptr;   // logits (last stage)
+    float* hmind = nullptr;     // the followed sequence's last rows for g_mind (last stage, Residual view)
     Meta* hm;                   // the step's metadata
 
     // ---- the MTP draft layer (last stage): weights, its KV cache (one attention layer, in the same pages), workspace,
@@ -371,7 +372,7 @@ struct Model {
     static size_t pinned_bytes(bool last) {
         const int dp = qfn::mtp_depth;
         const size_t head = last ? (LMAX + 2) * (size_t)NV + (TMAX + 2) * (size_t)(D + 1) + 2 * LMAX * dp + LMAX * (2 * CCAP + 1) : 0;
-        return ((TMAX + 2) * (size_t)D + head) * 4 + (last ? dp + 1 : 2) * sizeof(Meta) + (4u << 20) +
+        return ((TMAX + 2) * (size_t)D + head + (last && g_mind.ready ? Mind::STEP * (size_t)D : 0)) * 4 + (last ? dp + 1 : 2) * sizeof(Meta) + (4u << 20) +
                (qfn::dflash ? Df::pinned_bytes(last) : 0);
     }
 
@@ -474,6 +475,8 @@ struct Model {
             hccnt = (int*)hp(LMAX, "staging: sampling candidates");
         }
         hm = (Meta*)hp(sizeof(Meta) / 4, "staging: hm");
+        if (l1 == NL && g_mind.ready)
+            hmind = hp(Mind::STEP * (size_t)D, "staging: Residual view");
 
         // the draft head: the subset's rows of the lm head, gathered from its file
         if (has_mtp && !dvoc.empty() && !share) {
@@ -972,6 +975,53 @@ struct Pipe {
             if (h->df_on())
                 seed = Model::Df::seed_job(s, h, stages[0]->cpu, tok, T, NL + 2, after, fups);
         };
+
+        // the followed sequence's last rows of the last layer (before the norm) to g_mind, ahead of the head (Residual view)
+        if (const uint32_t id = g_mind.id; id && h->hmind) {
+            int r = 0;
+            for (const Seg& g : sg) {
+                r += (int)g.tok.size();
+                if (g.sq->id != id)
+                    continue;
+
+                const int n = std::min((int)g.tok.size(), Mind::STEP), a = r - n;
+                Job* down = gpu(*h, K_HEAD, -1, [h, a, n](cudaStream_t q) {
+                    CK(cudaMemcpyAsync(h->hmind, h->X + (size_t)a * D, (size_t)n * D * 4, cudaMemcpyDeviceToHost, q));
+                });
+                edge(prev, down);
+                prev = down;
+                Job* put = add_job(s, stages[0]->cpu, K_HEAD, -1);
+                put->cpu = [h, tok, id, a, n](Job&, int) { g_mind.put(id, h->hm->pos + a, tok->data() + a, h->hmind, n); };
+                edge(down, put);
+                break;
+            }
+        }
+
+        // FB_MIND_DUMP=<file>: every row of the last layer (before the norm) appended, int32 position, token, slot, then D
+        // f32, as FB_DFLASH_DUMP's taps (fitting Residual view's maps)
+        if (static const char* dump = getenv("FB_MIND_DUMP"); dump) {
+            Job* dj = add_job(s, stages[0]->cpu, K_HEAD, -1);
+            dj->cpu = [h, tok, T](Job&, int) {
+                vector<float> v((size_t)T * D);
+                int d0 = 0;
+                CK(cudaGetDevice(&d0));
+                CK(cudaSetDevice(h->g->device));
+                CK(cudaMemcpy(v.data(), h->X, v.size() * 4, cudaMemcpyDeviceToHost));
+                CK(cudaSetDevice(d0));
+                static std::mutex mu;
+                lock_guard lk(mu);
+                if (FILE* f = fopen(dump, "ab")) {
+                    for (int t = 0; t < T; t++) {
+                        const int32_t r[3] = { h->hm->pos[t], (*tok)[t], h->hm->slot[t] };
+                        fwrite(r, 4, 3, f);
+                        fwrite(v.data() + (size_t)t * D, 4, D, f);
+                    }
+                    fclose(f);
+                }
+            };
+            edge(prev, dj);
+            prev = dj;
+        }
 
         if (!nlog)
             df_seed(prev);

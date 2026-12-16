@@ -38,6 +38,7 @@ struct ModelInfo {
 // The engine code that runs an image model
 enum class ImageArch {
     FLUX3,   // rt/flux.h: a flow-matching transformer over VAE latents, with a language model's layers as the text encoder
+    MOSS,    // rt/moss.h: the same, with a language model's last hidden states as its text and guidance by a second pass
 };
 
 // an image model: text to images, beside a language model or alone (rt/image.h)

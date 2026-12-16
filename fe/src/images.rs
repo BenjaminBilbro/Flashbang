@@ -98,8 +98,8 @@ fn options(request: &Value, model: &Value) -> Result<Options> {
     let (quality, steps) = match text("quality")? {
         "" | "auto" => ("auto", standard),
         "high" | "hd" => ("high", standard),
-        "medium" | "standard" => ("medium", standard / 2.),
-        "low" => ("low", standard / 4.),
+        "medium" | "standard" => ("medium", (standard / 2.).max(3.)),   // (fewer than 3: noise)
+        "low" => ("low", (standard / 4.).max(3.)),
         _ => return Err(ApiError::bad("Expected quality low, medium, high or auto", "quality")),
     };
     let compression = api::number(request, "output_compression", 100., 0., 100., true)? as u8;
@@ -144,7 +144,11 @@ pub async fn generate(State(app): State<Arc<App>>, request: JsonBody) -> Result<
     let Some((name, tokens)) = &session.image else {
         return Err(ApiError::unavailable("No image model is loaded"));
     };
-    let options = options(&request, &meta["image"])?;
+    let mut model = meta["image"].clone();
+    if let Some(steps) = crate::loras::steps() {
+        model["steps"] = steps.into(); // a distillation LoRA's, in force
+    }
+    let options = options(&request, &model)?;
     let messages = json!([{"role":"user", "content":options.prompt}]);
     let ids = tokens
         .render(messages, Default::default())
@@ -312,6 +316,8 @@ mod tests {
         }
         let small = json!({"steps":16, "max_pixels":262144});
         assert_eq!(options(&json!({"prompt":"a cat"}), &small).unwrap().w, 512);
+        let few = json!({"steps":4, "max_pixels":1677721});
+        assert_eq!(options(&json!({"prompt":"a cat", "quality":"low"}), &few).unwrap().steps, 3);
     }
 
     #[test]

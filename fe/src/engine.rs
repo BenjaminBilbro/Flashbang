@@ -202,7 +202,8 @@ impl Engine {
         let path = |key: &Option<String>| key.as_deref().and_then(package).map(|p| p.path.to_string_lossy().into_owned());
         let image = path(&self.image).unwrap_or_default();
         let none = if image.is_empty() { "" } else { "none" };
-        let loras = if image.is_empty() { String::new() } else { crate::loras::file().to_string_lossy().into_owned() };
+        let id = self.image.as_deref().and_then(package).map(|p| p.model.id.clone()).unwrap_or_default();
+        let loras = if image.is_empty() { String::new() } else { crate::loras::file(&id).to_string_lossy().into_owned() };
         vec!["--model".into(), path(&self.model).unwrap_or(none.into()), "--image-model".into(), image, "--image-loras".into(), loras]
     }
 

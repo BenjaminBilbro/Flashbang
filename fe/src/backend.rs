@@ -547,7 +547,7 @@ impl Backend {
         let mut state = self.lock();
         // SYS first: sampled only while a browser watches, it can predate the engine's frames (a backend still loading
         // when the last browser left), and the UI drops the memory report on a backend that is down
-        let mut replay = [ipc::SYS, ipc::HELLO, ipc::MEM, ipc::STATS, ipc::CONFIG]
+        let mut replay = [ipc::SYS, ipc::HELLO, ipc::MEM, ipc::STATS, ipc::CONFIG, ipc::LORAS]
             .iter()
             .filter_map(|kind| state.frames.get(kind).map(Record::frame))
             .collect::<Vec<_>>();

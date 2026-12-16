@@ -405,7 +405,8 @@ first of mlabonne/harmful_behaviors's test split, thinking off), stock and ablit
 An image model turns a prompt into pictures, beside a language model or alone: `image_model`, a package of one of
 `kImageModels`; `model none` runs it alone. Three layers:
 
-- **The model** (`img::Model` in `rt/image.h`; FLUX 3's `rt/flux.h`, its kernels `rt/flux.cu`) sizes and places its
+- **The model** (`img::Model` in `rt/image.h`; FLUX 3's `rt/flux.h` and MOSS's `rt/moss.h` on what they share,
+  `rt/dit.h`, their kernels `rt/flux.cu`) sizes and places its
   buffers and gives an image's work as phases: the prompt, then one for each denoising step, with the decoder after
   the last and after those that make a preview. A phase is a list of `Piece`s, each about a millisecond of kernels on
   the compute stream (3 ms at most on an RTX 3090) or a copy to the GPU.
@@ -449,33 +450,54 @@ megapixels the Q4 package takes 4.7 GiB of VRAM and 1.9 GiB of pinned RAM. A pro
 Diffusers (the same noise, the Q4 GGUFs' weights dequantized) the pictures are the same to the eye, PSNR 27 - 28 dB.
 Pictures as input (editing) are not supported.
 
-**LoRAs** (`rt/lora.h`, FLUX 3's `lora()`): those in force change a matrix's product from `W x` to `W x + s B (A x)`,
-the weights of the package untouched, so one base runs any set at any strengths. A set is a list, text: each file with
-its strength, then for each matrix it changes the shape, the scale and where its A and B are in the file. The front
+**MOSS-Image** (`model/moss-image.h`, OpenMOSS's `pipeline_moss_image.py`), text to image: a flow-matching transformer
+of width 3072, 42 blocks over the image's tokens and the prompt's together (16 x 16 pixels a token, the FLUX.2 VAE's
+latents and decoder), one modulation for every block from the noise level. Its prompt is Qwen3.5 9B's last hidden
+states over the prompt in its chat template, normed, projected and through two bidirectional blocks of its own. The
+release samples 28 Euler steps with guidance 3, each two passes: the prompt's, and the empty prompt's without block 22.
+With a distillation LoRA in force (one the list gives steps, below) a picture is the LoRA's steps of one pass, without
+guidance. The app's, its turbo LoRA, is akhaliq's MOSS-Image-SFT-4-steps v2.0 (rank 128 on the six matrices of every
+block, 567 MiB as bf16), which it downloads with the model (section 9): 4 steps on the release's noise levels (those of
+4 steps, 1, 0.91, 0.72 and 0.024, are the LoRA's), to the eye as good as 28 guided steps; 3 steps are as clean, 2 noisy.
+Each pass takes about 28% longer for the LoRA. The encoder runs with the dense language models' ops (2.2) over the
+prompt and the empty one together, 256 tokens a piece, its layers through the workspace as FLUX's. Pieces as FLUX's: 1.8
+ms at most on a 3090, 2.5 on the 4090 that also drives the desktop (with or without a LoRA). At 1.6 megapixels the Q4
+package takes 4.6 GiB of VRAM and 4.0 GiB of pinned RAM, the Q8 6.5 and 6.9 GiB; with the turbo LoRA 1024 x 1024 takes
+2.4 s on a 4090 (the Q8 2.7 s; the prompt 0.37 s; 28 guided steps without it 20 s) and 5.4 s on a 3090 (51 s). A prompt
+has at most 1024 tokens.
+
+**LoRAs** (`rt/lora.h`, `lora()` in `rt/dit.h`): those in force change a matrix's product from `W x` to `W x + s B (A
+x)`, the weights of the package untouched, so one base runs any set at any strengths. A set is a list, text: each file
+with its strength, then for each matrix it changes the shape, the scale and where its A and B are in the file. The front
 end makes it from the files' headers (section 9); the engine reads the weights, joins those of a matrix into one A and
 one B (bf16, the strengths in B) and keeps them in pinned RAM (`image LoRAs`). For the steps they are copied into the
-part of the workspace only the decoder uses, and again after each picture or preview, so they take no VRAM of their
-own: at `image_max_mp` 1.6 there is room for 850 MiB or more, six LoRAs of rank 32. `image_loras`, the list to start
-with, makes the workspace as large as that set needs. A list in a `loras` frame is loaded by a step of its own before
-the next image starts; the one being made keeps its set. The engine answers with the set's bytes, the room, and why it
-is not in force: a set that does not fit leaves the last one. Against Diffusers with the same LoRAs merged into the
-weights (Q8, 4 steps, four sets: one of rank 32 with bf16 weights, one with alphas and f32 weights, one of rank 16
+part of the workspace only the decoder uses, and again after each picture or preview, so they take no VRAM of their own:
+at `image_max_mp` 1.6 there is room for 850 MiB or more, six LoRAs of rank 32 (MOSS-Image's 693 MiB, its turbo LoRA's
+567 and more). `image_loras`, the list to start with, makes the workspace as large as that set needs. A list in a
+`loras` frame is loaded by a step of its own before the next image starts; the one being made keeps its set. A file the
+list gives `steps` is a distillation LoRA: while it is in force MOSS-Image makes a picture in one pass a step without
+guidance, and a Residual view frame in those steps. The engine answers with the set's bytes, the room, those steps, and
+why it is not in force: a set that does not fit leaves the last one. Against Diffusers with the same LoRAs merged into
+the weights (Q8, 4 steps, four sets: one of rank 32 with bf16 weights, one with alphas and f32 weights, one of rank 16
 with q, k and v as one matrix, three at once) PSNR is 25 - 33 dB, 32 without any. One LoRA of rank 32 takes 17% more
-time a step on an RTX 3090 and three (ranks 32, 32 and 64) 32%; a 1024 x 1024 picture in 16 steps on a 4090 5.8 and
-6.5 s instead of 4.8.
+time a step on an RTX 3090 and three (ranks 32, 32 and 64) 32%; a 1024 x 1024 picture in 16 steps on a 4090 5.8 and 6.5
+s instead of 4.8.
 
 **Residual view** (`dream`, off by default; `rt/dream.h`, `rt/mind.h`), an experiment: pictures of the language model's
-internal state while it replies, not of its words. It needs the 35B with `dflash` 1 and a projection, the only one so far
-`residual-view-35b-flux3k.bin` (a download of the app's, section 9); `dream_map` names another. The 35B's DFlash2 drafter reads the inputs of five of its layers (the taps, 2.1: 10240
-floats a token); a small causal transformer on the image model's GPU turns those of the last 72 tokens into rows of FLUX
-3's projected prompt (3072 floats each), and FLUX runs on them in place of a prompt's. `dream_map` is that network, a
-file fitted for one language model and one image model: "DRM2", eight int32 (the taps' width K, the rows' D, the text's
-places N, the rows of the chat template before and after it, the first special token, the network's width H and its
-layers L), then f32 each place's mean row [N + after][D], the rows before the text, a direction `letters` [D], the
-places' embeddings [N + after][H], that of a place without a token [H] and the norms' weights [2 L + 1][H], then bf16
-the matrices in their order of use (`Dreamer`'s comment). The row of a token at place i is `mean[i] + dream_gain out[i]
-- dream_no_text letters`; the template's five after the text are the network's too. Width 1536 and three layers with
-heads of 128: 182 MB of VRAM.
+internal state while it replies, not of its words. It needs the 9B, the 27B, the 35B or Flash Next and a projection for
+the pair, `residual-view-<model>-<image model>.bin` beside the image package (a download of the app's, section 9);
+`dream_map` names another. The 9B with MOSS-Image needs none (below). Its input: of the 35B and Flash Next the inputs of
+five layers that their DFlash2 drafter reads (the taps, 2.1: 10240 and 12800 floats a token; `dflash` 1), of the 9B and
+the 27B their last layer's rows before its norm (4096 and 5120; `hmind` in `rt/dense.h`). For FLUX 3 a small causal
+transformer on the image model's GPU turns those of the last 72 tokens into rows of FLUX 3's projected prompt (3072
+floats each), and FLUX runs on them in place of a prompt's. `dream_map` is that network, a file fitted for one language
+model and one image model: "DRM2", eight int32 (the taps' width K, the rows' D, the text's places N, the rows of the
+chat template before and after it, the first special token, the network's width H and its layers L), then f32 each
+place's mean row [N + after][D], the rows before the text, a direction `letters` [D], the places' embeddings [N +
+after][H], that of a place without a token [H] and the norms' weights [2 L + 1][H], then bf16 the matrices in their
+order of use (`Dreamer`'s comment). The row of a token at place i is `mean[i] + dream_gain out[i] - dream_no_text
+letters`; the template's five after the text are the network's too. Width 1536 and three layers with heads of 128: 165 -
+192 MB of VRAM, by K.
 
 It was fitted on 17,700 passages of 72 tokens from replies (stories, scenes, explanations, code, talk; a sixth of them
 from stories about cats), to say what FLUX's text encoder says of the same tokens: the mean of its rows for them alone
@@ -483,7 +505,11 @@ and for them after up to 160 tokens before, since a passage alone does not say w
 it had not seen it explains 70% of the variance (a matrix fitted on the same, 57%). Asked for the passage a picture is
 of, out of six, a vision model found it for 71% of 154 moments of all kinds of replies, code among them, and for 97% of
 481 from new stories about cats; of those 74% had cats in them and neither people nor other furry animals (70% with the
-encoder's own rows for the tokens alone).
+encoder's own rows for the tokens alone). The 9B's, 27B's and Flash Next's are fitted the same way, on each model's
+states as it reads the same texts (15,840 passages, 835 of the 984 held out): of those 835 they explain 69%, 69% and 75%
+of the variance, and the passage's own rows are the nearest of 4000 for 93%, 93% and 96% (the 35B's 70% and 93%). Six
+held-out passages come out much the same with each of the four, and as FLUX's own picture of their words for five
+(`misc/residual-view-flux-maps.png`).
 
 Prose as a prompt paints a page of words, and so do these rows; `letters` is the mean row of 80 prompts for pages,
 slides and signs about a scene less that of 80 for pictures of the same scenes. Of the 154 moments 39% had lettering
@@ -510,6 +536,34 @@ end sends each to the browsers as a JPEG, none is kept there.
 Measured with the 35B Q4 on a 4090 and a 3090, FLUX 3 Q4 on the 4090, 256 x 256, 8 steps: a picture every 0.9 s at
 `image_share` 25 and 0.4 s at 50, one stream at 154 and 144 tok/s (medians) instead of 162; 512 x 512: every 2.2
 and 1.1 s.
+
+With MOSS-Image (`moss::Dreamer` in `rt/moss.h`) the rows are the text encoder's own: Qwen3.5 9B's last layer's, before
+its norm, which the 9B's last stage copies to the host for the followed sequence as the 35B's do its taps (`hmind` in
+`rt/dense.h`). A picture's text is the empty prompt's three template rows, up to 72 of the sequence's last tokens'
+rows, its seven after; the encoder's norm and MOSS's adapter make the prompt of them. With `dream_gain` each row goes
+that many times as far from the mean of the picture's rows (the norm undoes a plain scale): more is crisper and more
+about what is particular to the passage. Pictures of prose and code are mostly lettering here too (five of six test
+passages with the 9B's rows), so each text row goes `dream_no_text` times a direction of lettering away from it, as
+FLUX's (`rt/moss_letters.h`: the mean of the 9B's rows over FLUX's 80 prompts for pages, slides and signs less that over
+its 80 for pictures of the same scenes, times 1.4). Of 18 test passages at the default 2.5, 14 come out without
+lettering and still the passage's (a ferry and men with nets, a letter about a late part as a courier's van at a
+warehouse, a review of a kettle as a kettle of tea, a theorem as mountains); both of code stay lettering and two keep a
+heading over their picture. Above about 3.5 pictures drift to rooms and landscapes of their own and some lettering comes
+back. With a distillation LoRA in force a picture takes its steps whatever `dream_steps` says (the Dashboard's Steps
+shows them, locked), one pass each; without one a picture's last half of the steps is unguided (the same picture to the
+eye, a fifth sooner), and it needs 8 steps or more. Alone, on a 3090, 384 x 384 in 4 steps with the turbo LoRA is a
+picture every 0.8 s (8 steps without it 1.4 s); beside the 9B's reply on it at `image_share` 25 the first came 2.9 s
+after the prompt and the next every 3.1 s, the reply a quarter slower (117 tokens a second, 155 without pictures; the
+empty prompt is encoded once, first).
+
+Another language model's rows go through a linear map onto the 9B's (`dream_map`, else `residual-view-<model>-moss.bin`
+beside the image package): "MSV1", int32 K and D (4096), then f32 bias [D] and the 9B rows' mean [D], bf16 W [D][K]; a
+row is `mean + dream_gain (W x + bias - mean)`. Each is ridge regression from the model's rows to the 9B's for the same
+tokens, then each of the D outputs scaled to the spread of the 9B's (ridge shrinks it; a little less lettering). The
+27B's (42 MB) and Flash Next's (105 MB) are fitted on 1.29 million tokens of 1,297 texts the models read, held out 70
+others: the cosine after the norm is 0.82 and 0.76 (medians 0.84 and 0.80; the mean row's 0.34). The 35B's (84 MB), of
+193,000 tokens of 240 passages of replies, 0.68 on 30 others. Of pictures of six held-out passages, the 27B's come out
+as the 9B's own for five, Flash Next's for all six (`misc/residual-view-moss-maps.png`).
 
 The package is as the others (2.6): `manifest.txt` the transformer, `encoder.manifest.txt`, `vae.manifest.txt`, the
 encoder's tokenizer and chat template. Its recipe has `image`, `encoder` and `vae` sources instead of `text`.
@@ -958,16 +1012,16 @@ tokens.
   Settings page), with those loaded when it last ran (`last` in `desktop.json`, kept when an engine gets ready and
   when a model is unloaded by hand).
 - **A starting engine**: its stats name the phase of the start (`loading`: reading the weights, uploading experts, ..)
-  until its loop runs. Until then the status is `loading` and the dashboard's pill, the Model page and the tray's status
-  window show the phase; requests (the test query too) are taken and wait.
+  until its loop runs. Until then the status is `loading` and the dashboard's pill, the Model and Diffusion pages and
+  the tray's status window show the phase; requests (the test query too) are taken and wait.
 - **A stopped engine**: when the engine exits (it refuses to start, or crashes), its model stays selected with the
-  status `error` and the last line the engine wrote (not a stats line) as the reason: the Model and Settings pages and
-  the tray's status window show it, and Restart engine or Load starts it again. While no engine runs, the front
-  end reads and writes the settings with the engine executable's `--mode settings` (the same file, sections and
-  defaults), so both pages keep working; the next start applies what changed. The front end remembers the
-  settings in force while a model last ran (a restart setting keeps its old value until the restart); when that
-  model stops with an error, they list what differs now and offer to put it back and restart
-  (`/restart` with `{"undo":true}`).
+  status `error` and the last line the engine wrote (not a stats line) as the reason: the Model page (the Diffusion page
+  for an image model), the Settings page and the tray's status window show it, and Restart engine or Load starts it
+  again. While no engine runs, the front end reads and writes the settings with the engine executable's
+  `--mode settings` (the same file, sections and defaults), so these pages keep working; the next start applies what
+  changed. The front end remembers the settings in force while a model last ran (a restart setting keeps its old
+  value until the restart); when that model stops with an error, they list what differs now and offer to put it back
+  and restart (`/restart` with `{"undo":true}`).
 - **Folders** (`fe/src/paths.rs`): the install folder (the executables; `rt/` beside the front end), the data folder
   (`flashbang.yaml`, `desktop.json` with the front end's own settings, logs in `local/flashbang/`) and the models
   folder. A checkout of the repository is its own install and data folder; an installed app keeps its data in
@@ -999,17 +1053,22 @@ tokens.
 - **Updates of a package**: a model whose checkpoint was replaced by a newer one of the same shape has the older
   packages' stem as `was` in its header (`model/info.h`; DeepSeek V4.1 Flash's 1017). An older package that is
   installed keeps the key and everything that goes by it, and runs as before: `engine::Package::path` is its file until
-  the newer one is in the models folder. Only the newer one can be downloaded. The Model page shows the older one in pink
-  with an Update button beside Load; once that download is checked and has its name, the older file is deleted, or, while
-  the engine runs it, as soon as it does not (the `replaced` setting in `desktop.json` lists what is to go; the
-  button is then Switch to the update, which starts the engine again with the newer one). Nothing else deletes an older package by itself.
+  the newer one is in the models folder. Only the newer one can be downloaded. Its page (Model or Diffusion) shows the
+  older one in pink with an Update button beside Load; once that download is checked and has its name, the older file is
+  deleted, or, while the engine runs it, as soon as it does not (the `replaced` setting in `desktop.json` lists what is
+  to go; the button is then Switch to the update, which starts the engine again with the newer one). Nothing else
+  deletes an older package by itself.
 - **LoRAs** (`fe/src/loras.rs`) for the image model: the `.safetensors` files in the models folder and, with its
   folders, its `loras` folder. Only their headers are read: the names that the checkpoint, Diffusers and kohya's
   trainer give the matrices (a block's q, k and v also as one), `lora_A` / `lora_B` or `lora_down` / `lora_up`, and
   alphas. Matrices of the blocks that see input pictures are left out; DoRA, LoKr and LoHa files, other models' and
   broken ones are listed with the reason and cannot be switched on. The set (`loras` in `desktop.json`: file, on,
   strength) goes to the engine as a list, in a `loras` frame after each change and in `local/flashbang/loras.txt` for
-  its start. Without `auto_load` every LoRA is off when the app starts, its strength kept. `/loras` gives the files,
+  its start. Without `auto_load` every LoRA is off when the app starts, its strength kept, but for a distillation
+  LoRA: one of `DISTILLED`, known by its size and the SHA-256 of its first MiB (MOSS-Image's turbo LoRA), which has
+  its steps in the list and in `/loras`. The first time a package of its model starts to download, the first of them
+  comes too, from the Hub, with what Civitai says of it, in force; `distilled` in `desktop.json` names the models it
+  came with, and deleted it does not come again. `/loras` gives the files,
   the set, the engine's answer and the downloads, and takes `{"action":...}`: `set` (file, on, strength; null for the
   usual one), `delete`, `look_up`, `download` (model, version), `cancel`, `key`; `/loras/about` what is known of a
   file.
@@ -1069,13 +1128,15 @@ tokens.
   (`local-model` by default, empty for none), which names whichever model is loaded; a request's `model` selects
   nothing, every request goes to the loaded model, and replies carry its name.
 - **Images API** (`fe/src/images.rs`): `/v1/images/generations` on the image model. `size` `<w>x<h>` (multiples of 16
-  from 64 to 8192, up to `image_max_mp`) or auto, `n` up to 10 (one after the other), `quality` low, medium or high (4,
-  8 or 16 steps; auto: the model's, 16), `output_format` png, jpeg or webp with `output_compression` (webp: lossless),
-  `response_format` b64_json or url (a data: URL), `stream` with `partial_images` (up to 3: the picture as far as it
-  is). Beyond OpenAI's: `steps` (1 - 100), `seed` (an image's comes back with it; the same one gives the same
-  picture), and with `progress` true a stream has an `image_generation.progress` event a step. A transparent
-  background is refused, and `/v1/images/edits` is not there. `/v1/models` lists the image model after the language
-  model, and `image_alias` (`local-diffusion` by default, empty for none), which names whichever image model is loaded.
+  from 64 to 8192, up to `image_max_mp`) or auto, `n` up to 10 (one after the other), `quality` low, medium or high (a
+  quarter, half or all of the model's steps, or of a distillation LoRA's in force, 3 at least: FLUX 3's 4, 8 or 16,
+  MOSS-Image's 7, 14 or 28, with its turbo LoRA 3, 3 or 4; auto: all),
+  `output_format` png, jpeg or webp with `output_compression` (webp: lossless), `response_format` b64_json or url (a
+  data: URL), `stream` with `partial_images` (up to 3: the picture as far as it is). Beyond OpenAI's: `steps` (1 - 100),
+  `seed` (an image's comes back with it; the same one gives the same picture), and with `progress` true a stream has an
+  `image_generation.progress` event a step. A transparent background is refused, and `/v1/images/edits` is not there.
+  `/v1/models` lists the image model after the language model, and `image_alias` (`local-diffusion` by default, empty
+  for none), which names whichever image model is loaded.
 - **Reasoning budget** (`api::reasoning_budget`, `Seq::think`): a share of the output limit by reasoning effort (the
   `reasoning_budget` settings), or a request's `reasoning_budget_tokens` as in llama.cpp. Past it, at the end of a
   character, the engine forces a close in the model's voice and `</think>` instead of samples, so the turn still
@@ -1117,15 +1178,15 @@ tokens.
   the status panel (tokens / s over the last second, or half of it after a jump; the speed record is the highest that
   showed, kept in the browser until Reset), Memory page (bars; redrawn once a
   second, and when a memory report arrives), Model (what is loaded, why it stopped or what waits for a restart; the
-  language models, then the loaded one's settings, section 10; the image models, then the loaded one's: a row per
-  model with a cell per package: size colored by fit, installed, loaded (lit) or a download's progress; beside each
-  list its selected package's details and actions: download, cancel, resume, load, unload, delete, the one a
-  click on a cell asks for next pulsing; under the image models their LoRAs, a switch, a strength from 0 to 2 (the
-  number beside it takes -10 to 10), the trigger words, the description and Delete each, and Civitai's, the most downloaded
-  first and a search, as a list or with pictures (`ui/loras.js`: descriptions from there become a few kinds of DOM nodes, never HTML, with http(s)
-  links only; pictures come straight from its server); updates), Tensors (tensor viewer), Chat (below), Settings (the
-  machine's and
-  the server's, section 10). While settings wait for a restart, or the engine stopped, the header has Restart engine
+  language models, then the loaded one's settings, section 10: a row per model with a cell per package: size colored
+  by fit, installed, loaded (lit) or a download's progress; beside the list its selected package's details and
+  actions: download, cancel, resume, load, unload, delete, the one a click on a cell asks for next pulsing; updates),
+  Diffusion (the same for the image models, or that the catalog has none; under them their LoRAs, a switch, a strength
+  from 0 to 2 (the number beside it takes -10 to 10), the trigger words, the description and Delete each, and
+  Civitai's, the most downloaded first and a search, as a list or with pictures (`ui/loras.js`: descriptions from
+  there become a few kinds of DOM nodes, never HTML, with http(s) links only; pictures come straight from its server);
+  then the loaded one's settings), Tensors (tensor viewer), Chat (below), Settings (the machine's and the server's,
+  section 10). While settings wait for a restart, or the engine stopped, the header has Restart engine
   on every page; it also has Loop story (`/test` with `{"stories":true}`, or false: stories about cats back to back,
   each in another of the scenes in `fe/src/stories.txt`, run by the front end until it is turned off, whichever pages
   are open), Test query (the next of the 40 in `fe/src/queries.txt`, each with
@@ -1146,7 +1207,8 @@ tokens.
   last one regenerated or answered. The context meter is `/chat/tokens` of the conversation as the next request would
   send it (smaller than the last reply's usage when the template drops earlier turns' reasoning), plus the reply's
   tokens while it streams. Saved chats: above. With an image model loaded the requests carry a tool, `generate_image` (a
-  prompt and a shape: square, landscape, portrait, wide, tall, of 1 megapixel or `image_max_mp`): the page sends each
+  prompt and a shape: square, landscape, portrait, wide, tall, of 1 megapixel or `image_max_mp`; its description has the
+  model draw a message that is plainly an image prompt by itself without asking): the page sends each
   call to `/v1/images/generations` (its prompt with the first trigger word of each LoRA in use that it has none of),
   shows the steps and previews, then the picture, and tells the model for its next message, up to 4 rounds a reply. In
   later requests a picture is its tool call, or a line of text while no image model is loaded. An image model alone
@@ -1173,7 +1235,8 @@ restarts the engine; one changed back no longer waits for it). Every setting's h
 The UI (`ui/settings.js`) has the per-model settings on the Model page, under the language models while one is loaded,
 loading or stopped: a switch and a VRAM budget per GPU, the layer split, context, KV cache, streams, formats, drafts,
 image input, hacks (Refusal override, the abliteration, and Tail skip) and the RAM caches, with scheduling, drafting and long context folded
-below; and under the image models the loaded one's (its GPU, its share beside replies, the largest picture). The
+below; and on the Diffusion page, under the image models and their LoRAs, the loaded one's (its GPU, its share beside
+replies, the largest picture). The
 Settings page has the rest: server, loading at
 start, folders, CPU, prompt cache, serving, and the arguments that start the app with the values shown (the settings
 changed, or every one; `/server` gives those that say where its files are). The tooltip of a row's name has its key in `flashbang.yaml` or

@@ -51,6 +51,30 @@ __global__ void k_add_gated(float* x, const float* y, const float* mod, const fl
         x[(size_t)r * n + i] += (g ? g[i] : 1.f) * y[(size_t)blockIdx.x * n + i];
 }
 
+// a block per row
+__global__ void __launch_bounds__(256) k_rms_mod(const float* x, const float* w, const float* mod, float* y, int r0, int n) {
+    const float* xr = x + (size_t)(r0 + blockIdx.x) * n;
+    float q = 0;
+    for (int i = threadIdx.x; i < n; i += 256)
+        q += xr[i] * xr[i];
+    const float k = rsqrtf(block_sum(q) / n + 1e-6f);
+    for (int i = threadIdx.x; i < n; i += 256)
+        y[(size_t)blockIdx.x * n + i] = xr[i] * k * w[i] * (1.f + mod[n + i]) + mod[i];
+}
+
+__global__ void k_situ(const float* h, int ldh, const float* g, int ldg, float* y, int n) {
+    const size_t r = blockIdx.x;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        const float a = h[r * ldh + i], b = g[r * ldg + i];
+        y[r * n + i] = 4.f * tanhf(b * 0.25f) / (1.f + expf(-b)) * 25.f * tanhf(a * 0.04f);
+    }
+}
+
+__global__ void k_bias(float* x, const float* b, int n) {
+    for (int i = threadIdx.x; i < n; i += blockDim.x)
+        x[(size_t)blockIdx.x * n + i] += b[i];
+}
+
 __global__ void k_swiglu_halves(const float* x, float* y, int n) {
     const float* xr = x + (size_t)blockIdx.x * 2 * n;
     for (int i = threadIdx.x; i < n; i += blockDim.x)
@@ -464,6 +488,18 @@ void op_add_gated(float* x, const float* y, const float* mod, const float* modt,
 
 void op_swiglu_halves(const float* x, float* y, int rows, int n, cudaStream_t st) {
     k_swiglu_halves<<<rows, 256, 0, st>>>(x, y, n);
+}
+
+void op_rms_mod(const float* x, const float* w, const float* mod, float* y, int r0, int r1, int n, cudaStream_t st) {
+    k_rms_mod<<<r1 - r0, 256, 0, st>>>(x, w, mod, y, r0, n);
+}
+
+void op_situ(const float* h, int ldh, const float* g, int ldg, float* y, int rows, int n, cudaStream_t st) {
+    k_situ<<<rows, 256, 0, st>>>(h, ldh, g, ldg, y, n);
+}
+
+void op_bias(float* x, const float* b, int rows, int n, cudaStream_t st) {
+    k_bias<<<rows, 256, 0, st>>>(x, b, n);
 }
 
 void op_head_norm(const float* x, const float* w, const float* rot, bool half, void* y, int rows, int heads, cudaStream_t st) {

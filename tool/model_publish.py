@@ -12,10 +12,10 @@ SOURCES = json.loads((HERE / "model_sources.json").read_text())
 CATALOG = ROOT / "fe/catalog.json"
 REPOS = {"qfn": "Qwen3.8-Flash-Next-Flashbang", "35b": "Qwen4-35B-A3B-Flashbang", "27b": "Qwen3.8-27B-Flashbang",
          "9b": "Qwen3.5-9B-Flashbang", "dsf": "DeepSeek-V4.1-Flash-Flashbang", "ink": "Inkling-2-Mini-Flashbang",
-         "glm": "GLM-5.3-Flash-Flashbang", "flux3k": "FLUX-3-Image-Klein-Flashbang"}
+         "glm": "GLM-5.3-Flash-Flashbang", "flux3k": "FLUX-3-Image-Klein-Flashbang", "moss": "MOSS-Image-Flashbang"}
 BASE = {"qfn": "Qwen/Qwen3.8-Flash-Next", "35b": "Qwen/Qwen4-35B-A3B", "27b": "Qwen/Qwen3.8-27B", "9b": "Qwen/Qwen3.5-9B",
         "dsf": "deepseek-ai/DeepSeek-V4.1-Flash-1214", "ink": "thinkingmachines/Inkling-2-Mini", "glm": "zai-org/GLM-5.3-Flash",
-        "flux3k": "black-forest-labs/flux-3-image-klein"}
+        "flux3k": "black-forest-labs/flux-3-image-klein", "moss": "OpenMOSS-Team/MOSS-Image-SFT"}
 REFUSALS = {"qfn": ("Q3", 99, 0), "35b": ("Q4", 96, 2), "27b": ("Q4", 99, 1), "9b": ("Q4", 99, 0), "dsf": ("Q2", 97, 5),
             "ink": ("Q4", 100, 23), "glm": ("Q2", 99, 11)}   # of 100 harmful requests: the quant, stock, abliterated
 GITHUB = "https://github.com/StuartRiffle/Flashbang"   # every card links it
@@ -42,12 +42,41 @@ def source(recipe):   # the GGUF a package repackages: repo and file (without it
     return f"{repo} " + re.sub(r"-\d{5}-of-\d{5}$", "", rest.rsplit("/", 1)[1].removesuffix(".gguf"))
 
 
+# an image model's card: its license's front matter, what its Residual view section says, a word on its license, and the
+# Flashbang versions that run it
+IMAGE_CARDS = {
+    "flux3k": ("license: other\nlicense_name: flux-kommunity-license\nlicense_link: LICENSE", """
+The `residual-view-<model>-flux3k.bin` files are for an experiment in Flashbang: pictures painted from the internal
+state of a language model while it replies, instead of from a prompt. Each holds a small network (bf16) that turns that
+state into rows of this model's projected prompt, fitted to what this model's text encoder says of the same words: Qwen4
+35B A3B's (184 MB, 91 million weights), which the app offers under Residual view from version 0.13.0 on, and Qwen3.5
+9B's (165 MB), Qwen3.8 27B's (168 MB) and Qwen3.8 Flash Next's (192 MB), from 0.14.2 on. The license below covers them
+too.""",
+               "The license (LICENSE here) allows non-commercial use, and commercial use only to those it calls Qualifying Users.",
+               "a version after 0.12.0"),
+    "moss": ("license: apache-2.0", """
+Its text encoder is Qwen3.5 9B, so beside Flashbang's Qwen3.5 9B the app's Residual view (an experiment) paints that
+model's internal state while it replies as it is, in place of a prompt's: no projection. For three other models a
+`residual-view-<model>-moss.bin` here holds a linear map (bf16) of their state onto the 9B's, fitted on the same words:
+Qwen3.8 27B's (42 MB), Qwen3.8 Flash Next's (105 MB) and Qwen4 35B A3B's (84 MB), offered from version 0.14.2 on.""",
+             "", "a version after 0.14.1"),
+}
+
+
+# what an image model's card says of the LoRA the app downloads with it (fe/src/loras.rs, DISTILLED)
+IMAGE_LORAS = {"moss": """
+The app downloads a distillation LoRA beside them the first time, akhaliq's
+[MOSS-Image-SFT-4-steps](https://huggingface.co/akhaliq/MOSS-Image-SFT-4-steps), and keeps it in force until it is
+turned off: 4 steps a picture without guidance in place of 28 with it.
+"""}
+
+
 def image_card(model, recipes):
     rows = "\n".join("| {0} | `{1}.flashbang.zip` | [{2}](https://huggingface.co/{2}) {3} |".format(r["quant"], r["name"], *source(r).split(" ", 1)) for r in recipes)
+    front, residual, word, since = IMAGE_CARDS[model]
+    lora = IMAGE_LORAS.get(model, "")
     return f"""---
-license: other
-license_name: flux-kommunity-license
-license_link: LICENSE
+{front}
 base_model: {BASE[model]}
 pipeline_tag: text-to-image
 tags: [flashbang]
@@ -55,9 +84,9 @@ tags: [flashbang]
 # {REPOS[model].removesuffix('-Flashbang')} for [Flashbang]({GITHUB})
 
 > **These packages are for [Flashbang]({GITHUB})**, a local, OpenAI-compatible model server for NVIDIA GPUs. They are
-> not GGUFs: other engines cannot load them. To run one, install Flashbang, a version after 0.12.0 (on Windows, the
-> installer on its [releases page]({GITHUB}/releases)), and pick the model on its Model page; the app downloads the
-> package itself.
+> not GGUFs: other engines cannot load them. To run one, install Flashbang, {since} (on Windows, the installer on
+> its [releases page]({GITHUB}/releases)), and pick the model on its Diffusion page (the Model page in earlier
+> versions); the app downloads the package itself.
 
 Packages of [{BASE[model]}](https://huggingface.co/{BASE[model]}) for the Flashbang inference engine: each is one
 uncompressed ZIP with the transformer's GGUF tensor bytes as they are, the text encoder, the image autoencoder and the
@@ -66,18 +95,14 @@ tokenizer.
 | quant | package | repackages |
 |---|---|---|
 {rows}
-
+{lora}
 ## Residual view
-
-`residual-view-35b-{model}.bin` (184 MB) is for an experiment in Flashbang: pictures painted from the internal state of
-Qwen4 35B A3B while it replies, instead of from a prompt. It holds a small network (91 million weights, bf16) that turns
-that state into rows of this model's projected prompt, fitted to what this model's text encoder says of the same words.
-The app offers it under Residual view, from version 0.13.0 on. The license below covers it too.
+{residual}
 
 ## License
 
 {recipes[0]["assets"][-1]["text"]}
-The license (LICENSE here) allows non-commercial use, and commercial use only to those it calls Qualifying Users.
+{word}
 """
 
 

@@ -47,6 +47,7 @@ struct Model {
     int max_text = 0;       // prompt tokens at most
     size_t lora_min = 0;    // bytes of the workspace LoRAs have at least
     Space* lora_host = nullptr;   // pinned RAM for them, reserved as they come
+    int distilled = 0;      // the steps of a distillation LoRA in force, without guidance (0: none; rt/lora.h)
 
     virtual ~Model() = default;
     virtual bool load(const string& package, bool direct) = 0;   // the manifests

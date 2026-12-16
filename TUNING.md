@@ -58,7 +58,14 @@ tool\checks.bat                                    unit checks (C++, CUDA, JS); 
 - **Residual view** (RUNTIME.md 2.8): the file of `--mode dream` has a line each for a prompt to encode (`enc <token ids>`: its
   projected rows, f32 `[rows][3072]`, go to the end of `<file>.ctx`) and for a picture from such rows (`pic <out.ppm> <w>
   <h> <steps> <from> <seed> <rows file> <first row> <rows>`; `from` above 0: the last picture goes on from that step's
-  noise).
+  noise). With MOSS-Image (`rt/moss.h`): `enc <token ids>` appends the encoder's last rows before its norm, f32
+  `[tokens][4096]`, to `<file>.rows` (what a map onto the 9B's rows is fitted to); `pic <out.ppm> <w> <h> <steps> <seed>
+  <rows> <token ids>` paints the last `rows` of the tokens as Qwen3.5 9B's would be; `taps <out.ppm> <w> <h> <steps>
+  <seed> <gain> <no_text> <file>` paints a file of a language model's rows (f32, the map's K each with `--dream-map`,
+  else the 9B's 4096). Both with the LoRAs of `--image-loras`. The rows the maps are fitted on: `FB_DFLASH_DUMP=<file>`
+  (the taps, RUNTIME.md 8) and, of a dense model, `FB_MIND_DUMP=<file>`, which appends every row of its last layer
+  before the norm (int32 position, token and slot, then the f32 row) as it runs, e.g. over a file of prompts in `--mode
+  bench`.
 - **Accuracy experiments**: formats are settings, e.g. `--mode test --kv-format e4m3` or `--state-format f16`.
 - **API**: with a live front end, `python tool/check_chat.py` (OpenAI SDK: sampling, stops, usage, reasoning, a
   streamed tool loop). `python tool/check_session.py --model qfn --out <new folder> --expect-reuse` starts a front

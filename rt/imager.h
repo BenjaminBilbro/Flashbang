@@ -6,6 +6,7 @@
 #include "flux.h"
 #include "image.h"
 #include "lanes.h"
+#include "moss.h"
 #include "net.h"
 #include <fstream>
 
@@ -23,11 +24,18 @@ inline unique_ptr<Model> open(const string& path, bool direct, const ImageInfo*&
         while (m.find("single_blocks." + to_string(layers) + ".q_proj.weight"))
             layers++;
         info = find_image_model(ImageArch::FLUX3, (int)t->ne[1], layers);
+    } else if (const fbr::Tensor* t = m.find("video_embedder.weight")) {
+        int layers = 0;
+        while (m.find("layers." + to_string(layers) + ".proj.q.weight"))
+            layers++;
+        info = find_image_model(ImageArch::MOSS, (int)t->ne[1], layers);
     }
 
     unique_ptr<Model> r;
     if (info && info->arch == ImageArch::FLUX3)
         r = make_unique<flux::Model>();
+    else if (info && info->arch == ImageArch::MOSS)
+        r = make_unique<moss::Model>();
     return r && r->load(path, direct) ? std::move(r) : nullptr;
 }
 
@@ -198,8 +206,8 @@ struct Imager {
                 const size_t n = m.lora_bytes(list);
                 m.loras(list, why);
                 printf("LoRAs: %s\n", why.empty() ? (to_string(n >> 20) + " MiB").c_str() : why.c_str());
-                lora_note = "{\"bytes\":" + to_string(n == SIZE_MAX ? 0 : n) + ",\"room\":" + to_string(m.lora_room()) + ",\"error\":\"" +
-                            Config::esc(why) + "\"}";
+                lora_note = "{\"bytes\":" + to_string(n == SIZE_MAX ? 0 : n) + ",\"room\":" + to_string(m.lora_room()) + ",\"steps\":" +
+                            to_string(m.distilled) + ",\"error\":\"" + Config::esc(why) + "\"}";
             };
             submit(step);
             return;

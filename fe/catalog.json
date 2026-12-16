@@ -227,6 +227,26 @@
       "sha256": "d8a55ed9177cf4220c840eaa011138bb86bbebe7167d6701350d11292d332efd",
       "core": 6428914828,
       "source": "unsloth/flux-3-image-klein-GGUF flux-3-image-klein-Q8_0"
+    },
+    {
+      "key": "moss-q4",
+      "file": "MOSS-Image-Q4.flashbang.zip",
+      "url": "https://huggingface.co/StuartRiffle/MOSS-Image-Flashbang/resolve/d69ee5de37588fff7e299211173999476c9b7c0c/MOSS-Image-Q4.flashbang.zip",
+      "size": 9649236135,
+      "sha256": "bfc9ffaaa25d0c5c17d28c88ac7bbea55d8506732300f4db9926726eb4b5b176",
+      "core": 3756001484,
+      "source": "unsloth/MOSS-Image-SFT-GGUF MOSS-Image-SFT-UD-Q4_K_XL",
+      "release": "MOSS-Image-SFT"
+    },
+    {
+      "key": "moss-q8",
+      "file": "MOSS-Image-Q8.flashbang.zip",
+      "url": "https://huggingface.co/StuartRiffle/MOSS-Image-Flashbang/resolve/88c656637fedc1812347b48350ebc6af8e256f01/MOSS-Image-Q8.flashbang.zip",
+      "size": 15628844653,
+      "sha256": "03e8280df4427eef76e474505648e9b29fa7dfcb47ebc4266697dade6f5e513d",
+      "core": 5818370252,
+      "source": "unsloth/MOSS-Image-SFT-GGUF MOSS-Image-SFT-Q8_0",
+      "release": "MOSS-Image-SFT"
     }
   ],
   "residual_views": [
@@ -237,6 +257,60 @@
       "size": 183969828,
       "sha256": "28df15bd4264a796ac5645b8d93480055b33add7eb52fadfcfb6a0c90d04c1b1",
       "core": 183969828,
+      "source": ""
+    },
+    {
+      "key": "residual-view-qfn-flux3k",
+      "file": "residual-view-qfn-flux3k.bin",
+      "url": "https://huggingface.co/StuartRiffle/FLUX-3-Image-Klein-Flashbang/resolve/d1d4421639884109afaa90b241f33e32f3db73e1/residual-view-qfn-flux3k.bin",
+      "size": 191834148,
+      "sha256": "2730c4eb3c6288b7e23cb4c6036562d9dbbbff519e95cfbd9ccd21e28c16ab64",
+      "core": 191834148,
+      "source": ""
+    },
+    {
+      "key": "residual-view-27b-flux3k",
+      "file": "residual-view-27b-flux3k.bin",
+      "url": "https://huggingface.co/StuartRiffle/FLUX-3-Image-Klein-Flashbang/resolve/d1d4421639884109afaa90b241f33e32f3db73e1/residual-view-27b-flux3k.bin",
+      "size": 168241188,
+      "sha256": "6c68e4ae584e51b738c5c567d94c6cd86b117b06df2c45e592edaee1a57d1cbb",
+      "core": 168241188,
+      "source": ""
+    },
+    {
+      "key": "residual-view-9b-flux3k",
+      "file": "residual-view-9b-flux3k.bin",
+      "url": "https://huggingface.co/StuartRiffle/FLUX-3-Image-Klein-Flashbang/resolve/d1d4421639884109afaa90b241f33e32f3db73e1/residual-view-9b-flux3k.bin",
+      "size": 165095460,
+      "sha256": "472d0e63f60202c8667953cc98e687f35e2e88f86c6d2985e88bfc0dc8c766cb",
+      "core": 165095460,
+      "source": ""
+    },
+    {
+      "key": "residual-view-35b-moss",
+      "file": "residual-view-35b-moss.bin",
+      "url": "https://huggingface.co/StuartRiffle/MOSS-Image-Flashbang/resolve/4b26e7dcc5fbc391258d3179d588991299f297e5/residual-view-35b-moss.bin",
+      "size": 83918860,
+      "sha256": "c7d73e23231e6d138d85a794fae74f4fc20965192892a4e6f0b54239fc67e5d0",
+      "core": 83918860,
+      "source": ""
+    },
+    {
+      "key": "residual-view-qfn-moss",
+      "file": "residual-view-qfn-moss.bin",
+      "url": "https://huggingface.co/StuartRiffle/MOSS-Image-Flashbang/resolve/4b26e7dcc5fbc391258d3179d588991299f297e5/residual-view-qfn-moss.bin",
+      "size": 104890380,
+      "sha256": "ee021cf5387015d69adcd413127cccc9dc70b0640b015a90b763e57e27b793ce",
+      "core": 104890380,
+      "source": ""
+    },
+    {
+      "key": "residual-view-27b-moss",
+      "file": "residual-view-27b-moss.bin",
+      "url": "https://huggingface.co/StuartRiffle/MOSS-Image-Flashbang/resolve/4b26e7dcc5fbc391258d3179d588991299f297e5/residual-view-27b-moss.bin",
+      "size": 41975820,
+      "sha256": "ee1fecba76985d67662daad182c1d896ead2af1672c7ca9ea7eebcbf3e4be3b5",
+      "core": 41975820,
       "source": ""
     }
   ]

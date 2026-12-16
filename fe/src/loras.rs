@@ -29,9 +29,55 @@ const AGENT: &str = "reqwest";
 const CRUDE: &str = "ass anal bdsm blowjob boob boobs breast breasts cock cum dick erotic fetish fuck hentai lewd milf naked nipple nipples \
 nsfw nude nudes nudity penis piss porn porno pussy sex shit slut tits topless uncensored undress vagina";
 
-// the base models on Civitai whose LoRAs are FLUX 3 Klein's, and the strength to start with: a LoRA made on the
-// undistilled model is too strong for the distilled one
-const BASES: [(&str, f64); 2] = [("Flux.3 Klein", 1.), ("Flux.3 Klein-base", 0.75)];
+// the image models whose LoRAs run here (model/models.h's ids, names), and the base models on Civitai whose LoRAs are theirs
+// with the strength to start with: a LoRA made on FLUX 3 Klein's undistilled model is too strong for the distilled one
+type Bases = &'static [(&'static str, f64)];
+const KINDS: [(&str, &str, Bases); 2] =
+    [("flux3k", "FLUX 3 Image Klein", &[("Flux.3 Klein", 1.), ("Flux.3 Klein-base", 0.75)]), ("moss", "MOSS-Image", &[("MOSS Image", 1.)])];
+static IMAGE: Mutex<String> = Mutex::new(String::new()); // the id of the image model the engine runs, or is about to
+
+fn image() -> String {
+    let id = IMAGE.lock().unwrap().clone();
+    if id.is_empty() { KINDS[0].0.into() } else { id }
+}
+
+fn bases() -> Bases {
+    KINDS.iter().find(|k| k.0 == image()).map_or(&[], |k| k.2)
+}
+
+// the distillation LoRAs of an image model: known by their size and the checksum of their first MiB, they make a picture in
+// their steps without guidance in place of the model's (rt/moss.h). The first time a package of the model is downloaded,
+// the first of them comes with it, in force; never again (`distilled` in desktop.json: the models it came with)
+struct Distilled {
+    model: &'static str,
+    steps: u32,
+    file: &'static str,   // its name in the loras folder
+    url: &'static str,    // at a pinned revision
+    size: u64,
+    sha256: &'static str, // of the file, and of its first MiB
+    head: &'static str,
+    civitai: (u64, u64), // the model and version Civitai has it as
+}
+const DISTILLED: [Distilled; 1] = [Distilled {
+    model: "moss",
+    steps: 4,
+    file: "moss_image_sft_4step_v2.0.safetensors",
+    url: "https://huggingface.co/akhaliq/MOSS-Image-SFT-4-steps/resolve/2ded95c37a029360245926fe72e475e30039bbfb/moss_image_sft_4step_v2.0.safetensors",
+    size: 1189176752,
+    sha256: "154c7f1455c3bf9925945c2f1ea2e4f09d0d0c67256081384a094b2b585f913f",
+    head: "852cecb2cda75463f94480e6894890a9bdb22ff2bcd2fcd23c63d8a578f6770d",
+    civitai: (3006599, 3414934),
+}];
+
+// the steps of a file of the model's, if it is one of its distillation LoRAs
+fn distilled(path: &Path, size: u64, model: &str) -> u32 {
+    let head = || -> std::io::Result<String> {
+        let mut h = Sha256::new();
+        std::io::copy(&mut File::open(path)?.take(1 << 20), &mut h)?;
+        Ok(format!("{:x}", h.finalize()))
+    };
+    DISTILLED.iter().find(|d| d.model == model && d.size == size && head().is_ok_and(|h| h == d.head)).map_or(0, |d| d.steps)
+}
 
 // ---- the files
 
@@ -50,17 +96,20 @@ struct Pair {
 #[derive(Debug, Default)]
 struct Lora {
     pairs: Vec<Pair>,
-    why: String, // it cannot be used
+    model: &'static str, // the image model whose matrices they are
+    why: String,         // it cannot be used
+    steps: u32,          // of a distillation LoRA (DISTILLED), else 0
 }
 
-type Target = (String, u64, u64); // a matrix [n][k]
+type Target = (&'static str, String, u64, u64); // a matrix [n][k] of an image model
 
-// FLUX 3 Klein's matrices by the names LoRA files have for them, with underscores for dots (as kohya's have): the
-// checkpoint's own, Diffusers', and a block's q, k and v as one
+// the image models' matrices by the names LoRA files have for them, with underscores for dots (as kohya's have). FLUX 3
+// Klein's: the checkpoint's own, Diffusers', and a block's q, k and v as one; MOSS-Image's: the checkpoint's own, and a
+// block's q, k and v as one
 static MATRICES: LazyLock<HashMap<String, Vec<Target>>> = LazyLock::new(|| {
     const D: u64 = 3072;
     let mut map: HashMap<String, Vec<Target>> = HashMap::new();
-    let mut add = |alias: String, name: &str, n, k| map.entry(alias.replace('.', "_")).or_default().push((name.to_owned(), n, k));
+    let mut add = |model, alias: String, name: &str, n, k| map.entry(alias.replace('.', "_")).or_default().push((model, name.to_owned(), n, k));
     let parts = [
         ("q_proj", "attn.to_q", D, D),
         ("k_proj", "attn.to_k", D, D),
@@ -77,10 +126,10 @@ static MATRICES: LazyLock<HashMap<String, Vec<Target>>> = LazyLock::new(|| {
         for i in 0..count {
             for (p, (part, other, n, k)) in parts.into_iter().enumerate() {
                 let name = format!("{blocks}.{i}.{part}");
-                add(name.clone(), &name, n, k);
-                add(format!("{theirs}.{i}.{other}"), &name, n, k);
+                add("flux3k", name.clone(), &name, n, k);
+                add("flux3k", format!("{theirs}.{i}.{other}"), &name, n, k);
                 if p < 3 {
-                    add(format!("{blocks}.{i}.qkv"), &name, n, k);
+                    add("flux3k", format!("{blocks}.{i}.qkv"), &name, n, k);
                 }
             }
         }
@@ -98,10 +147,38 @@ static MATRICES: LazyLock<HashMap<String, Vec<Target>>> = LazyLock::new(|| {
         ("single_stream_modulations.txt.lin", "single_stream_modulations.txt.linear", 3 * D, D),
         ("final_layer.image.linear", "proj_out", 128, D),
     ] {
-        add(name.into(), name, n, k);
-        add(other.into(), name, n, k);
+        add("flux3k", name.into(), name, n, k);
+        add("flux3k", other.into(), name, n, k);
     }
-    add("final_layer.image.adaLN_modulation.1".into(), "final_layer.image.adaLN_modulation.1", 2 * D, D);
+    add("flux3k", "final_layer.image.adaLN_modulation.1".into(), "final_layer.image.adaLN_modulation.1", 2 * D, D);
+
+    const F: u64 = 8192;
+    for i in 0..42 {
+        for (p, (part, n, k)) in [("q", D, D), ("k", D, D), ("v", D, D), ("o", D, D), ("ffn_up_gate", 2 * F, D), ("ffn_down", D, F)].into_iter().enumerate() {
+            let name = format!("layers.{i}.proj.{part}");
+            add("moss", name.clone(), &name, n, k);
+            if p < 3 {
+                add("moss", format!("layers.{i}.proj.qkv"), &name, n, k);
+            }
+        }
+    }
+    for i in 0..2 {
+        for (part, n, k) in [("qkv", 3 * D, D), ("proj", D, D), ("ffn_gate", F, D), ("ffn_up", F, D), ("ffn_down", D, F)] {
+            let name = format!("text_embedder.blocks.{i}.{part}");
+            add("moss", name.clone(), &name, n, k);
+        }
+    }
+    for (name, n, k) in [
+        ("video_embedder", D, 128),
+        ("text_embedder.proj", D, 4096),
+        ("time_embedding.0", D, 256),
+        ("time_embedding.2", D, D),
+        ("shared_block_modulation", 6 * D, D),
+        ("video_head_modulation", 2 * D, D),
+        ("final_linear_video", 128, D),
+    ] {
+        add("moss", name.into(), name, n, k);
+    }
     map
 });
 
@@ -182,7 +259,7 @@ fn inspect(path: &Path) -> Result<Option<Lora>> {
         return Ok(None);
     }
 
-    let mut pairs = Vec::new();
+    let (mut pairs, mut model) = (Vec::new(), "");
     for (name, [a, b, alpha]) in modules {
         let Some(targets) = MATRICES.get(&module(name)) else {
             continue; // the editing blocks', which see input pictures, or the text encoder's
@@ -190,7 +267,7 @@ fn inspect(path: &Path) -> Result<Option<Lora>> {
         let (Some(a), Some(b)) = (tensor(a), tensor(b)) else {
             return no("Its weights are incomplete, or of a type that does not run here.");
         };
-        let (rank, n, k) = (a.1.first().copied().unwrap_or(0), targets[0].1, targets[0].2);
+        let (rank, n, k) = (a.1.first().copied().unwrap_or(0), targets[0].2, targets[0].3);
         if a.1 != [rank, k] || b.1 != [n * targets.len() as u64, rank] || !(1..=1024).contains(&rank) {
             return no("Made for another model.");
         }
@@ -199,7 +276,8 @@ fn inspect(path: &Path) -> Result<Option<Lora>> {
             None => 1.,
         };
         let size = if b.0 == "f32" { 4 } else { 2 };
-        for (i, (matrix, n, k)) in targets.iter().enumerate() {
+        model = targets[0].0;
+        for (i, (_, matrix, n, k)) in targets.iter().enumerate() {
             let b = (b.0, b.2 + i as u64 * n * rank * size);
             pairs.push(Pair { matrix: matrix.clone(), k: *k, n: *n, rank, scale, a: (a.0, a.2), b });
         }
@@ -207,7 +285,8 @@ fn inspect(path: &Path) -> Result<Option<Lora>> {
     if pairs.is_empty() {
         return no("Made for another model.");
     }
-    Ok(Some(Lora { pairs, why: String::new() }))
+    let steps = distilled(path, len, model);
+    Ok(Some(Lora { pairs, model, why: String::new(), steps }))
 }
 
 // a LoRA file here: its path in the models folder (with /), and what it has
@@ -290,19 +369,30 @@ fn info(l: &Local) -> Option<Value> {
 
 fn usual(info: &Option<Value>) -> f64 {
     let base = info.as_ref().and_then(|i| i["baseModel"].as_str());
-    BASES.iter().find(|(name, _)| Some(*name) == base).map_or(1., |(_, strength)| *strength)
+    KINDS.iter().flat_map(|k| k.2).find(|(name, _)| Some(*name) == base).map_or(1., |(_, strength)| *strength)
 }
 
-// the engine's list of them (rt/lora.h)
+// why a file cannot be used with the image model (empty: it can)
+fn why(l: &Local) -> String {
+    match KINDS.iter().find(|k| k.0 == l.lora.model) {
+        Some(k) if l.lora.why.is_empty() && k.0 != image() => format!("Made for {}.", k.1),
+        _ => l.lora.why.clone(),
+    }
+}
+
+// the engine's list of those for its image model (rt/lora.h)
 fn list(locals: &[Local]) -> String {
     let mut text = String::new();
-    for l in locals.iter().filter(|l| l.lora.why.is_empty()) {
+    for l in locals.iter().filter(|l| why(l).is_empty()) {
         let (on, strength) = choice(&l.file);
         let strength = strength.unwrap_or_else(|| usual(&info(l)));
         if !on || strength == 0. {
             continue;
         }
         let _ = writeln!(text, "lora {strength} {}", l.path.to_string_lossy());
+        if l.lora.steps > 0 {
+            let _ = writeln!(text, "steps {}", l.lora.steps);
+        }
         for p in &l.lora.pairs {
             let _ = writeln!(text, "m {} {} {} {} {} {} {} {} {}", p.matrix, p.k, p.n, p.rank, p.scale, p.a.0, p.a.1, p.b.0, p.b.1);
         }
@@ -310,16 +400,24 @@ fn list(locals: &[Local]) -> String {
     text
 }
 
-// at the app's start: no LoRA in force, unless it loads the last models again
+// the steps of the image model's distillation LoRA in force, if one is: a picture's without guidance
+pub fn steps() -> Option<u32> {
+    let list = list(&scan());
+    list.lines().find_map(|l| l.strip_prefix("steps ")?.parse().ok())
+}
+
+// at the app's start: no LoRA in force, unless it loads the last models again; a distillation LoRA stays as it was
 pub fn start() {
     let all = crate::paths::setting("loras").and_then(|v| v.as_object().cloned()).unwrap_or_default();
-    for (file, c) in all.iter().filter(|_| crate::paths::setting("auto_load") != Some(true.into())) {
+    let kept: HashSet<String> = scan().into_iter().filter(|l| l.lora.steps > 0).map(|l| l.file).collect();
+    for (file, c) in all.iter().filter(|(file, _)| crate::paths::setting("auto_load") != Some(true.into()) && !kept.contains(*file)) {
         let _ = choose(file, false, c["strength"].as_f64());
     }
 }
 
-// the list as a file, for an engine about to start
-pub fn file() -> PathBuf {
+// the list as a file, for an engine about to start with this image model
+pub fn file(image: &str) -> PathBuf {
+    *IMAGE.lock().unwrap() = image.into();
     let path = crate::paths::log("loras.txt");
     let _ = std::fs::write(&path, list(&scan()));
     path
@@ -436,7 +534,7 @@ pub async fn search(query: &str, nsfw: bool, cursor: &str) -> Result<Value> {
     let flag = nsfw.to_string();
     let page = |more: Vec<(&'static str, String)>| {
         let mut q = vec![("limit", "100"), ("types", "LORA"), ("sort", "Most Downloaded"), ("nsfw", &flag)];
-        q.extend(BASES.iter().map(|(name, _)| ("baseModels", *name)));
+        q.extend(bases().iter().map(|(name, _)| ("baseModels", *name)));
         let q: Vec<_> = q.into_iter().map(|(k, v)| (k, v.to_owned())).chain(more).collect();
         async move { api("models", &q.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>()).await }
     };
@@ -455,7 +553,7 @@ pub async fn search(query: &str, nsfw: bool, cursor: &str) -> Result<Value> {
         .filter(|(_, m)| listed(m, nsfw) && seen.insert(m["id"].as_u64()))
         .filter_map(|(fit, m)| {
             let versions = m["modelVersions"].as_array().into_iter().flatten();
-            let fits = |v: &&Value| BASES.iter().any(|(name, _)| v["baseModel"] == *name) && weights(v).is_some();
+            let fits = |v: &&Value| bases().iter().any(|(name, _)| v["baseModel"] == *name) && weights(v).is_some();
             let versions: Vec<_> = versions.filter(fits).map(|v| version(v, nsfw)).collect();
             (!versions.is_empty()).then(|| (fit, model(&m, versions)))
         })
@@ -534,6 +632,29 @@ pub async fn download(downloads: &Arc<Downloads>, id: u64, version: u64) -> Resu
     Ok(())
 }
 
+// a package of an image model starts to download: the first time, its distillation LoRA comes too (from the Hub), in force
+pub async fn with_package(downloads: &Arc<Downloads>, key: &str) -> Result<()> {
+    let Some(d) = DISTILLED.iter().find(|d| key.strip_prefix(d.model).is_some_and(|q| q.starts_with('-'))) else {
+        return Ok(());
+    };
+    let mut done = crate::paths::setting("distilled").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    if done.contains(&json!(d.model)) {
+        return Ok(());
+    }
+    if !scan().iter().any(|l| l.lora.model == d.model && l.lora.steps > 0) {
+        let dir = crate::paths::models().join("loras");
+        let (key, file) = (d.civitai.1.to_string(), d.file.to_owned());
+        let entry = Entry { key, file, url: d.url.into(), size: d.size, sha256: d.sha256.into(), core: 0, source: String::new(), release: String::new() };
+        downloads.file(entry, dir.clone(), Site { agent: "flashbang", auth: None })?;
+        choose(&format!("loras/{}", d.file), true, None)?;
+        if let Ok(info) = details(d.civitai.0, d.civitai.1).await {
+            let _ = std::fs::write(dir.join(d.file).with_extension("civitai.info"), serde_json::to_vec(&info)?);
+        }
+    }
+    done.push(json!(d.model));
+    Ok(crate::paths::set("distilled", done.into())?)
+}
+
 // what Civitai knows of a file that came another way, by its checksum
 pub async fn look_up(file: &str) -> Result<()> {
     let l = scan().into_iter().find(|l| l.file == file).context("No such LoRA")?;
@@ -549,7 +670,7 @@ pub async fn look_up(file: &str) -> Result<()> {
     Ok(())
 }
 
-// ---- the Model page
+// ---- the Diffusion page
 
 pub fn set_key(text: &str) -> Result<()> {
     let text = text.trim();
@@ -590,9 +711,9 @@ pub fn status(downloads: &Downloads, engine: Option<Value>) -> Value {
             let ((on, strength), info) = (choice(&l.file), info(l));
             let known = info.as_ref().map(|i| json!({"id":i["modelId"], "version":i["id"], "name":i["model"]["name"], "label":i["name"],
                 "words":i["trainedWords"], "tags":i["model"]["tags"]}));
-            let usual = usual(&info);
-            json!({"file":l.file, "name":l.name(), "size":l.size, "why":l.lora.why, "on":on && l.lora.why.is_empty(),
-                "strength":strength.unwrap_or(usual), "usual":usual, "info":known})
+            let (usual, why) = (usual(&info), why(l));
+            json!({"file":l.file, "name":l.name(), "size":l.size, "on":on && why.is_empty(), "why":why,
+                "strength":strength.unwrap_or(usual), "usual":usual, "steps":l.lora.steps, "info":known})
         })
         .collect();
     json!({"dir":crate::paths::models().join("loras"), "key":key().is_some(), "files":files, "engine":engine, "downloads":downloads.all()})
@@ -650,6 +771,12 @@ mod tests {
             ("transformer.mode_blocks.image.1.attn.to_q.lora_B.weight", "F16", &[3072, 2]),
         ];
         assert_eq!(matrices(&to_q), ["content_mode_blocks.image.1.q_proj"]);
+        let up = [
+            ("diffusion_model.layers.7.proj.ffn_up_gate.lora_A.weight", "BF16", [4, 3072].as_slice()),
+            ("diffusion_model.layers.7.proj.ffn_up_gate.lora_B.weight", "BF16", &[16384, 4]),
+        ];
+        assert_eq!(matrices(&up), ["layers.7.proj.ffn_up_gate"]);
+        assert_eq!(file(&up).unwrap().unwrap().model, "moss");
     }
 
     #[test]
