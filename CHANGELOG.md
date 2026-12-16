@@ -6,6 +6,8 @@ settings, packages or the engine protocol.
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-16
+
 ### Added
 
 - **MOSS-Image**, a second image model: text to image, Qwen 3.5 9B as its text encoder. Q4 and Q8 packages. Its
