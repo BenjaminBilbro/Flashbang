@@ -53,6 +53,7 @@ fn bases() -> Bases {
 struct Distilled {
     model: &'static str,
     steps: u32,
+    title: &'static str,  // its name on the Diffusion page
     file: &'static str,   // its name in the loras folder
     url: &'static str,    // at a pinned revision
     size: u64,
@@ -64,6 +65,7 @@ const DISTILLED: [Distilled; 2] = [
     Distilled {
         model: "moss",
         steps: 4,
+        title: "MOSS-Image Turbo",
         file: "moss_image_sft_4step_v2.0_rank8.safetensors",
         url: "https://huggingface.co/StuartRiffle/MOSS-Image-Flashbang/resolve/2bc98fed32a69f0453fc0bef552ea44f7ee7d55b/moss_image_sft_4step_v2.0_rank8.safetensors",
         size: 37248152,
@@ -74,6 +76,7 @@ const DISTILLED: [Distilled; 2] = [
     Distilled {
         model: "moss",
         steps: 4,
+        title: "MOSS-Image Turbo (the 1.19 GB original)",
         file: "moss_image_sft_4step_v2.0.safetensors",
         url: "https://huggingface.co/akhaliq/MOSS-Image-SFT-4-steps/resolve/2ded95c37a029360245926fe72e475e30039bbfb/moss_image_sft_4step_v2.0.safetensors",
         size: 1189176752,
@@ -83,14 +86,14 @@ const DISTILLED: [Distilled; 2] = [
     },
 ];
 
-// the steps of a file of the model's, if it is one of its distillation LoRAs
-fn distilled(path: &Path, size: u64, model: &str) -> u32 {
+// a file of the model's, if it is one of its distillation LoRAs
+fn distilled(path: &Path, size: u64, model: &str) -> Option<&'static Distilled> {
     let head = || -> std::io::Result<String> {
         let mut h = Sha256::new();
         std::io::copy(&mut File::open(path)?.take(1 << 20), &mut h)?;
         Ok(format!("{:x}", h.finalize()))
     };
-    DISTILLED.iter().find(|d| d.model == model && d.size == size && head().is_ok_and(|h| h == d.head)).map_or(0, |d| d.steps)
+    DISTILLED.iter().find(|d| d.model == model && d.size == size && head().is_ok_and(|h| h == d.head))
 }
 
 // ---- the files
@@ -113,6 +116,7 @@ struct Lora {
     model: &'static str, // the image model whose matrices they are
     why: String,         // it cannot be used
     steps: u32,          // of a distillation LoRA (DISTILLED), else 0
+    title: &'static str, // a distillation LoRA's name
 }
 
 type Target = (&'static str, String, u64, u64); // a matrix [n][k] of an image model
@@ -299,8 +303,8 @@ fn inspect(path: &Path) -> Result<Option<Lora>> {
     if pairs.is_empty() {
         return no("Made for another model.");
     }
-    let steps = distilled(path, len, model);
-    Ok(Some(Lora { pairs, model, why: String::new(), steps }))
+    let (steps, title) = distilled(path, len, model).map_or((0, ""), |d| (d.steps, d.title));
+    Ok(Some(Lora { pairs, model, why: String::new(), steps, title }))
 }
 
 // a LoRA file here: its path in the models folder (with /), and what it has
@@ -727,7 +731,7 @@ pub fn status(downloads: &Downloads, engine: Option<Value>) -> Value {
                 "words":i["trainedWords"], "tags":i["model"]["tags"]}));
             let (usual, why) = (usual(&info), why(l));
             json!({"file":l.file, "name":l.name(), "size":l.size, "on":on && why.is_empty(), "why":why,
-                "strength":strength.unwrap_or(usual), "usual":usual, "steps":l.lora.steps, "info":known})
+                "strength":strength.unwrap_or(usual), "usual":usual, "steps":l.lora.steps, "title":l.lora.title, "info":known})
         })
         .collect();
     json!({"dir":crate::paths::models().join("loras"), "key":key().is_some(), "files":files, "engine":engine, "downloads":downloads.all()})

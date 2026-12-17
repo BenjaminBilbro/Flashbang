@@ -136,7 +136,7 @@ export function lorasView(host) {
 
   function row(f) {
     const r = el("div", "lora" + (f.on ? " on" : "") + (f.why ? " no" : "")), name = el("div", "lora-name"), id = `lora-${f.file}`;
-    const label = f.info?.name ? `${f.info.name}${f.info.label ? ` · ${f.info.label}` : ""}` : f.name;
+    const label = f.title || (f.info?.name ? `${f.info.name}${f.info.label ? ` · ${f.info.label}` : ""}` : f.name);   // a turbo LoRA's own name first
     const toggle = flag(f.on, `Use ${label}`, () => act({ action: "set", file: f.file, on: !f.on }));
     toggle.disabled = !!f.why;
     toggle.id = `${id}-on`;

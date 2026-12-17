@@ -15,7 +15,8 @@ settings, packages or the engine protocol.
 - **MOSS-Image's turbo LoRA is a 36 MB download** in place of 1.19 GB: akhaliq's MOSS-Image-SFT-4-steps cut to rank 8
   (`tool/lora_cut.py`), its pictures as sharp as the original's and closer to them than the Q8 package's are to the Q4's.
   A 1024 x 1024 picture takes 1.86 s on an RTX 4090 (the original: 2.1 s). Where 0.14.2 downloaded the original it
-  stays, and works as before.
+  stays, and works as before. The Diffusion page calls them MOSS-Image Turbo and MOSS-Image Turbo (the 1.19 GB
+  original).
 
 ### Fixed
 

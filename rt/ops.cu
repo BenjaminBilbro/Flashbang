@@ -1814,7 +1814,7 @@ __global__ void k_copies(Copies c) {
 }
 
 void op_copies(const Copies& c, cudaStream_t st) {
-    const int n = std::max({ c.n[0], c.n[1], c.n[2], c.n[3] });
+    const int n = std::max(std::max(c.n[0], c.n[1]), std::max(c.n[2], c.n[3]));
     cu_launch(k_copies, dim3(blocks(n, 256), 4), 256, 0, st, c);
 }
 

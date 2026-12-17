@@ -1076,10 +1076,11 @@ tokens.
   strength) goes to the engine as a list, in a `loras` frame after each change and in `local/flashbang/loras.txt` for
   its start. Without `auto_load` every LoRA is off when the app starts, its strength kept, but for a distillation
   LoRA: one of `DISTILLED`, known by its size and the SHA-256 of its first MiB (MOSS-Image's turbo LoRA: the rank-8
-  cut, and the original that 0.14.2 downloaded), which has its steps in the list and in `/loras`. The first time a
-  package of its model starts to download, the first of them comes too, from the Hub, with what Civitai says of it (of
-  the original, for the cut), in force; `distilled` in `desktop.json` names the models it
-  came with, and deleted it does not come again. `/loras` gives the files,
+  cut, and the original that 0.14.2 downloaded), which has its steps in the list and in `/loras`, and there a name of
+  its own (`title`: "MOSS-Image Turbo") that the Diffusion page shows in place of Civitai's. The first time a package
+  of its model starts to download, the first of them comes too, from the Hub, with what Civitai says of it (of the
+  original, for the cut), in force; `distilled` in `desktop.json` names the models it came with, and deleted it does
+  not come again. `/loras` gives the files,
   the set, the engine's answer and the downloads, and takes `{"action":...}`: `set` (file, on, strength; null for the
   usual one), `delete`, `look_up`, `download` (model, version), `cancel`, `key`; `/loras/about` what is known of a
   file.
