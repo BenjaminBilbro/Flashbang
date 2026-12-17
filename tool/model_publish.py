@@ -65,9 +65,11 @@ Qwen3.8 27B's (42 MB), Qwen3.8 Flash Next's (105 MB) and Qwen4 35B A3B's (84 MB)
 
 # what an image model's card says of the LoRA the app downloads with it (fe/src/loras.rs, DISTILLED)
 IMAGE_LORAS = {"moss": """
-The app downloads a distillation LoRA beside them the first time, akhaliq's
-[MOSS-Image-SFT-4-steps](https://huggingface.co/akhaliq/MOSS-Image-SFT-4-steps), and keeps it in force until it is
-turned off: 4 steps a picture without guidance in place of 28 with it.
+The app downloads a distillation LoRA beside them the first time, `moss_image_sft_4step_v2.0_rank8.safetensors` here,
+and keeps it in force until it is turned off: 4 steps a picture without guidance in place of 28 with it. It is akhaliq's
+[MOSS-Image-SFT-4-steps](https://huggingface.co/akhaliq/MOSS-Image-SFT-4-steps) v2.0 (Apache 2.0) cut to rank 8 by
+Flashbang's `tool/lora_cut.py`: each matrix's update kept to its 8 strongest directions, 36 MB in place of 1.19 GB, its
+pictures as sharp as the original's and closer to them than the Q8 package's are to the Q4's.
 """}
 
 

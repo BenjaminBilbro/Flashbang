@@ -6,6 +6,22 @@ settings, packages or the engine protocol.
 
 ## [Unreleased]
 
+### Changed
+
+- **Qwen3.8 Flash Next and Qwen4 35B A3B decode faster where some experts stay in RAM**: on one RTX 3090, one stream
+  of the Flash Next Q3 at 44 tokens a second (0.14.2: 38) and of the 35B Q4 at 107 (88), 8 streams 136 (123) and 425
+  (426). The CPU's expert kernels for Q5_K, Q6_K, IQ3_S and IQ2_S are faster, a few missed experts are split over more
+  of the CPU's threads, and a short step's routing reaches the CPU without a copy of its own.
+- **MOSS-Image's turbo LoRA is a 36 MB download** in place of 1.19 GB: akhaliq's MOSS-Image-SFT-4-steps cut to rank 8
+  (`tool/lora_cut.py`), its pictures as sharp as the original's and closer to them than the Q8 package's are to the Q4's.
+  A 1024 x 1024 picture takes 1.86 s on an RTX 4090 (the original: 2.1 s). Where 0.14.2 downloaded the original it
+  stays, and works as before.
+
+### Fixed
+
+- Test prefill answered "The front end did not answer" in builds made on Windows, whose copy of RUNTIME.md has CRLF line
+  ends.
+
 ## [0.14.2] - 2026-12-16
 
 ### Added

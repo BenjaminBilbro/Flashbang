@@ -1275,11 +1275,11 @@ async fn snapshot(State(app): State<Arc<App>>) -> Result<Json<Value>> {
 // a long prompt that no cache has, for one token: RUNTIME.md from a paragraph on, after a line of its own. A slow model is
 // stopped after half a minute
 fn test_prefill(app: &App) -> Result<Json<Value>> {
-    const TEXT: &str = include_str!("../../RUNTIME.md");
+    let text = include_str!("../../RUNTIME.md").replace("\r\n", "\n"); // a Windows checkout's lines end in CRLF
     let (session, meta) = app.backend.ready()?;
     let now = crate::unix_nanos();
-    let starts = TEXT.match_indices("\n\n").map(|(i, _)| i).collect::<Vec<_>>();
-    let (end, start) = TEXT.split_at(starts[(now / 1000) as usize % starts.len()]);
+    let starts = text.match_indices("\n\n").map(|(i, _)| i).collect::<Vec<_>>();
+    let (end, start) = text.split_at(starts[(now / 1000) as usize % starts.len()]);
     let prompt = session
         .tokens
         .render(json!([{"role":"user", "content":format!("Notes, copy {now}:{start}\n{end}")}]), Default::default())

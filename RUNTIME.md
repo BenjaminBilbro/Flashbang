@@ -457,14 +457,20 @@ states over the prompt in its chat template, normed, projected and through two b
 release samples 28 Euler steps with guidance 3, each two passes: the prompt's, and the empty prompt's without block 22.
 With a distillation LoRA in force (one the list gives steps, below) a picture is the LoRA's steps of one pass, without
 guidance. The app's, its turbo LoRA, is akhaliq's MOSS-Image-SFT-4-steps v2.0 (rank 128 on the six matrices of every
-block, 567 MiB as bf16), which it downloads with the model (section 9): 4 steps on the release's noise levels (those of
-4 steps, 1, 0.91, 0.72 and 0.024, are the LoRA's), to the eye as good as 28 guided steps; 3 steps are as clean, 2 noisy.
-Each pass takes about 28% longer for the LoRA. The encoder runs with the dense language models' ops (2.2) over the
-prompt and the empty one together, 256 tokens a piece, its layers through the workspace as FLUX's. Pieces as FLUX's: 1.8
-ms at most on a 3090, 2.5 on the 4090 that also drives the desktop (with or without a LoRA). At 1.6 megapixels the Q4
-package takes 4.6 GiB of VRAM and 4.0 GiB of pinned RAM, the Q8 6.5 and 6.9 GiB; with the turbo LoRA 1024 x 1024 takes
-2.4 s on a 4090 (the Q8 2.7 s; the prompt 0.37 s; 28 guided steps without it 20 s) and 5.4 s on a 3090 (51 s). A prompt
-has at most 1024 tokens.
+block, 1.19 GB in f32) cut to rank 8 (`tool/lora_cut.py`: each matrix's update `s B A` kept to its 8 strongest
+directions, 36 MB in bf16), which it downloads with the model (section 9): 4 steps on the release's noise levels (those
+of 4 steps, 1, 0.91, 0.72 and 0.024, are the LoRA's), to the eye as good as 28 guided steps; 3 steps are as clean, 2
+noisy. The cut loses little: blocks 24 - 41 hold 90% of the update, and two directions of a matrix 94% of theirs. Over
+six prompts and three seeds at 1024 x 1024, and at 384 x 384, its pictures are as sharp as the original's (their
+Laplacian energy 0.91 - 1.13 of it) and differ from them less than the Q8 package's do from the Q4's (PSNR 23 - 27 dB,
+Q8 against Q4 19; the original factored again at its full rank 26: with 4 steps a difference in rounding alone moves
+small details) (`misc/moss-image-turbo-rank8.png`). Each pass takes about 28% longer for the original LoRA; the cut's
+steps take 11 - 13% less time than the original's (the engine runs a rank below 32 as 32). The encoder runs with the
+dense language models' ops (2.2) over the prompt and the empty one together, 256 tokens a piece, its layers through the
+workspace as FLUX's. Pieces as FLUX's: 1.8 ms at most on a 3090, 2.5 on the 4090 that also drives the desktop (with or
+without a LoRA). At 1.6 megapixels the Q4 package takes 4.6 GiB of VRAM and 4.0 GiB of pinned RAM, the Q8 6.5 and 6.9
+GiB; with the turbo LoRA 1024 x 1024 takes 1.86 s on a 4090 (the Q8 1.93 s; the prompt 0.37 s; 28 guided steps without
+it 20 s) and 4.6 s on a 3090 (51 s). A prompt has at most 1024 tokens.
 
 **LoRAs** (`rt/lora.h`, `lora()` in `rt/dit.h`): those in force change a matrix's product from `W x` to `W x + s B (A
 x)`, the weights of the package untouched, so one base runs any set at any strengths. A set is a list, text: each file
@@ -473,7 +479,7 @@ end makes it from the files' headers (section 9); the engine reads the weights, 
 one B (bf16, the strengths in B) and keeps them in pinned RAM (`image LoRAs`). For the steps they are copied into the
 part of the workspace only the decoder uses, and again after each picture or preview, so they take no VRAM of their own:
 at `image_max_mp` 1.6 there is room for 850 MiB or more, six LoRAs of rank 32 (MOSS-Image's 693 MiB, its turbo LoRA's
-567 and more). `image_loras`, the list to start with, makes the workspace as large as that set needs. A list in a
+142 and more). `image_loras`, the list to start with, makes the workspace as large as that set needs. A list in a
 `loras` frame is loaded by a step of its own before the next image starts; the one being made keeps its set. A file the
 list gives `steps` is a distillation LoRA: while it is in force MOSS-Image makes a picture in one pass a step without
 guidance, and a Residual view frame in those steps. The engine answers with the set's bytes, the room, those steps, and
@@ -1069,9 +1075,10 @@ tokens.
   broken ones are listed with the reason and cannot be switched on. The set (`loras` in `desktop.json`: file, on,
   strength) goes to the engine as a list, in a `loras` frame after each change and in `local/flashbang/loras.txt` for
   its start. Without `auto_load` every LoRA is off when the app starts, its strength kept, but for a distillation
-  LoRA: one of `DISTILLED`, known by its size and the SHA-256 of its first MiB (MOSS-Image's turbo LoRA), which has
-  its steps in the list and in `/loras`. The first time a package of its model starts to download, the first of them
-  comes too, from the Hub, with what Civitai says of it, in force; `distilled` in `desktop.json` names the models it
+  LoRA: one of `DISTILLED`, known by its size and the SHA-256 of its first MiB (MOSS-Image's turbo LoRA: the rank-8
+  cut, and the original that 0.14.2 downloaded), which has its steps in the list and in `/loras`. The first time a
+  package of its model starts to download, the first of them comes too, from the Hub, with what Civitai says of it (of
+  the original, for the cut), in force; `distilled` in `desktop.json` names the models it
   came with, and deleted it does not come again. `/loras` gives the files,
   the set, the engine's answer and the downloads, and takes `{"action":...}`: `set` (file, on, strength; null for the
   usual one), `delete`, `look_up`, `download` (model, version), `cancel`, `key`; `/loras/about` what is known of a

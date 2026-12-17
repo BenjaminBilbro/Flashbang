@@ -47,7 +47,9 @@ fn bases() -> Bases {
 
 // the distillation LoRAs of an image model: known by their size and the checksum of their first MiB, they make a picture in
 // their steps without guidance in place of the model's (rt/moss.h). The first time a package of the model is downloaded,
-// the first of them comes with it, in force; never again (`distilled` in desktop.json: the models it came with)
+// the first of them comes with it, in force; never again (`distilled` in desktop.json: the models it came with).
+// MOSS-Image's first is akhaliq's turbo LoRA cut to rank 8 (tool/lora_cut.py, RUNTIME.md 2.8), its second the original
+// that 0.14.2 downloaded
 struct Distilled {
     model: &'static str,
     steps: u32,
@@ -56,18 +58,30 @@ struct Distilled {
     size: u64,
     sha256: &'static str, // of the file, and of its first MiB
     head: &'static str,
-    civitai: (u64, u64), // the model and version Civitai has it as
+    civitai: (u64, u64), // the model and version Civitai has it (or the original it was cut from) as
 }
-const DISTILLED: [Distilled; 1] = [Distilled {
-    model: "moss",
-    steps: 4,
-    file: "moss_image_sft_4step_v2.0.safetensors",
-    url: "https://huggingface.co/akhaliq/MOSS-Image-SFT-4-steps/resolve/2ded95c37a029360245926fe72e475e30039bbfb/moss_image_sft_4step_v2.0.safetensors",
-    size: 1189176752,
-    sha256: "154c7f1455c3bf9925945c2f1ea2e4f09d0d0c67256081384a094b2b585f913f",
-    head: "852cecb2cda75463f94480e6894890a9bdb22ff2bcd2fcd23c63d8a578f6770d",
-    civitai: (3006599, 3414934),
-}];
+const DISTILLED: [Distilled; 2] = [
+    Distilled {
+        model: "moss",
+        steps: 4,
+        file: "moss_image_sft_4step_v2.0_rank8.safetensors",
+        url: "https://huggingface.co/StuartRiffle/MOSS-Image-Flashbang/resolve/2bc98fed32a69f0453fc0bef552ea44f7ee7d55b/moss_image_sft_4step_v2.0_rank8.safetensors",
+        size: 37248152,
+        sha256: "c530c8ddbb8185273ddcf87e14d1702b690504533c2315a5ec4e2e69174c7313",
+        head: "62451307d01cce9bcb54fbe39f850205f58c3770cd433d25780deaa5f6f44591",
+        civitai: (3006599, 3414934),
+    },
+    Distilled {
+        model: "moss",
+        steps: 4,
+        file: "moss_image_sft_4step_v2.0.safetensors",
+        url: "https://huggingface.co/akhaliq/MOSS-Image-SFT-4-steps/resolve/2ded95c37a029360245926fe72e475e30039bbfb/moss_image_sft_4step_v2.0.safetensors",
+        size: 1189176752,
+        sha256: "154c7f1455c3bf9925945c2f1ea2e4f09d0d0c67256081384a094b2b585f913f",
+        head: "852cecb2cda75463f94480e6894890a9bdb22ff2bcd2fcd23c63d8a578f6770d",
+        civitai: (3006599, 3414934),
+    },
+];
 
 // the steps of a file of the model's, if it is one of its distillation LoRAs
 fn distilled(path: &Path, size: u64, model: &str) -> u32 {
