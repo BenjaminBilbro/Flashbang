@@ -1807,6 +1807,17 @@ void op_copy(float* x, const float* y, size_t n, cudaStream_t st) {
     cu_launch(k_copy, blocks(n, 256), 256, 0, st, x, y, n);
 }
 
+__global__ void k_copies(Copies c) {
+    const int k = blockIdx.y, i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < c.n[k])
+        ((uint32_t*)c.x[k])[i] = ((const uint32_t*)c.y[k])[i];
+}
+
+void op_copies(const Copies& c, cudaStream_t st) {
+    const int n = std::max({ c.n[0], c.n[1], c.n[2], c.n[3] });
+    cu_launch(k_copies, dim3(blocks(n, 256), 4), 256, 0, st, c);
+}
+
 __global__ void k_silumul(float* y, const float* z, size_t n) {
     size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x;
     if (i < n)

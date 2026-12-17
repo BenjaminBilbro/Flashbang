@@ -179,6 +179,13 @@ void op_add_edit(float* x, const float* y, const Edit& e, int T, int D, cudaStre
 // x = y (n floats) as a kernel: a copy inside a graphed function (rt/graphs.h replays kernels only, a cudaMemcpyAsync
 // there would run once, while recording, and never again)
 void op_copy(float* x, const float* y, size_t n, cudaStream_t st);
+// x[i] = y[i] (n[i] 4-byte words each) for 4 copies in one kernel: as op_copy, also into mapped host memory
+struct Copies {
+    void* x[4];
+    const void* y[4];
+    int n[4];
+};
+void op_copies(const Copies& c, cudaStream_t st);
 // y *= silu(z): the gated norm's gate of llama.cpp's qwen35 GDN (QFN's is a sigmoid, op_sigmul)
 void op_silumul(float* y, const float* z, size_t n, cudaStream_t st);
 // transfer formats between devices: f32 <-> f16 (bf = 0) or bf16 (bf = 1)

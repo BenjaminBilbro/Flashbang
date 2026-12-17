@@ -74,6 +74,21 @@ struct Q5_K {
         s = _mm256_set1_ps(f16(b.d) * sc);
         m = _mm256_set1_ps(-f16(b.dmin) * mn);
     }
+
+    // gemm.h mk_i8b (AVX2), as Q4_K: q (unsigned) and its group's scale in every int16 lane, the mins per block
+    static FB_INLINE float dsb(const B& b) { return f16(b.d); }
+    static FB_INLINE float dmsb(const B& b) { return -f16(b.dmin); }
+    static FB_INLINE void dec256u(const B& b, int c, __m256i& u, __m256i&, __m256i& sc) {
+        int s, mn;
+        const __m256i lo = _mm256_and_si256(
+            _mm256_srl_epi16(_mm256_loadu_si256((const __m256i*)(b.qs + 32 * (c / 2))), _mm_cvtsi32_si128(4 * (c & 1))), _mm256_set1_epi8(15));
+        const __m256i hb =
+            _mm256_and_si256(_mm256_srl_epi16(_mm256_loadu_si256((const __m256i*)b.qh), _mm_cvtsi32_si128(c)), _mm256_set1_epi8(1));
+        u = _mm256_or_si256(lo, _mm256_slli_epi16(hb, 4));
+        scale_min_k4(b.scales, c, s, mn);
+        sc = _mm256_set1_epi16((short)s);
+    }
+    static FB_INLINE __m256i min256(const B& b, const int16_t* bsums) { return min256_k4(b.scales, bsums); }
 #endif
 };
 

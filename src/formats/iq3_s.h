@@ -89,13 +89,13 @@ struct IQ3_S {
         s = _mm256_set1_ps(scale(b, c));
     }
 
-    // gemm.h mk_i8b (AVX2): as dec128u
+    // gemm.h mk_i8b (AVX2): as dec128u, the signs from their bits (a gather of the grid was slower on Zen 3)
     static FB_INLINE void dec256u(const B& b, int c, __m256i& u, __m256i& g, __m256i& sc) {
-        const uint8_t* sg = b.signs + 4 * c;
         u = _mm256_setr_epi32(grid(b, c, 0), grid(b, c, 1), grid(b, c, 2), grid(b, c, 3), grid(b, c, 4), grid(b, c, 5), grid(b, c, 6),
                               grid(b, c, 7));
-        g = _mm256_or_si256(_mm256_set_epi64x(kSignBytes8.v[sg[3]], kSignBytes8.v[sg[2]], kSignBytes8.v[sg[1]], kSignBytes8.v[sg[0]]),
-                            _mm256_set1_epi8(1));
+        uint32_t sg;
+        memcpy(&sg, b.signs + 4 * c, 4);
+        g = _mm256_or_si256(bits_to_bytes(sg), _mm256_set1_epi8(1));
         sc = _mm256_broadcastsi128_si256(_mm_load_si128((const __m128i*)kOdd16.v[b.scales[c / 2] >> 4 * (c & 1) & 15]));
     }
 #endif

@@ -72,6 +72,20 @@ struct Q6_K {
         float d = f16(b.d);
         s = bcast2(d * b.scales[2 * c], d * b.scales[2 * c + 1]);
     }
+
+    // gemm.h mk_i8b (AVX2): |q - 32| and q - 32 for its signs, the two groups' scales in the two lanes
+    static FB_INLINE float dsb(const B& b) { return f16(b.d); }
+    static FB_INLINE void dec256u(const B& b, int c, __m256i& u, __m256i& g, __m256i& sc) {
+        const int h = c / 4, t = c % 4;
+        const __m256i lo = _mm256_and_si256(
+            _mm256_srl_epi16(_mm256_loadu_si256((const __m256i*)(b.ql + 64 * h + 32 * (t & 1))), _mm_cvtsi32_si128(4 * (t >> 1))),
+            _mm256_set1_epi8(15));
+        const __m256i hi = _mm256_and_si256(_mm256_srl_epi16(_mm256_loadu_si256((const __m256i*)(b.qh + 32 * h)), _mm_cvtsi32_si128(2 * t)),
+                                            _mm256_set1_epi8(3));
+        g = _mm256_sub_epi8(_mm256_or_si256(lo, _mm256_slli_epi16(hi, 4)), _mm256_set1_epi8(32));
+        u = _mm256_abs_epi8(g);
+        sc = _mm256_set_m128i(_mm_set1_epi16(b.scales[2 * c + 1]), _mm_set1_epi16(b.scales[2 * c]));
+    }
 #endif
 };
 

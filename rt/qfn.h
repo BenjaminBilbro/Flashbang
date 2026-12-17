@@ -976,6 +976,7 @@ template <class Sh> struct ModelT {
     int *cidx = nullptr, *ccnt = nullptr, *hcidx = nullptr, *hccnt = nullptr;
     float* hwts;                // routing of every layer, A2 entries each: weights, experts, rows
     int *hids, *hpos;
+    bool stage = true;          // route() writes them and hxf for small steps (prepare_graphs: some expert is not resident)
     Meta* hm;   // the step's metadata
     Space* expert_space = nullptr;
     uint8_t *expert_up = nullptr, *expert_out = nullptr;
@@ -1034,6 +1035,7 @@ template <class Sh> struct ModelT {
     static constexpr size_t PB = (size_t)9 * DR * 4;   // n-gram history bytes (one layer)
     static constexpr int ER = 16;                      // embedding and n-gram rows per work item
     static constexpr size_t A2 = (TMAX + 2) * TOPK;    // routing entries per layer in hids / hwts / hpos
+    static constexpr int HOST_T = 16;                  // steps up to this long stage the CPU leg's input in route()
     static constexpr int RC = 8;                       // the CPU sum in RC column chunks, so several workers share it
 
     ModelT(TensorCache& t, GpuLane* gl, CpuLane* c, ExpertCache* x_, int a_, int b_, int ns)
@@ -1560,11 +1562,17 @@ template <class Sh> struct ModelT {
         graphs.run((uint64_t)key << 16 | T, st, f, group);
     }
 
+    // route() stages the CPU leg's input of T tokens (in every layer, so the graphs hold whatever residency comes)
+    bool staged(int T) const { return stage && T <= HOST_T; }
+
     void prepare_graphs(int T, cudaStream_t st) {
         graphs.preparing = true;
+        stage = false;
+        for (int l = l0; l < l1; l++)
+            stage |= (int)xc->L[l].ex.size() < NE;
         for (int l = l0; l < l1; l++) {
             run(l * 8, T, st, [&](cudaStream_t q) { mixer(l, T, q); });
-            run(l * 8 + 1, T, st, [&](cudaStream_t q) { route(l, T, q); });
+            run(l * 8 + 1, T, st, [&](cudaStream_t q) { route(l, T, q, staged(T)); });
             run(l * 8 + 3, T, st, [&](cudaStream_t q) { combine(l, T, q); });
             if (!xc->L[l].ex.empty())
                 run(l * 8 + 2, T, st, [&](cudaStream_t q) { moe(l, T, q); });
@@ -1725,8 +1733,9 @@ template <class Sh> struct ModelT {
         op_gr_write<Sh>(R, s1, y, T, st, lw.mix_edit);
     }
 
-    // layer l's FFN up to the experts: GR read, routing (top-k, the resident experts' plan), the shared expert
-    void route(int l, int T, cudaStream_t st) {
+    // layer l's FFN up to the experts: GR read, routing (top-k, the resident experts' plan), the shared expert; host:
+    // the routing and the input rows also into the CPU experts' mapped staging (staged(T))
+    void route(int l, int T, cudaStream_t st, bool host = false) {
         Layer& lw = L[l];
         gr_read(lw.ffn_hc, R, T, xf, s2, st);
         const bool fork = fl(lw.router) && fl(lw.sh_gate_inp);
@@ -1734,6 +1743,11 @@ template <class Sh> struct ModelT {
             cu_mark(CU_FORK);   // the routing beside the shared expert (graph branches)
         gemm2(lw.router, lg, lw.sh_gate_inp, gs, xf, T, st);
         op_route<Sh>(lg, T, ids, wts, xc->L[l].dslot, ng, gslot, goff, rows, pos, nmiss, st);
+        if (host) {
+            const size_t o = l * A2;
+            const int A = T * TOPK;
+            op_copies({ { hids + o, hwts + o, hpos + o, hxf }, { ids, wts, pos, xf }, { A, A, A, T * D } }, st);
+        }
         if (fork)
             cu_mark(CU_BRANCH);
         gemm(lw.sh_gate, xf, hg, T, st);
@@ -2062,7 +2076,8 @@ template <class Sh> struct ModelT {
         vector<int> ord;                    // indices of used by expert number: the sum's order
         vector<float*> xe, h, out;          // per used expert: its token rows, SwiGLU, down output (in buf)
         Scratch buf;
-        int C = 1;                          // row chunks per expert (work items per expert and phase)
+        int C = 1;                          // gate / up row chunks per expert (1: an item runs a whole expert)
+        int Cd = 1;                         // and down row chunks
         vector<fio::BlobLru::Blob> w;       // held until the CPU experts finish
         vector<vector<int>> reads;          // per CPU domain: the experts its DRAM cache misses
         vector<vector<int>> hits;           // and those it holds
@@ -2156,11 +2171,10 @@ template <class Sh> struct ModelT {
             mo.ord.push_back(k);
         std::sort(mo.ord.begin(), mo.ord.end(), [&](int i, int j) { return mo.used[i] < mo.used[j]; });
 
-        // chunks of 64-row multiples while every worker (of all the domains) still gets one: a few misses are on the
-        // critical path, and one core reads an expert's weights too slowly (one stream decodes 1.5x faster with 10)
-        for (int c = 2; c <= 10; c++)   // (whole chunks: Flash's 2, 5 or 10, A3B's 2, 4 or 8)
-            if (FF % (64 * c) == 0 && D % (64 * c) == 0 && n * c <= workers)
-                mo.C = c;
+        // a few misses are on the critical path, and one core reads an expert's weights too slowly: each phase's rows
+        // in the chunks that finish soonest over the workers (of all the domains)
+        mo.C = chunks(n, FF / cpug::g_reg.unit, workers);
+        mo.Cd = mo.C > 1 ? chunks(n, D / cpug::g_reg.unit, workers) : 1;
 
         mo.xe.resize(n);
         mo.h.resize(n);
@@ -2181,16 +2195,49 @@ template <class Sh> struct ModelT {
         }
     }
 
+    // the first row of chunk k of C over w rows (whole tiles of the CPU GEMM), and the chunk of row x
+    static int span(int w, int C, int k) {
+        const int u = cpug::g_reg.unit;
+        return (int)((int64_t)(w / u) * k / C) * u;
+    }
+
+    static int chunk_of(int w, int C, int x) {
+        int k = 0;
+        while (k + 1 < C && span(w, C, k + 1) <= x)
+            k++;
+        return k;
+    }
+
+    // chunks of each of n experts' u tiles of rows over w workers: the fewest rounds of the largest chunk (an item's own
+    // cost about a quarter tile), the fewest chunks of those
+    static int chunks(int n, int u, int w) {
+        int best = 1;
+        float t = 1e30f;
+        for (int c = 1; c <= u; c++) {
+            const float x = (float)((n * c + w - 1) / w) * ((u + c - 1) / c + 0.25f);
+            if (x < t) {
+                t = x;
+                best = c;
+            }
+        }
+
+        return best;
+    }
+
     // item = (used expert, chunk of gate / up rows): its columns of SwiGLU(x Wg^T, x Wu^T)
     void expert_gu(int l, Moe& mo, int item) {
         const typename ExpertCache::Layer& xl = xc->L[l];
         const int ui = item / mo.C;
-        const int n = FF / mo.C, r0 = item % mo.C * n;   // its rows r0 .. r0 + n - 1
+        const int r0 = span(FF, mo.C, item % mo.C), n = span(FF, mo.C, item % mo.C + 1) - r0;   // rows r0 .. r0 + n - 1
         const int M = (int)mo.rows[mo.used[ui]].size();
         const uint8_t* b = bundle(mo, l, ui);
-        vector<float> gate((size_t)M * n), up((size_t)M * n);
-        cpu_gemm(xl.tg, b + r0 * xl.ldg, xl.ldg, mo.xe[ui], M, D, gate.data(), n);
-        cpu_gemm(xl.tg, b + (FF + r0) * xl.ldg, xl.ldg, mo.xe[ui], M, D, up.data(), n);
+        thread_local vector<uint8_t> xq;
+        thread_local vector<float> gate, up;
+        gate.resize((size_t)M * n);
+        up.resize((size_t)M * n);
+        const size_t lda = cpug::quantize(xl.tg, mo.xe[ui], M, D, xq, quant_act);   // once for both
+        cpug::run(xl.tg, b + r0 * xl.ldg, xl.ldg, xq.data(), lda, M, D, gate.data(), n);
+        cpug::run(xl.tg, b + (FF + r0) * xl.ldg, xl.ldg, xq.data(), lda, M, D, up.data(), n);
         for (int i = 0; i < M; i++)
             g_glue.silu_mul(gate.data() + (size_t)i * n, up.data() + (size_t)i * n, mo.h[ui] + (size_t)i * FF + r0, n);
     }
@@ -2198,11 +2245,12 @@ template <class Sh> struct ModelT {
     // item = (used expert, chunk of down rows): its columns of the down projection
     void expert_down(int l, Moe& mo, int item) {
         const typename ExpertCache::Layer& xl = xc->L[l];
-        const int ui = item / mo.C;
-        const int n = D / mo.C, r0 = item % mo.C * n;
+        const int ui = item / mo.Cd;
+        const int r0 = span(D, mo.Cd, item % mo.Cd), n = span(D, mo.Cd, item % mo.Cd + 1) - r0;
         const int M = (int)mo.rows[mo.used[ui]].size();
         const uint8_t* b = bundle(mo, l, ui);
-        vector<float> o((size_t)M * n);
+        thread_local vector<float> o;
+        o.resize((size_t)M * n);
         cpu_gemm(xl.td, b + 2 * FF * xl.ldg + r0 * xl.ldd, xl.ldd, mo.h[ui], M, FF, o.data(), n);
         for (int i = 0; i < M; i++)
             memcpy(mo.out[ui] + (size_t)i * D + r0, o.data() + (size_t)i * n, n * 4);
@@ -2224,7 +2272,7 @@ template <class Sh> struct ModelT {
 
     // The last down chunk touching a sum column computes it, in the same expert order as the batched sum.
     void reduce_ready(Moe& mo, int T, int item) {
-        const int c0 = (item % mo.C) * (D / mo.C), c1 = c0 + D / mo.C;
+        const int c0 = span(D, mo.Cd, item % mo.Cd), c1 = span(D, mo.Cd, item % mo.Cd + 1);
         for (int c = c0 / (D / RC); c <= (c1 - 1) / (D / RC); c++)
             if (mo.columns[c].fetch_sub(1) == 1)
                 reduce(mo, T, c);
@@ -2339,17 +2387,18 @@ template <class Sh> struct PipeT {
                     // Only routing extends this layer's graph; no expert can start before it returns.
                     mo->down.resize(mo->used.size());
                     for (int c = 0; c < Model::RC; c++) {
-                        const int first = c * (D / Model::RC) / (D / mo->C);
-                        const int last = ((c + 1) * (D / Model::RC) - 1) / (D / mo->C);
+                        const int first = Model::chunk_of(D, mo->Cd, c * (D / Model::RC));
+                        const int last = Model::chunk_of(D, mo->Cd, (c + 1) * (D / Model::RC) - 1);
                         mo->columns[c] = (int)mo->used.size() * (last - first + 1);
                     }
 
                     for (int dom = 0; dom < (int)xc->lane.size(); dom++) {
                         for (int ui = mo->u0[dom]; ui < mo->u0[dom + 1]; ui++) {
                             Job* down = mo->down[ui] = add_job(s, xc->lane[dom], K_EXPERTS, l);
-                            down->items = down->wait = mo->C;
+                            down->items = mo->Cd;
+                            down->wait = mo->C;   // its gate / up chunks
                             down->cpu = [=](Job&, int i) {
-                                m->expert_down(l, *mo, ui * mo->C + i);
+                                m->expert_down(l, *mo, ui * mo->Cd + i);
                                 m->reduce_ready(*mo, T, i);
                             };
 
@@ -2826,8 +2875,11 @@ template <class Sh> struct PipeT {
             const bool movable = m->xc->uploads(l, l + 1);
             const bool upload = movable && (!m->xc->hybrid || longest_prompt >= m->xc->min_prefill);
             const int min_rows = m->xc->prefill_rows && longest_prompt >= m->xc->min_prefill ? m->xc->prefill_rows : m->xc->min_rows;
-            Job* rt =
-                gpu(*m, K_ROUTE, l, [m, l, T](cudaStream_t q) { m->run(l * 8 + 1, T, q, [=](cudaStream_t sq) { m->route(l, T, sq); }); });
+            const bool leg = !upload && (int)m->xc->L[l].ex.size() < NE;   // a CPU leg (some expert can miss)
+            const bool host = leg && m->staged(T);                           // its input staged by the routing graph
+            Job* rt = gpu(*m, K_ROUTE, l, [m, l, T](cudaStream_t q) {
+                m->run(l * 8 + 1, T, q, [=](cudaStream_t sq) { m->route(l, T, sq, m->staged(T)); });
+            });
             edge(mix, rt);
             if (movable) {
                 Job* lock = add_job(s, &m->xc->gate[l], K_ROUTE, l);
@@ -2845,24 +2897,27 @@ template <class Sh> struct PipeT {
 
             // the CPU leg, unless every expert is resident (nothing can miss)
             Job* cpu_sum = nullptr;
-            if ((int)m->xc->L[l].ex.size() == NE) {
+            if (!leg) {
                 m->xc->n_hit += T * TOPK;
                 m->xc->n_all += T * TOPK;
             } else {
-                // the routing and the experts' input rows to the CPU
-                Job* to_cpu = add_job(s, m->g, K_COPY, l, 2);
-                to_cpu->what = C_TO_CPU;
-                to_cpu->gpu = [m, l, T](Job&, void* st) {
-                    const size_t A = (size_t)T * TOPK, o = l * Model::A2;
-                    CK(cudaMemcpyAsync(m->hids + o, m->ids, A * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
-                    CK(cudaMemcpyAsync(m->hwts + o, m->wts, A * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
-                    CK(cudaMemcpyAsync(m->hpos + o, m->pos, A * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
-                    CK(cudaMemcpyAsync(m->hxf, m->xf, (size_t)T * D * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
-                };
+                // the routing and the experts' input rows to the CPU: from the routing graph for small steps, else a copy
+                Job* to_cpu = rt;
+                if (!host) {
+                    to_cpu = add_job(s, m->g, K_COPY, l, 2);
+                    to_cpu->what = C_TO_CPU;
+                    to_cpu->gpu = [m, l, T](Job&, void* st) {
+                        const size_t A = (size_t)T * TOPK, o = l * Model::A2;
+                        CK(cudaMemcpyAsync(m->hids + o, m->ids, A * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
+                        CK(cudaMemcpyAsync(m->hwts + o, m->wts, A * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
+                        CK(cudaMemcpyAsync(m->hpos + o, m->pos, A * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
+                        CK(cudaMemcpyAsync(m->hxf, m->xf, (size_t)T * D * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
+                    };
 
-                to_cpu->aux = (uint32_t)((size_t)T * (3 * TOPK * 4 + D * 4));
-                edge(rt, to_cpu);
-                last_routing = to_cpu;
+                    to_cpu->aux = (uint32_t)((size_t)T * (3 * TOPK * 4 + D * 4));
+                    edge(rt, to_cpu);
+                    last_routing = to_cpu;
+                }
 
                 // CPU experts by domain, split across workers only when there are few; their sum goes to mapped hyr
                 auto mo = make_shared<typename Model::Moe>();

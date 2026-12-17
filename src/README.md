@@ -47,9 +47,10 @@ offset, activations Q8_0 / Q8_1 / Q8_K), `bf16` (AVX512_BF16 dot), `amx-i8`, `am
 - **Direct driver** (few rows: up to 2 register tiles, or M < 32 for float weights): decodes weights on the fly,
   which suits GEMV and weight streaming.
 - **AVX2 int8, up to 8 rows** (`mk_i8b`): the formats whose sub-block scales are small integers (the IQ formats with
-  `dec256u`, Q2_K, Q4_K) against Q8_K: vpmaddwd applies the scales, int32 sums over each 256 block, one float step per
-  block; Q2_K's and Q4_K's mins come in once per block from Q8_K's group sums. Q2_K and Q4_K take it at any row count
-  (4-row tiles), about twice their packed path's speed.
+  `dec256u`, Q2_K, Q4_K, Q5_K, Q6_K) against Q8_K: vpmaddwd applies the scales, int32 sums over each 256 block, one
+  float step per block; Q2_K's, Q4_K's and Q5_K's mins come in once per block from Q8_K's group sums. Those three take
+  it at any row count (4-row tiles), about twice the packed path's speed (Q5_K and Q6_K at one row: 36 and 27 GOP/s
+  against 19 for `mk_i8`).
 - **Packed driver** (more rows, BLIS-like): per panel of up to 512 columns, K block and row block, each weight
   micro-panel is decoded once into an L1-sized buffer (int8 records, or fp32 transposed for a 6 x 16 outer-product
   FMA kernel) and reused by every row tile. A persistent thread pool splits N panels, and rows when there are fewer

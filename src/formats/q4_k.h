@@ -24,6 +24,17 @@ FB_INLINE void scale_min_k4(const uint8_t* q, int j, int& sc, int& mn) {
         mn = (q[j + 4] >> 4) | (q[j] >> 6) << 4;
     }
 }
+#if FB_ISA >= FB_AVX2
+
+// gemm.h mk_i8b: the 8 mins of a K-quant scale block against the activations' 16 group sums (Q8_K bsums), as int32
+FB_INLINE __m256i min256_k4(const uint8_t* q, const int16_t* bsums) {
+    uint32_t v[3];
+    memcpy(v, q, 12);
+    const uint32_t lo = v[1] & 0x3f3f3f3f, hi = (v[2] >> 4 & 0x0f0f0f0f) | (v[1] >> 6 & 0x03030303) << 4;
+    const __m128i mn = _mm_set_epi32(0, 0, (int)hi, (int)lo);
+    return _mm256_madd_epi16(_mm256_cvtepu8_epi16(_mm_unpacklo_epi8(mn, mn)), _mm256_loadu_si256((const __m256i*)bsums));
+}
+#endif
 
 // 256 elements, 8 groups of 32: x = d * sc * q - dmin * mn
 // group c uses qs[32(c/2) .. +31], low nibbles for even c, high nibbles for odd c
@@ -90,13 +101,7 @@ struct Q4_K {
         scale_min_k4(b.scales, c, s, mn);
         sc = _mm256_set1_epi16((short)s);
     }
-    static FB_INLINE __m256i min256(const B& b, const int16_t* bsums) {
-        uint32_t v[3];
-        memcpy(v, b.scales, 12);
-        const uint32_t lo = v[1] & 0x3f3f3f3f, hi = (v[2] >> 4 & 0x0f0f0f0f) | (v[1] >> 6 & 0x03030303) << 4;
-        const __m128i mn = _mm_set_epi32(0, 0, (int)hi, (int)lo);   // the 8 mins
-        return _mm256_madd_epi16(_mm256_cvtepu8_epi16(_mm_unpacklo_epi8(mn, mn)), _mm256_loadu_si256((const __m256i*)bsums));
-    }
+    static FB_INLINE __m256i min256(const B& b, const int16_t* bsums) { return min256_k4(b.scales, bsums); }
 #endif
 };
 

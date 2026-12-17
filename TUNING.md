@@ -110,6 +110,15 @@ python tool\load.py --n 16                                        the same throu
   more: QFN Q3 on two 24 GB GPUs leaves about 21 GiB of its 47 GiB of experts on the CPU side, and both prefill and
   decode slow down steadily as the cache shrinks below that. The default (-1) holds them all where the RAM allows, an
   auto snapshot cache making way (GLM Q2's 72.6 GiB on 128 GB). `cpu_domains` partitions the cache by NUMA node or L3.
+- **A decoding layer's CPU leg** (QFN, the 35B): its wait sets the pace of one stream. Steps of up to `HOST_T` tokens
+  get their routing and input rows from the route graph's own write into mapped staging (RUNTIME.md 3.3), not a d2h
+  copy behind it (median 57 us from the route's end to the copy's); a few misses split over the workers in as many
+  chunks as finish soonest; Q5_K and Q6_K run `mk_i8b`. Together, on one 3090 (5950X; the front end's chat
+  completions, 512 tokens of writing tasks a stream, greedy, e4m3 KV, `--mtp 0 --dflash 0`, the mean of two rounds),
+  QFN Q3 decoded 46.0 / 70.4 / 102.4 / 135.5 tok/s at 1 / 2 / 4 / 8 streams instead of 38.2 / 58.9 / 89.7 / 123.0, the
+  35B Q4 108 / 191 / 307 / 425 instead of 88 / 168 / 300 / 426, and QFN Q3 one stream after a 128K prompt 34.9
+  instead of 28.4. Idle workers that spun for 300 us before sleeping cost 5 - 10% of that (the busy cores' clocks,
+  and the GPU lanes on their sibling hyperthreads).
 - **DSF** (DeepSeek V4.1 Flash): its 134 GB of experts (8 - 10 MB bundles) exceed RAM and VRAM together, so the DRAM
   cache never holds every CPU expert and the routing statistics (`expert-stats-dsf.bin` beside the package, saved
   while serving and at the end of a bench) decide what the GPUs and the cache hold: a first start without them
@@ -123,9 +132,9 @@ python tool\load.py --n 16                                        the same throu
   CPU experts: a 256-token step routes to nearly every expert of every layer, so each step streams most of the
   CPU-side experts from DRAM. The stats line's `prefill_s` is a 250 ms sample; time long prompts with bench's
   first-token time. One stream's token waits on a CPU leg in every layer (2-3 misses each): each miss splits over up
-  to 16 workers in panel ranges (as QFN's 10), not the 4 equal chunks its widths allow, and Q2 decoded one stream at
-  12.0 tok/s instead of 8.2 (4090 + 3090, 5950X, chat completions of 3 x 300 tokens, greedy, `--mtp 0 --preload wait`;
-  the same goldens bit for bit); `trace.py layers --decode` shows the wait.
+  to 16 workers in panel ranges (QFN's few misses split too), not the 4 equal chunks its widths allow, and Q2 decoded
+  one stream at 12.0 tok/s instead of 8.2 (4090 + 3090, 5950X, chat completions of 3 x 300 tokens, greedy, `--mtp 0
+  --preload wait`; the same goldens bit for bit); `trace.py layers --decode` shows the wait.
 - **GLM** (GLM 5.3 Flash): two 24 GB GPUs hold about a quarter of its 12,960 experts (8.3 MB each in Q2) beside 160K
   of context, 3000 with DFlash2's 1.25 GiB and 3283 without, and decode finds 51% and 58% of its routings there. The
   hottest quarter by the saved statistics, fixed in advance, would catch 56%: the promotions (70 - 125 a second) add
@@ -392,7 +401,9 @@ python tool\load.py --n 16                                        the same throu
   growth` line shows what they took (QFN's last GPU with 4 waves and `graphs 16`: about 600 MiB); `admission sealed
   (VRAM limited)` means the reserve was too small. Beyond the graphs, 0.9 - 1.1 GiB go to the driver and the kernels
   (the 35B on a 4090 under Windows). Beside an image model a set reserve counts only where it is more than the
-  default.
+  default. Every graph variant counts: a second route graph a shape (the CPU leg's staging) took the 35B Q4 on one
+  3090 from 1642 graphs to 2189, the larger shapes then ran 23,978 direct launches (bench's `direct fallbacks`), and
+  32 streams decoded 392 tok/s instead of 443.
 
 ## 3. Where the time goes
 

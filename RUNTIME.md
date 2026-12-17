@@ -591,7 +591,7 @@ encoder's tokenizer and chat template. Its recipe has `image`, `encoder` and `va
 | ngram | IO | QFN's n-gram rows through the row cache, copied to the n-gram layer's stage |
 | engram | GPU | the n-gram branch into `R` |
 | gdn / qsa | GPU | a layer's GR read, mixer, GR write (the attention layers' kind is `qsa` for QFN, `attention` for DeepSeek and the dense models, and `layer` for Inkling, whose job is a layer visit, or a stage's visits in one graph: `aux` one past its last layer) |
-| route | GPU | the FFN's GR read, router top-10, the resident experts' plan, the shared expert |
+| route | GPU | the FFN's GR read, router top-10, the resident experts' plan, the shared expert; in short steps with a CPU leg, the routing and the input rows into mapped staging |
 | experts | GPU, CPU | grouped GEMVs over resident (or uploaded) experts; CPU experts for misses |
 | combine | GPU, CPU | CPU: the misses' weighted sum into mapped host memory; GPU: FFN sum into `R` (GR write) |
 | head | GPU, CPU, IO | GR read + lm head, MTP pass; CPU sampling; IO the MTP inputs' embeddings |
@@ -614,11 +614,15 @@ mixer L+1 ...
 
 - No misses (every expert resident in that layer): no CPU leg at all. Otherwise the combine waits on the CPU sum
   (a completion edge; with no actual misses that step it completes as soon as the routing lands).
+- Steps of up to `HOST_T` (16) tokens have no d2h copy: the route graph's routing branch ends with a kernel that writes
+  the routing and `xf` into the mapped staging, and the CPU leg starts when the route job's event completes. Every
+  layer's route graph does it where any expert is on the CPU, so one graph a shape serves whatever the residency.
 - A domain's experts in its DRAM cache start as soon as the routing lands, each missed one when its read is done,
   so the reads overlap the CPU's work (GLM and DeepSeek the same).
 - CPU experts are dealt to domains by `expert % domains`, largest first. With enough experts each work item runs a
-  whole expert; with few, rows are split in `C` chunks, and the last down chunk touching a sum column reduces it
-  (`reduce_ready`). The sum order is always by expert number (deterministic rounding).
+  whole expert; with few, an expert's gate / up rows are split in `C` chunks and its down rows in `Cd`, as many as
+  finish soonest over the workers (whole tiles of the CPU GEMM: 16 rows, 32 with AVX-512), and the last down chunk
+  touching a sum column reduces it (`reduce_ready`). The sum order is always by expert number (deterministic rounding).
 - Upload policies (`upload_experts`): a per-layer `ExpertCache::Gate` serializes slot ownership; routing selects
   LRU victims (`choose`), IO reads the incoming bundles (`fetch`) while d2h copies victims out (`retain`), then the
   new experts run on the GPU and add into `yg`. Experts with fewer than `min_rows` routed rows stay on the CPU.
@@ -776,8 +780,8 @@ Fixed-capacity bump arenas with a label per allocation, reported to the UI. Per 
 workspaces), experts (slabs and slot maps), state (slots and KV pages), and an accounting-only graphs/driver space
 (observed growth during graph preparation), and on one GPU each the vision encoder and the image model (2.8). Host:
 the image model's LoRAs (pinned, allocated again for each set), pinned staging (mapped: the GPU combine reads the CPU
-sum in place), the load ring (released after loading), promotion staging, snapshot staging, per-wave upload buffers,
-and the full expert preload (pageable, one block per layer).
+sum in place, and short steps' routing is written there in place), the load ring (released after loading), promotion
+staging, snapshot staging, per-wave upload buffers, and the full expert preload (pageable, one block per layer).
 
 The GPUs (`gpus`, by number in nvidia-smi's order) are chosen before CUDA starts, which then sees only those, the
 `head_gpu` last: without a list every one from compute capability 8.6 on with at least a third of the largest one's

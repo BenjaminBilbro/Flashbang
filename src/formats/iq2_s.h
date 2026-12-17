@@ -102,12 +102,14 @@ struct IQ2_S {
         s = bcast2(d0, d1);
     }
 
-    // gemm.h mk_i8b (AVX2): as dec128u, the halves' scales in the two lanes
+    // gemm.h mk_i8b (AVX2): as dec128u, the halves' scales in the two lanes, the signs from their bits
     static FB_INLINE void dec256u(const B& b, int c, __m256i& u, __m256i& g, __m256i& sc) {
-        uint64_t s0, s1, s2, s3;
-        uint64_t g0 = group(b, c, 0, s0), g1 = group(b, c, 1, s1), g2 = group(b, c, 2, s2), g3 = group(b, c, 3, s3);
-        u = _mm256_set_epi64x(g3, g2, g1, g0);
-        g = _mm256_or_si256(_mm256_set_epi64x(s3, s2, s1, s0), _mm256_set1_epi8(1));
+        const int h = b.qh[c];
+        u = _mm256_set_epi64x(iq2s_grid[b.qs[4 * c + 3] | (h << 2 & 0x300)], iq2s_grid[b.qs[4 * c + 2] | (h << 4 & 0x300)],
+                              iq2s_grid[b.qs[4 * c + 1] | (h << 6 & 0x300)], iq2s_grid[b.qs[4 * c] | (h << 8 & 0x300)]);
+        uint32_t sg;
+        memcpy(&sg, b.qs + 32 + 4 * c, 4);
+        g = _mm256_or_si256(bits_to_bytes(sg), _mm256_set1_epi8(1));
         sc = _mm256_set_m128i(_mm_load_si128((const __m128i*)kOdd16.v[b.scales[c] >> 4]),
                               _mm_load_si128((const __m128i*)kOdd16.v[b.scales[c] & 15]));
     }

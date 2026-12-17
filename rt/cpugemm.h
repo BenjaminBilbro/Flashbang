@@ -17,6 +17,7 @@ struct Registry {
     const fb::Kernel* best[fb::T_COUNT][fb::T_COUNT] = {};   // [weights][activations]: the int8 kernel of the best ISA
     const fb::Kernel* avx2[fb::T_COUNT][fb::T_COUNT] = {};
     bool rows = false;
+    int unit = 16;   // rows a GEMM's N must be a multiple of: the widest register tile (AVX-512's packed paths: 32)
 
     void init() {
         const fb::CpuInfo ci = fb::detect_cpu();
@@ -65,6 +66,8 @@ struct Registry {
             const fb::Kernel*& b = best[k.w][k.a];
             if (!b || k.isa > b->isa)
                 b = &k;
+            if (k.isa >= fb::ISA_AVX512)
+                unit = 32;
             if (k.isa == fb::ISA_AVX2)
                 avx2[k.w][k.a] = &k;
         }
@@ -94,37 +97,54 @@ inline size_t row_bytes(int t, int n) {
     return (size_t)(n / fb::kTypes[t].block) * fb::kTypes[t].bytes;
 }
 
-// Y[m][n] = X[m] . W[n] for n < N; X is M x K f32; quantize(t, x, dst, K) fills one activation row
-template <class Q>
-void gemm(int wt, const uint8_t* W, size_t ldw, const float* X, int M, int K, float* Y, int N, vector<uint8_t>& scratch, Q quantize) {
-    const int at = fb::kTypes[wt].block == 256 && K % 256 == 0 ? fb::T_Q8_K : fb::T_Q8_0;
+// the activation format for weights of format wt over K
+inline int act_type(int wt, int K) {
+    return fb::kTypes[wt].block == 256 && K % 256 == 0 ? fb::T_Q8_K : fb::T_Q8_0;
+}
+
+// X (M x K f32) quantized for weights of format wt into a, a row each lda bytes; q(t, x, dst, K) fills one row
+template <class Q> size_t quantize(int wt, const float* X, int M, int K, vector<uint8_t>& a, Q q) {
+    const int at = act_type(wt, K);
+    const size_t lda = row_bytes(at, K);
+    a.resize(lda * M + 64);
+    for (int m = 0; m < M; m++)
+        q(at, X + (size_t)m * K, a.data() + m * lda, K);
+    return lda;
+}
+
+// Y[m][n] = A[m] . W[n] for n < N (a multiple of g_reg.unit), A the M rows quantize made
+inline void run(int wt, const uint8_t* W, size_t ldw, const uint8_t* A, size_t lda, int M, int K, float* Y, int N) {
+    const int at = act_type(wt, K);
     const fb::Kernel* k = g_reg.pick(wt, at, M, K);
     if (!k) {
         fprintf(stderr, "no CPU kernel for %s x %s\n", fb::kTypes[wt].name, fb::kTypes[at].name);
         exit(1);
     }
 
-    const size_t lda = row_bytes(at, K);
-    scratch.resize(lda * M + 64);
-    for (int m = 0; m < M; m++)
-        quantize(at, X + (size_t)m * K, scratch.data() + m * lda, K);
     fb::GemmArgs g{};
     g.M = M;
     g.N = N;
     g.K = K;
-    g.A = scratch.data();
+    g.A = A;
     g.lda = lda;
     g.W = W;
     g.ldw = ldw;
     g.C = (uint8_t*)Y;
     g.ldc = (size_t)N * 4;
     g.out = fb::T_F32;
-    g.nb = 64;
+    g.nb = N % 64 == 0 ? 64 : N % 32 == 0 ? 32 : 16;
     g.n0 = 0;   // every column and row, on this thread
     g.n1 = N;
     g.m0 = 0;
     g.m1 = M;
     k->fn(g);
+}
+
+// Y[m][n] = X[m] . W[n] for n < N; X is M x K f32
+template <class Q>
+void gemm(int wt, const uint8_t* W, size_t ldw, const float* X, int M, int K, float* Y, int N, vector<uint8_t>& scratch, Q quantize) {
+    const size_t lda = cpug::quantize(wt, X, M, K, scratch, quantize);
+    run(wt, W, ldw, scratch.data(), lda, M, K, Y, N);
 }
 
 }   // namespace cpug

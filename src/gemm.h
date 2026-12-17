@@ -619,8 +619,8 @@ FB_NOINLINE void mk_i8c(const uint8_t* const* a, const uint8_t* const* w, int k0
 #if FB_ISA == FB_AVX2
 // AVX2 direct path, as mk_i8b on SSE: the formats with integer sub-block scales (dec256u) against Q8_K, vpmaddwd
 // applies the scales, int32 sums over the 256 block, one float step per block, the block addresses taken once
-// (a loop: unrolled, the 2-row tiles spill); unsigned formats skip the signs, and those with mins (Q2_K, Q4_K) add their
-// term per block from the activations' group sums
+// (a loop: unrolled, the 2-row tiles spill); unsigned formats skip the signs, and those with mins (Q2_K, Q4_K, Q5_K)
+// add their term per block from the activations' group sums
 template <class W, int RM, int RN>
 FB_NOINLINE void mk_i8b(const uint8_t* const* a, const uint8_t* const* w, int k0, int k1, float* out, int ldo) {
     __m256 acc[RM][RN];
@@ -1059,7 +1059,7 @@ template <class W, class A> void gemm_i8(const GemmArgs& g) {
             return drive_direct<1, 8, &mk_i8c<W, 1, 8>>(g);
 #elif FB_ISA == FB_AVX2
     // measured on Zen 3: tile shapes by rows and format; 4-row tiles beat packing up to 8 rows, and at any count for the
-    // formats with mins (Q2_K, Q4_K: about twice the packed path's speed at 16 - 256 rows)
+    // formats with mins (Q2_K, Q4_K, Q5_K: about twice the packed path's speed at 16 - 256 rows)
     if constexpr (A::id == T_Q8_K && requires { &W::dec256u; }) {
         constexpr int RN1 = W::id == T_IQ3_XXS ? 2 : 4, RN2 = W::id == T_IQ4_XS ? 4 : 2;
         if (M == 1)

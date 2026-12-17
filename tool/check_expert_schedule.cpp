@@ -16,7 +16,7 @@ void check(int chunks) {
     qfn::Model model(tc, nullptr, &cpu, &cache, 0, 1, 1);
     qfn::Pipe pipe;
     auto mo = make_shared<qfn::Model::Moe>();
-    mo->C = chunks;
+    mo->C = mo->Cd = chunks;   // as many down chunks as gate / up ones
     mo->used = { 0, 1 };
     mo->u0 = { 0, 2 };
     mo->ord = { 0, 1 };
