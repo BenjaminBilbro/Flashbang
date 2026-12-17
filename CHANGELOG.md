@@ -6,6 +6,8 @@ settings, packages or the engine protocol.
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-16
+
 ### Changed
 
 - **Qwen3.8 Flash Next and Qwen4 35B A3B decode faster where some experts stay in RAM**: on one RTX 3090, one stream
