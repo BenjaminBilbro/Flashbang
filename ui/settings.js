@@ -63,7 +63,7 @@ export function settings() {
   const dense = () => kind() === "dense";
   const recurrent = () => qfn() || dense() || glm();   // the models with a recurrent state (GDN, KDA)
   const depth = () => h().mtp_auto || (cfg.model === "27b" ? 3 : 1);   // mtp_depth's automatic value without DFlash2
-  const df = () => val("dflash") === "1" || (val("dflash") === "auto" && (cfg.model === "qfn" || cfg.model === "glm") && h().dflash !== 0);   // drafting with DFlash2
+  const df = () => val("dflash") === "1" || (val("dflash") === "auto" && (cfg.model === "qfn" || cfg.model === "glm" || (cfg.model === "35b" && val("dream") === "1")) && h().dflash !== 0);   // drafting with DFlash2 (the 35B's auto: while Residual view is on)
   const chain = () => (dense() ? (df() ? 16 : 8) : df() || +val("mtp_depth") > 1 ? 4 : 1);   // mtp_chain_streams'
   const gpus = () => st.sys?.gpus || [];
   const devices = () => h().memory?.devices || [];
@@ -481,7 +481,7 @@ export function settings() {
       ]],
       ["Drafts and images", "mtp", [
         ["mtp", `${spark ? "DSpark" : "MTP"} drafts`, toggle, `Drafts ${spark ? "a block of tokens with the DSpark drafter" : "tokens with the model's MTP layer"} and checks them in the next step: faster at light load, for some VRAM on the last GPU.`],
-        ["dflash", "DFlash2 drafts", (it) => seg(it, [["auto", "Auto"], ["0", "Off"], ["1", "On"]]), `The package's DFlash2 drafter in place of the MTP layer: up to 7 drafts a step, for ${dense() || glm() ? "1.25 GiB" : cfg.model === "qfn" ? "725 MiB" : "514 MiB"} on the last GPU. ${cfg.model === "qfn" ? "Faster with up to 4 streams. Auto: on." : glm() ? "Faster with one stream, the one it drafts for by default (Draft up to). Auto: on." : "Faster writing code greedily, slower thinking or sampling. Auto: off."}`,
+        ["dflash", "DFlash2 drafts", (it) => seg(it, [["auto", "Auto"], ["0", "Off"], ["1", "On"]]), `The package's DFlash2 drafter in place of the MTP layer: up to 7 drafts a step, for ${dense() || glm() ? "1.25 GiB" : cfg.model === "qfn" ? "725 MiB" : "514 MiB"} on the last GPU. ${cfg.model === "qfn" ? "Faster with up to 4 streams. Auto: on." : glm() ? "Faster with one stream, the one it drafts for by default (Draft up to). Auto: on." : `Faster writing code greedily, slower thinking or sampling. Auto: ${cfg.model === "35b" ? "on while Residual view is on (its pictures read the drafter's inputs), else off" : "off"}.`}`,
           () => (h().dflash || val("dflash") === "1") && val("mtp") === "1"],
         ["vision", "Image input", toggle, "Loads the vision encoder (about 1 GiB of VRAM), so chat requests can carry images."],
       ]],

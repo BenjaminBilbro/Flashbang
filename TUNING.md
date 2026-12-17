@@ -287,7 +287,7 @@ python tool\load.py --n 16                                        the same throu
   | algr-net's | 158.1 | 87.1 | 146.9 | 194.3 | 130.3 |
 
   Intuit's was faster on stories alone; thinking ran slower on each of the six prompts.
-- **DFlash2** (`dflash`; on by default for Flash Next alone). The 35B's: `tool/dflash_ref.py` over a dump of one greedy coding prompt (Q2, 128 blocks): the
+- **DFlash2** (`dflash`; on by default for Flash Next, and for the 35B while Residual view is on). The 35B's: `tool/dflash_ref.py` over a dump of one greedy coding prompt (Q2, 128 blocks): the
   engine's drafts are the reference's up to the first difference in 99% of blocks for the first and 88% for all seven
   (their probabilities within 0.008 on average), and the sequence keeps 3.7 of each block's 7, the same with the bf16
   drafter as with the packages' Q8_0. A draft pass costs about 1.1 ms on a 4090 (Nsight: the lm head's candidates

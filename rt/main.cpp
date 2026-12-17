@@ -1407,7 +1407,8 @@ int main(int argc, char** argv) {
     // the DFlash2 drafter (dfl::Flash, A3B, D27): its manifest joins the model's (on the last GPU, beside the
     // head), in place of the MTP layer; its shape must be the one rt/dflash.cu's kernels are for
     bool has_df = false;
-    const bool want_df = cfg.b("dflash") || (cfg.s("dflash") == "auto" && (info == &qwen38_flash_next || A::glm));
+    const bool dream35 = info == &qwen4_35b && dreamer && cfg.b("dream");   // Residual view paints the 35B from the drafter's taps
+    const bool want_df = cfg.b("dflash") || (cfg.s("dflash") == "auto" && (info == &qwen38_flash_next || A::glm || dream35));
     if ((A::qfn || A::glm) && cfg.b("mtp") && want_df && mode != "kbench") {
         const string dp = fbr::model_part(manifest, "dflash");
         const bool got = tc.model.load(dp, false, direct);

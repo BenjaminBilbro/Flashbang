@@ -106,7 +106,7 @@ the text manifest (llama.cpp's `graph_mtp`): `R'_c = W_eh [RMSNorm(E[next]; enor
 branch, the same two sublayers with blk.40's weights (its experts, gate and up apart, placed with the dense weights on
 the last GPU while it drafts: `TensorCache::nextn`), the mixer `nextn.hc_head_*`.
 
-DFlash2 (`dflash`, in place of the MTP layer: Flash Next's by default, the 35B's when on; the 27B's: section 2.2; the package's
+DFlash2 (`dflash`, in place of the MTP layer: Flash Next's by default, the 35B's when on or while Residual view is; the 27B's: section 2.2; the package's
 `dflash.manifest.txt`, incoai's `Qwen3.8-Flash-Next-DFlash2` and RadixArk's `Qwen4-35B-A3B-Dflash2` as `tool/dflash_pack.py
 --quant q8_0` converts them: their matrices Q8_0, the selector's codebooks bf16; `rt/qfn.h` `Dflash`, `rt/dflash.cu`): 5 layers (heads of 128, RoPE NeoX on all 128
 dims, a window of 2048 positions, plain RMSNorm, eps 1e-6) draft a block of 8 rows a pass. The 35B's are 2048 wide (16 q heads
@@ -493,7 +493,8 @@ s instead of 4.8.
 internal state while it replies, not of its words. It needs the 9B, the 27B, the 35B or Flash Next and a projection for
 the pair, `residual-view-<model>-<image model>.bin` beside the image package (a download of the app's, section 9);
 `dream_map` names another. The 9B with MOSS-Image needs none (below). Its input: of the 35B and Flash Next the inputs of
-five layers that their DFlash2 drafter reads (the taps, 2.1: 10240 and 12800 floats a token; `dflash` 1), of the 9B and
+five layers that their DFlash2 drafter reads (the taps, 2.1: 10240 and 12800 floats a token; `dflash` 1, or auto: Flash
+Next's always, the 35B's when `dream` is on as the engine starts, so turning it on later takes a restart), of the 9B and
 the 27B their last layer's rows before its norm (4096 and 5120; `hmind` in `rt/dense.h`). For FLUX 3 a small causal
 transformer on the image model's GPU turns those of the last 72 tokens into rows of FLUX 3's projected prompt (3072
 floats each), and FLUX runs on them in place of a prompt's. `dream_map` is that network, a file fitted for one language

@@ -17,11 +17,14 @@ settings, packages or the engine protocol.
   A 1024 x 1024 picture takes 1.86 s on an RTX 4090 (the original: 2.1 s). Where 0.14.2 downloaded the original it
   stays, and works as before. The Diffusion page calls them MOSS-Image Turbo and MOSS-Image Turbo (the 1.19 GB
   original).
+- Residual view with Qwen4 35B A3B no longer needs DFlash2 drafts switched on by hand: on Auto they are on while
+  Residual view is (its pictures read the drafter's inputs), and off otherwise.
 
 ### Fixed
 
 - Test prefill answered "The front end did not answer" in builds made on Windows, whose copy of RUNTIME.md has CRLF line
   ends.
+- Residual view's section of the status panel asked for DFlash2 drafts with Flash Next where they were on, on Auto.
 
 ## [0.14.2] - 2026-12-16
 

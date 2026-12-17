@@ -89,7 +89,7 @@ export function dreams(panelHost, card, { words, followed }) {
   // ---- the status panel's section: what is missing for pictures, until the projection is loaded
   const fold = el("button", "fold", "Residual view"), head = el("div", "ph"), section = el("div", "mind-panel"),
     needs = el("div", "hint mind-needs");
-  let open = localStorage.getItem("fb.fold.residual-panel") === "0", dflash = false, asked = "";
+  let open = localStorage.getItem("fb.fold.residual-panel") === "0", dflash = "auto", asked = "";   // dflash: the setting
   head.append(fold);
   section.append(head, el("div", "hint", EXPERIMENT), needs);
   panelHost.append(section);
@@ -115,7 +115,8 @@ export function dreams(panelHost, card, { words, followed }) {
     const load = (action) => () => send("/catalog", { action, key: view.key }).then(missing);
     const own = lm === "9b" && im === "moss";   // MOSS-Image reads the 9B's state as it is
     if (!im) row("Load an image model beside this model, on the Diffusion page: MOSS-Image or FLUX 3 Image Klein.");
-    if (/^(35b|qfn)$/.test(lm) && !dflash) row("Turn on DFlash2 drafts in this model's settings, on the Model page.");   // their taps
+    const taps = dflash === "1" || (dflash === "auto" && (lm === "qfn" || (lm === "35b" && live)));   // the drafter's inputs, what it paints them from
+    if (/^(35b|qfn)$/.test(lm) && !taps) row("Set DFlash2 drafts to Auto or On in this model's settings, on the Model page.");
     if (!im || own) { /* no projection */ } else if (!view) row("The catalog has no projection for this pair of models yet.");
     else if (going) row(`Downloading the projection: ${Math.round(100 * job.done / job.total)}%`, "Cancel", load("cancel"));
     else if (!view.installed) row(`Download the projection, the file that turns this model's state into pictures.${job && !["cancelled", "done"].includes(job.state) ? ` The last try stopped: ${job.state}` : ""}`,
@@ -241,7 +242,7 @@ export function dreams(panelHost, card, { words, followed }) {
     const get = (k) => items.find((s) => s.key === k);
     live = get("dream")?.value === "1";
     const mode = get("dream_mode")?.value;
-    dflash = get("dflash")?.value === "1";
+    dflash = get("dflash")?.value;
     st.pictures = on && live;
     for (const c of controls) {
       const s = get(c.key);

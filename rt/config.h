@@ -160,8 +160,9 @@ struct Config {
             "z-lab's: 5 layers over the model's hidden states, a block of 7 drafts a step; on the last GPU 725 MiB and a 45 MiB "
             "context ring per drafting slot, the 35B's 514 and 11 MiB, the 27B's 1.25 GiB and 45 MiB) instead of its MTP layer; a "
             "step verifies those whose chance to stand (and every one before them) pays for its rows, up to mtp_depth (auto: Flash "
-            "Next's, faster than MTP up to 4 streams; the others' are faster writing code greedily, not prose, and the 35B's slower "
-            "thinking or sampling: TUNING.md)");
+            "Next's, faster than MTP up to 4 streams, and the 35B's while Residual view is on, whose pictures read the drafter's "
+            "inputs; the others' are faster writing code greedily, not prose, and the 35B's slower thinking or sampling: "
+            "TUNING.md)");
         add("mtp_streams", "0", "drain", "Model and server", "int", "",
             "drafts only while at most this many streams run (QFN's and DeepSeek's drafts pay at light load; under load their GPUs are "
             "better used without), and that many slots keep what undoes a rejected draft: QFN's a second state buffer, a dense "
