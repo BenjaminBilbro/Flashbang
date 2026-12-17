@@ -55,14 +55,13 @@ You can have an LLM and an image model loaded at the same time.
 ## Performance
 
 Flashbang on a 128GB workstation with a 4090 and a 3090 (at 300W), using 44GB VRAM, was measured running:
-- Qwen 3.8 Flash Next (Q3) at **132 tok/s**
-- Qwen 4 35B A3B (Q4) at **301 tok/s**
+- Qwen 3.8 Flash Next (Q3) at **136 tok/s**
+- Qwen 4 35B A3B (Q6) at **593 tok/s**
 - Qwen 27B (Q4) at **126 tok/s**
 - GLM 5.3 Flash (Q2) at **14.6 tok/s**, most of its experts on the CPU (llama.cpp: 12.7)
 
-![Model timings](./misc/timing-charts.png)
+![Model timings](./misc/timing-charts-2.png)
 
-![Qwen 4 35B A3B scaling](./misc/qwen-35b-scaling-dflash2.png)
 
 ## Window into VRAM
 
