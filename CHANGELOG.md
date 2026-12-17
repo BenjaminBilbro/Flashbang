@@ -6,6 +6,17 @@ settings, packages or the engine protocol.
 
 ## [Unreleased]
 
+### Changed
+
+- Loop story asks for stories with a plot and an end, still describing the cats and where they are as they go: its old
+  prompt asked for every sentence to say which cat, what it looks like, what it does and where, and to keep going, so
+  every model wrote a list of near-identical sentences until it hit the length limit.
+
+### Fixed
+
+- The Diffusion page lists only the LoRAs for the image model that is loaded (all of them while none is): with FLUX 3
+  Image Klein loaded, MOSS-Image's showed under it, switched off ("Made for MOSS-Image").
+
 ## [0.15.0] - 2026-12-17
 
 ### Added

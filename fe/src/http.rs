@@ -1356,9 +1356,9 @@ fn story(backend: &Arc<Backend>, scene: &str) -> Result<crate::backend::Generati
     let (session, meta) = backend.ready()?;
     let ask = format!(
         concat!(
-            "Tell me a very long story about cats: {}. Cats doing cat things, and no people. Keep to what can be seen: ",
-            "every sentence says which cat, what it looks like, what it does and where. Plain paragraphs, no headings. ",
-            "Just keep going."
+            "Tell me a long story about cats: {}. Only cats, no people. Give it a plot: things happen one after another, ",
+            "and it comes to an end. As it goes, say what the cats look like and where they are, so that every scene is easy ",
+            "to picture. Plain paragraphs, no headings."
         ),
         scene
     );

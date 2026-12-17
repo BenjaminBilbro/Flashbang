@@ -1216,7 +1216,7 @@ tokens.
   its own (`title`: "MOSS-Image Turbo") that the Diffusion page shows in place of Civitai's. The first time a package
   of its model starts to download, the first of them comes too, from the Hub, with what Civitai says of it (of the
   original, for the cut), in force; `distilled` in `desktop.json` names the models it came with, and deleted it does
-  not come again. `/loras` gives the files,
+  not come again. `/loras` gives the files (each with the image model it is for),
   the set, the engine's answer and the downloads, and takes `{"action":...}`: `set` (file, on, strength; null for the
   usual one), `delete`, `look_up`, `download` (model, version), `cancel`, `key`; `/loras/about` what is known of a
   file.
@@ -1349,7 +1349,8 @@ tokens.
   language models, then the loaded one's settings, section 10: a row per model with a cell per package: size colored
   by fit, installed, loaded (lit) or a download's progress; beside the list its selected package's details and
   actions: download, cancel, resume, load, unload, delete, the one a click on a cell asks for next pulsing; updates),
-  Diffusion (the same for the image models, or that the catalog has none; under them their LoRAs, a switch, a strength
+  Diffusion (the same for the image models, or that the catalog has none; under them the LoRAs for the loaded one, every
+  image model's while none is, a switch, a strength
   from 0 to 2 (the number beside it takes -10 to 10), the trigger words, the description and Delete each, and
   Civitai's, the most downloaded first and a search, as a list or with pictures (`ui/loras.js`: descriptions from
   there become a few kinds of DOM nodes, never HTML, with http(s) links only; pictures come straight from its server);

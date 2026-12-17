@@ -720,7 +720,7 @@ pub async fn delete(file: &str) -> Result<()> {
     Ok(choose(file, false, None)?)
 }
 
-// the files here with what is chosen, the engine's word on the set (its last F_LORAS frame), and the downloads
+// the files here with the image model each is for and what is chosen, the engine's word on the set (its last F_LORAS frame), and the downloads
 pub fn status(downloads: &Downloads, engine: Option<Value>) -> Value {
     let locals = scan();
     let files: Vec<_> = locals
@@ -730,7 +730,7 @@ pub fn status(downloads: &Downloads, engine: Option<Value>) -> Value {
             let known = info.as_ref().map(|i| json!({"id":i["modelId"], "version":i["id"], "name":i["model"]["name"], "label":i["name"],
                 "words":i["trainedWords"], "tags":i["model"]["tags"]}));
             let (usual, why) = (usual(&info), why(l));
-            json!({"file":l.file, "name":l.name(), "size":l.size, "on":on && why.is_empty(), "why":why,
+            json!({"file":l.file, "name":l.name(), "model":l.lora.model, "size":l.size, "on":on && why.is_empty(), "why":why,
                 "strength":strength.unwrap_or(usual), "usual":usual, "steps":l.lora.steps, "title":l.lora.title, "info":known})
         })
         .collect();

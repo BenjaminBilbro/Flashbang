@@ -1,4 +1,5 @@
-// The image model's LoRAs, on the Diffusion page under its packages: the files here, each with a switch, a strength, its trigger
+// The image model's LoRAs, on the Diffusion page under its packages: the files here for it (another image model's only while
+// none runs), each with a switch, a strength, its trigger
 // words and what Civitai says of it; under them Civitai's, only those for the model: the most downloaded ones, then what is
 // searched for, as a list or with their pictures, with a button that downloads each. The front end keeps the set and gives it to the engine (/loras, fe/src/loras.rs). What
 // comes from Civitai is shown as text and the few tags below, its pictures straight from its server.
@@ -228,13 +229,14 @@ export function lorasView(host) {
     if (key === drawn) return;
     drawn = key;
     const focus = here.contains(document.activeElement) ? document.activeElement.id : "";
-    const on = data.files.filter((f) => f.on).length, h = el("div", "card-h"), loads = Object.entries(data.downloads).filter(([, job]) => running(job));
+    const im = engine?.image?.split("-")[0], files = data.files.filter((f) => !im || !f.model || f.model === im);
+    const on = files.filter((f) => f.on).length, h = el("div", "card-h"), loads = Object.entries(data.downloads).filter(([, job]) => running(job));
     const taken = on && engine?.image && data.engine && !data.engine.error ? ` · ${mib(data.engine.bytes)} of the ${mib(data.engine.room)} there is for them` : "";
-    h.append(el("h2", "", "LoRAs"), el("span", "sub", `${on} of ${data.files.length} in use${taken}`));
+    h.append(el("h2", "", "LoRAs"), el("span", "sub", `${on} of ${files.length} in use${taken}`));
     here.replaceChildren(h, el("div", "mdl-lead", "Add-ons that teach the image model a style, a character or a thing. Use one or mix several; the next picture has them."));
     if (problem) here.append(el("div", "mdl-err", problem));
-    here.append(state(on), ...data.files.map(row), ...loads.map(([version, job]) => progress(job, () => act({ action: "cancel", version: +version }))));
-    here.hidden = !data.files.length && !loads.length;
+    here.append(state(on), ...files.map(row), ...loads.map(([version, job]) => progress(job, () => act({ action: "cancel", version: +version }))));
+    here.hidden = !files.length && !loads.length;
     if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
     finds.forEach((f) => f.state());
     keyBox();
