@@ -1,7 +1,8 @@
 #pragma once
 // GPU expert cache (RUNTIME.md 6.3). Per layer a slab of slots on the GPU that runs the layer; a slot is one expert
 // bundle [gate rows | up rows | down rows | 16 B pad] (gate and up share a format in every layer). Residency is
-// chosen at startup from routing counts, hottest first over each GPU's layers. Misses either compute on the CPU
+// chosen at startup from routing counts, hottest first over each GPU's layers. Experts without a gate (M5N's squared
+// ReLU) have bundles [up rows | down rows | pad]. Misses either compute on the CPU
 // or exchange bundles with DRAM and run on the GPU. File reads use IO workers. The DRAM caches partition experts by
 // CPU domain (e mod domains); preload first-touches them on that domain. Counts are saved back while serving.
 // Full preload (expert_preload_all) replaces the DRAM caches with one immutable copy of every expert.
@@ -135,7 +136,8 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
         size_t ldg = 0;                   // row bytes of gate / up
         size_t ldd = 0;                   // row bytes of down
         size_t bytes = 0;                 // a slot's bytes (0: a layer without experts, GLM's dense ones)
-        const fbr::Tensor* g = nullptr;   // the gate, up and down tensors (their files); u null: g holds gate | up
+        int ng = 2;                       // groups of FF rows before the down rows: gate and up, or (no gate) up
+        const fbr::Tensor* g = nullptr;   // the gate, up and down tensors (their files); u null: g holds gate | up (or up)
         const fbr::Tensor* u = nullptr;
         const fbr::Tensor* d = nullptr;
 
@@ -147,6 +149,8 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
         vector<int> spares;      // CPU policy: the free slots promotions upload into (ex[s] == -1)
         uint64_t clock = 0;      // LRU clock of the slots (upload policies)
         uint64_t age[NE] = {};   // per slot: its last use
+
+        size_t payload() const { return (size_t)ng * FF * ldg + (size_t)D * ldd; }   // a bundle's weights
     } L[NL];
 
     unique_ptr<atomic<uint32_t>[]> cnt{ new atomic<uint32_t>[NL * NE] };   // routings per (layer, expert)
@@ -275,8 +279,9 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
     // expert e of layer y from its files into dst (the slot layout without the pad)
     static void read_bundle(const Layer& y, size_t e, uint8_t* dst) {
         const size_t gu = FF * y.ldg, dd = D * y.ldd;
-        fio::Req r[3] = { { y.g->f.get(), y.g->offset + e * gu * (y.u ? 1 : 2), gu * (y.u ? 1 : 2), dst },
-                          { y.d->f.get(), y.d->offset + e * dd, dd, dst + 2 * gu },
+        const size_t ng = y.u ? 1 : y.ng;   // the gate (or up) tensor's row groups an expert
+        fio::Req r[3] = { { y.g->f.get(), y.g->offset + e * gu * ng, gu * ng, dst },
+                          { y.d->f.get(), y.d->offset + e * dd, dd, dst + y.ng * gu },
                           { y.u ? y.u->f.get() : nullptr, y.u ? y.u->offset + e * gu : 0, gu, dst + gu } };
         if (!fio::read_batch(r, y.u ? 3 : 2)) {
             fprintf(stderr, "cannot read expert %zu of %s\n", e, y.g->path.c_str());
@@ -288,7 +293,7 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
     fio::BlobLru::Blob bundle(int l, int e, bool count = true, bool prompt = false) {
         const Layer& y = L[l];
         reading += count;
-        auto b = dram[dom(e)]->get((uint64_t)l * NE + e, 2 * FF * y.ldg + D * y.ldd, [&](uint8_t* p) { read_bundle(y, e, p); }, count,
+        auto b = dram[dom(e)]->get((uint64_t)l * NE + e, y.payload(), [&](uint8_t* p) { read_bundle(y, e, p); }, count,
                                    prompt);
         if (count && --reading == 0)
             reading.notify_all();
@@ -322,7 +327,7 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
                                  continue;
                              auto* p = host_layer[l] + (size_t)e * y.bytes;
                              read_bundle(y, e, p);
-                             const size_t payload = 2 * FF * y.ldg + D * y.ldd;
+                             const size_t payload = y.payload();
                              memset(p + payload, 0, y.bytes - payload);
                          }
                          g_tel.emit({ t0, now_ns(), step, (uint32_t)e, (uint16_t)(row0 + (k0 + i) % nrow), K_LOAD, 0, -1, 0 });
@@ -355,7 +360,7 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
             bool keep = false;
             if (!this->full) {
                 lock_guard lock(cache.mu);
-                keep = cache.cap >= 2 * FF * y.ldg + D * y.ldd && (!keep_host || !cache.at.count((uint64_t)l * NE + cold));
+                keep = cache.cap >= y.payload() && (!keep_host || !cache.at.count((uint64_t)l * NE + cold));
             }
 
             swaps.push_back({ slot, hot, cold, keep });
@@ -373,7 +378,7 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
     void fetch(int l, const Swap& swap, uint8_t* dst) {
         if (full) {
             const auto& y = L[l];
-            memcpy(dst, preloaded(l, swap.hot), 2 * FF * y.ldg + D * y.ldd);
+            memcpy(dst, preloaded(l, swap.hot), y.payload());
             full_hits++;
             return;
         }
@@ -390,7 +395,7 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
             return;
 
         const Layer& y = L[l];
-        const size_t n = 2 * FF * y.ldg + D * y.ldd;
+        const size_t n = y.payload();
         auto b = make_shared<vector<uint8_t>>(src, src + n);
         dram[dom(swap.cold)]->put((uint64_t)l * NE + swap.cold, b);
     }
@@ -409,7 +414,7 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
             size_t room = dram[d]->cap;
             for (int i : o) {
                 const Layer& y = L[i / NE];
-                const size_t n = 2 * FF * y.ldg + D * y.ldd;
+                const size_t n = y.payload();
                 if (y.bytes && dom(i % NE) == (int)d && y.slot[i % NE] < 0 && n <= room) {
                     room -= n;
                     list->push_back(i);
@@ -437,7 +442,8 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
             if (!m.find(b + "ffn_down_exps.weight"))
                 continue;
             const fbr::Tensor* gu = m.find(b + "ffn_gate_up_exps.weight");   // fused (Inkling)
-            const fbr::Tensor& g = gu ? *gu : m.get(b + "ffn_gate_exps.weight");
+            const fbr::Tensor* gt = gu ? gu : m.find(b + "ffn_gate_exps.weight");
+            const fbr::Tensor& g = gt ? *gt : m.get(b + "ffn_up_exps.weight");   // no gate: up alone (M5N)
             const fbr::Tensor& d = m.get(b + "ffn_down_exps.weight");
             Layer& y = L[l];
             y.tg = g.type;
@@ -445,9 +451,10 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
             y.ldg = g.nb1();
             y.ldd = d.nb1();
             y.g = &g;
-            y.u = gu ? nullptr : &m.get(b + "ffn_up_exps.weight");
+            y.ng = gt ? 2 : 1;
+            y.u = gu || !gt ? nullptr : &m.get(b + "ffn_up_exps.weight");
             y.d = &d;
-            y.bytes = (2 * FF * y.ldg + D * y.ldd + 16 + 255) / 256 * 256;
+            y.bytes = (y.payload() + 16 + 255) / 256 * 256;
         }
 
         for (int i = 0; i < NL * NE; i++)
@@ -704,7 +711,7 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
             Layer& y = L[l];
             const int to = y.spares.back(), from = y.slot[c];
             y.spares.pop_back();
-            const size_t nb = 2 * FF * y.ldg + D * y.ldd;
+            const size_t nb = y.payload();
             uint8_t* buf = ring + (n % RING) * stride;
             Job* rd = add_job(s, io, K_LOAD, l);   // immutable preload, else the DRAM cache (moves to the GPU), else files
             rd->aux = (uint32_t)nb;
@@ -809,7 +816,7 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
                 CK(cudaMemcpy(a.data(), y.slab + (size_t)s * y.bytes, a.size(), cudaMemcpyDeviceToHost));
                 if (full)
                     memcpy(b.data(), preloaded(l, e), b.size());
-                else if (!y.g->read((size_t)e * FF * y.ldg * (y.u ? 1 : 2), b.size(), b.data()))
+                else if (!y.g->read((size_t)e * FF * y.ldg * (y.u ? 1 : y.ng), b.size(), b.data()))
                     continue;
                 bad += memcmp(a.data(), b.data(), a.size()) != 0 || y.slot[e] != s;
             }
@@ -831,7 +838,7 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
                     continue;
                 vector<uint8_t> a(D * y.ldd), b(a.size());
                 CK(cudaSetDevice(y.gpu));
-                CK(cudaMemcpy(a.data(), y.slab + (size_t)s * y.bytes + 2 * FF * y.ldg, a.size(), cudaMemcpyDeviceToHost));
+                CK(cudaMemcpy(a.data(), y.slab + (size_t)s * y.bytes + y.ng * FF * y.ldg, a.size(), cudaMemcpyDeviceToHost));
                 if (!y.d->read((size_t)y.ex[s] * D * y.ldd, b.size(), b.data()) || memcmp(a.data(), b.data(), a.size())) {
                     bad++;
                     fprintf(stderr, "expert mismatch L%d slot %d\n", l, s);

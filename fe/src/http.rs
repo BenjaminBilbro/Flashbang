@@ -543,12 +543,19 @@ async fn chat_output(app: &App, request: Value) -> Result<(Output, Value)> {
         let item = config["items"].as_array().into_iter().flatten().find(|s| s["key"] == key);
         item.and_then(|s| s["value"].as_str()).unwrap_or("")
     });
-    let think = match session.tokens.tokenizer.token_to_id("</think>") {
-        Some(end) if crate::tokenizer::Tokens::opens_thinking(&prompt) => {
-            api::reasoning_budget(&request, setting, &effort, maximum)?.map(|budget| Think {
-                budget: budget as u32,
-                end,
-                close: session.tokens.encode(&api::thinking_close(!options.tools.is_empty(), session.tokens.kind)).unwrap(),
+    // the reasoning the prompt opens, or Mistral's, which its model opens itself with its first token: the engine counts
+    // the budget from the first token, so one more for that [THINK] (a budget of none: the close opens it)
+    let mistral = session.tokens.kind == vision::Kind::Mistral;
+    let think = match session.tokens.tokenizer.token_to_id(if mistral { "[/THINK]" } else { "</think>" }) {
+        Some(end) if mistral || crate::tokenizer::Tokens::opens_thinking(&prompt) => {
+            api::reasoning_budget(&request, setting, &effort, maximum)?.map(|budget| {
+                let open = if mistral && budget == 0 { "[THINK]" } else { "" };
+                let close = api::thinking_close(!options.tools.is_empty(), session.tokens.kind);
+                Think {
+                    budget: budget as u32 + u32::from(mistral && budget > 0),
+                    end,
+                    close: session.tokens.encode(&format!("{open}{close}")).unwrap(),
+                }
             })
         }
         _ => None,
@@ -679,10 +686,15 @@ async fn chat_output(app: &App, request: Value) -> Result<(Output, Value)> {
     Ok((output, recommended))
 }
 
-// a chat request's images in prompt order, read and planned for the vision encoder
+// a chat request's images in prompt order (Mistral's: its tool results in their calls' order), read and planned for the
+// vision encoder
 async fn pictures(request: &Value, meta: &Value, kind: vision::Kind) -> Result<Vec<vision::Picture>> {
     let mut pictures = Vec::new();
-    for message in request["messages"].as_array().unwrap() {
+    let mut messages = request["messages"].as_array().unwrap().iter().collect::<Vec<_>>();
+    if kind == vision::Kind::Mistral {
+        vision::mistral_order(&mut messages);
+    }
+    for message in messages {
         if let Some(parts) = message["content"].as_array() {
             for part in parts.iter().filter(|p| {
                 p.get("image").is_some() || p.get("image_url").is_some() || p["type"] == "image"
@@ -846,7 +858,7 @@ struct Piece {
 
 fn completion_text(mut run: CompletionRun) -> impl Stream<Item = Result<Piece>> + Send {
     async_stream::try_stream! {
-        let mut detok = Detokenizer::new(run.tokens.clone(), false);
+        let mut detok = Detokenizer::raw(run.tokens.clone());
         let (mut text, mut sent, mut count, mut eligible) = (String::new(), 0, 0, 0);
         let mut first = None;
         let hold = run
@@ -865,7 +877,7 @@ fn completion_text(mut run: CompletionRun) -> impl Stream<Item = Result<Piece>> 
                 Token::Id(token) => {
                     count += 1;
                     first.get_or_insert_with(Instant::now);
-                    if run.tokens.eos.contains(&token) || fim::STOPS.contains(&token) {
+                    if run.tokens.eos.contains(&token) || fim::stops(&run.tokens).contains(&token) {
                         continue;
                     }
                     text.push_str(&detok.decode(token));
@@ -1008,10 +1020,17 @@ async fn completions(State(app): State<Arc<App>>, request: JsonBody) -> Result<R
                 "",
             )?
         } else {
-            session
+            let mut ids = session
                 .tokens
                 .encode(text)
-                .map_err(|e| ApiError::bad(e.to_string(), "prompt"))?
+                .map_err(|e| ApiError::bad(e.to_string(), "prompt"))?;
+            // Mistral's sequences start with <s>, which its tokenizer does not add
+            if let Some(bos) = session.tokens.tokenizer.token_to_id("<s>").filter(|_| session.tokens.kind == vision::Kind::Mistral)
+                && ids.first() != Some(&bos)
+            {
+                ids.insert(0, bos);
+            }
+            ids
         };
         (ids, text.to_owned())
     } else {
@@ -1032,7 +1051,7 @@ async fn completions(State(app): State<Arc<App>>, request: JsonBody) -> Result<R
         maximum = api::limits(&request, ids.len(), context, 256)?;
     }
     if request["min_tokens"].is_null() {
-        request["min_tokens"] = json!(u32::from(ids.contains(&fim::SUFFIX) && maximum > 0));
+        request["min_tokens"] = json!(u32::from(fim::on(&session.tokens) && ids.contains(&fim::SUFFIX) && maximum > 0));
     }
     let sampling = Sampling::parse(&request, session.tokens.vocab, &Value::Null)?;
     if sampling.min_tokens as usize > maximum {
@@ -1045,7 +1064,7 @@ async fn completions(State(app): State<Arc<App>>, request: JsonBody) -> Result<R
     let stop_ids = api::token_stops(
         &request,
         session.tokens.vocab,
-        session.tokens.eos.iter().copied().chain(fim::STOPS),
+        session.tokens.eos.iter().copied().chain(fim::stops(&session.tokens).iter().copied()),
     )?;
     let generation = if maximum > 0 {
         Some(app.backend.submit(
@@ -1160,7 +1179,7 @@ async fn infill(State(app): State<Arc<App>>, request: JsonBody) -> Result<Respon
     let stop_ids = api::token_stops(
         &request,
         session.tokens.vocab,
-        session.tokens.eos.iter().copied().chain(fim::STOPS),
+        session.tokens.eos.iter().copied().chain(fim::stops(&session.tokens).iter().copied()),
     )?;
     let generation = Some(app.backend.submit(
         &session,

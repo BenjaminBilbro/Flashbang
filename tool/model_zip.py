@@ -111,8 +111,38 @@ def dflash_gguf(dest, recipe):   # a DFlash2 drafter, converted from its pinned 
     return dest
 
 
+def m5n_gguf(dest, recipe):
+    # Mistral 5 Nano's text (by quant), MTP or vision GGUF, converted from its pinned checkpoint by tool/m5n_pack.py with
+    # ggml's quantizer (FLASHBANG_GGML: the folder with libggml-base); the checkpoint is shared by every quant
+    if matches(dest, recipe):
+        return dest
+    s = SOURCES["m5n_checkpoint"]
+    ckpt = dest.parent.parent / "m5n-checkpoint"
+    for f in s["files"]:
+        download(dict(url=s["repo"] + f["name"], size=f["size"], sha256=f["sha256"]), ckpt / f["name"])
+    kind = recipe["convert"]
+    out = ["--quant", "mxfp4", "--" + kind] if kind in ("mtp", "vision") else ["--quant", kind, "--out"]
+    subprocess.run([sys.executable, "-I", str(HERE / "m5n_pack.py"), "--src", str(ckpt), "--ggml", os.environ["FLASHBANG_GGML"],
+                    *out, str(dest)], check=True)
+    if not matches(dest, recipe):
+        raise ValueError("converted GGUF differs from the known-good one")
+    return dest
+
+
+def m5n_asset(dest, s):   # Mistral 5 Nano's tokenizer.json, from its checkpoint's tekken.json by tool/m5n_tok.py
+    if matches(dest, s):
+        return dest
+    c = SOURCES["m5n_checkpoint"]
+    t = next(f for f in c["files"] if f["name"] == "tekken.json")
+    src = download(dict(url=c["repo"] + t["name"], size=t["size"], sha256=t["sha256"]), dest.parent / "tekken" / t["name"])
+    subprocess.run([sys.executable, "-I", str(HERE / "m5n_tok.py"), str(src), str(dest)], check=True)
+    if not matches(dest, s):
+        raise ValueError("converted tokenizer differs from the known-good one")
+    return dest
+
+
 def group_gguf(path, source, group):   # a group's GGUF that is built rather than downloaded as it is
-    return mtp_gguf(path, source) if group == "mtp" else dflash_gguf(path, source)
+    return m5n_gguf(path, source) if "convert" in source else mtp_gguf(path, source) if group == "mtp" else dflash_gguf(path, source)
 
 
 def entry(z, name, size):
@@ -209,6 +239,8 @@ def provenance(recipe):
     p = dict(model=recipe, assets=recipe.get("assets", SOURCES["assets"]))
     if recipe["model"] == "qfn":
         p["qfn_mtp"] = SOURCES["qfn_mtp"]
+    if recipe["model"] == "m5n":   # its GGUFs are converted from this checkpoint
+        p["m5n_checkpoint"] = SOURCES["m5n_checkpoint"]
     if "dflash" in recipe:
         p["dflash"] = SOURCES[recipe["dflash"]["source"]]
     if recipe["model"] in SOURCES["abliterations"]:
@@ -360,14 +392,16 @@ def build(key, args):
         for source, path in zip(sources, local):
             if path is None:
                 dest = work / source["name"]
-                path = group_gguf(dest, source, group) if built else download(source, dest)
+                path = group_gguf(dest, source, group) if built or "convert" in source else download(source, dest)
             groups[group].append(path)
             if "replaces" in source:
                 borrowed.add(path)
-    # the front end's assets: the shared ones, or the recipe's own (one with "content" is that JSON, with "text" that text)
+    # the front end's assets: the shared ones, or the recipe's own (one with "content" is that JSON, with "text" that text,
+    # with "convert" built by m5n_asset)
     asset_list = recipe.get("assets", SOURCES["assets"])
+    folder = args.out / ".downloads" / "assets" / (recipe["model"] if "assets" in recipe else "")
     assets = {s["name"]: (json.dumps(s["content"], indent=2) + "\n").encode() if "content" in s else s["text"].encode() if "text" in s else
-              download(s, args.out / ".downloads" / "assets" / (recipe["model"] if "assets" in recipe else "") / s["name"])
+              m5n_asset(folder / s["name"], s) if "convert" in s else download(s, folder / s["name"])
               for s in asset_list}
     assets["LICENSE"] = download(recipe["license"], args.out / ".downloads" / "assets" / recipe["model"] / "LICENSE")   # the model's
     need = sum(p.stat().st_size for ps in groups.values() for p in ps) + (128 << 20)

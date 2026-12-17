@@ -33,8 +33,10 @@
 #include "dsf.h"
 #include "ink.h"
 #include "glm.h"
+#include "m5n.h"
 #include "dsf_vision.h"
 #include "glm_vision.h"
+#include "m5n_vision.h"
 #include "config.h"
 #include "gpus.h"
 #include "net.h"
@@ -65,7 +67,7 @@ template <class S> struct QfnArchT {
     using Pipe = qfn::PipeT<S>;
     using XC = typename Model::ExpertCache;
     using Vision = vis::Encoder;
-    static constexpr bool qfn = true, dsf = false, ink = false, glm = false;
+    static constexpr bool qfn = true, dsf = false, ink = false, glm = false, m5n = false;
     static constexpr const char* kind = "qfn";
     static constexpr int NL = S::NL, NE = S::NE, TOPK = S::TOPK, NV = S::NV, D = S::D, DONE = NL + 1;
     // a token's K and V; a page's indexer region; a slot's recurrent state (GDN states, conv tails in f32, the n-gram history)
@@ -89,7 +91,7 @@ struct DsfArch {
     using Pipe = dsf::Pipe;
     using XC = dsf::XCache;
     using Vision = dsf::Vision;
-    static constexpr bool qfn = false, dsf = true, ink = false, glm = false;
+    static constexpr bool qfn = false, dsf = true, ink = false, glm = false, m5n = false;
     static constexpr const char* kind = "dsf";
     static constexpr int NL = dsf::NL, NE = dsf::NE, TOPK = dsf::TOPK, NV = dsf::NV, D = dsf::D, DONE = NL + 1;
     // a token's latents and index keys over the KV sources (layers 2, 8, 14 at 2:1, 20 at 1:1); a slot's window rings
@@ -120,7 +122,7 @@ struct InkArch {
     using Pipe = ink::Pipe;
     using XC = ink::XCache;
     using Vision = ink::Vision;
-    static constexpr bool qfn = false, dsf = false, ink = true, glm = false;
+    static constexpr bool qfn = false, dsf = false, ink = true, glm = false, m5n = false;
     static constexpr const char* kind = "ink";
     static constexpr int NL = ink::NL, NE = ink::NE, TOPK = ink::TOPK, NV = ink::NV, D = ink::D, DONE = ink::DONE;
     // a token's K and V rows of the 8 global visits; a slot's window rings (40 visits) and convolution rings
@@ -140,7 +142,7 @@ struct GlmArch {
     using Pipe = glm::Pipe;
     using XC = glm::XCache;
     using Vision = glm::Vision;
-    static constexpr bool qfn = false, dsf = false, ink = false, glm = true;
+    static constexpr bool qfn = false, dsf = false, ink = false, glm = true, m5n = false;
     static constexpr const char* kind = "glm";
     static constexpr int NL = glm::NL, NE = glm::NE, TOPK = glm::TOPK, NV = glm::NV, D = glm::D, DONE = NL + 1;
     // a token's latent, index key, pool gate and a quarter of a pooled key in each of the 11 attention layers; a slot's
@@ -148,6 +150,23 @@ struct GlmArch {
     static size_t token_bytes(int kvt) { return (size_t)glm::NATT * (glm::AD + 2 * glm::ID + glm::ID / glm::POOL) * kv_bytes(kvt); }
     static size_t page_extra() { return 0; }
     static size_t slot_bytes(int sfmt, int) { return (size_t)glm::NKDA * ((size_t)glm::KH * glm::KD * glm::KD * (sfmt ? 2 : 4) + 9 * glm::KQ * 4); }
+    static size_t slot_auto(int sfmt, int kvt, int ndev) { return (slot_bytes(sfmt, kvt) + 12 * KP * token_bytes(kvt)) / ndev; }
+    static bool cut_ok(const Model&, int) { return true; }
+    static const char* gemv_weight() { return "attn_output"; }
+};
+
+struct M5nArch {
+    using Model = m5n::Model;
+    using Pipe = m5n::Pipe;
+    using XC = m5n::XCache;
+    using Vision = m5n::Vision;
+    static constexpr bool qfn = false, dsf = false, ink = false, glm = false, m5n = true;
+    static constexpr const char* kind = "m5n";
+    static constexpr int NL = m5n::NL, NE = m5n::NE, TOPK = m5n::TOPK, NV = m5n::NV, D = m5n::D, DONE = NL + 1;
+    // a token's K, V and index key in each of the 8 attention blocks; a slot's GDP states and convolution tails
+    static size_t token_bytes(int kvt) { return (size_t)m5n::NATT * (2 * m5n::AD + m5n::ID) * kv_bytes(kvt); }
+    static size_t page_extra() { return 0; }
+    static size_t slot_bytes(int sfmt, int) { return (size_t)m5n::NGDP * (m5n::GS * (sfmt ? 2 : 4) + 3 * m5n::GC * 4); }
     static size_t slot_auto(int sfmt, int kvt, int ndev) { return (slot_bytes(sfmt, kvt) + 12 * KP * token_bytes(kvt)) / ndev; }
     static bool cut_ok(const Model&, int) { return true; }
     static const char* gemv_weight() { return "attn_output"; }
@@ -712,6 +731,9 @@ static const ModelInfo* identify(const fbr::Model& m) {
         return nullptr;
 
     const int width = (int)embd->ne[0];
+    if (m.hp.count("mistral5n.block_count"))
+        return find_model(Arch::M5N, width, (int)m.hpi("mistral5n.block_count"));
+
     if (m.hp.count("glm5-next.block_count"))   // (its first layers' FFN is dense)
         return find_model(Arch::GLM, width, (int)m.hpi("glm5-next.block_count"));
 
@@ -1334,18 +1356,20 @@ int main(int argc, char** argv) {
         if (k.ends_with(".context_length"))
             native = atoi(v[0].c_str());
 
-    // the KV format (the choices are in KV_* order): DeepSeek's, Inkling's and GLM's kernels have no FP8 KV, so e4m3 is f16 there
-    // (they had written f32 elements into pages sized for e4m3, four times past them)
+    // the KV format (the choices are in KV_* order): DeepSeek's, Inkling's, GLM's and M5N's kernels have no FP8 KV, so e4m3 is
+    // f16 there (they had written f32 elements into pages sized for e4m3, four times past them)
     auto kv_format = [&] {
         const int k = cfg.choice("kv_format");
-        return (info->arch == Arch::DSF || info->arch == Arch::INK || info->arch == Arch::GLM) && k == KV_E4M3 ? (int)KV_F16 : k;
+        return (info->arch == Arch::DSF || info->arch == Arch::INK || info->arch == Arch::GLM || info->arch == Arch::M5N) && k == KV_E4M3
+                   ? (int)KV_F16
+                   : k;
     };
     auto kv_name = [](int k) { return string(k == KV_F32 ? "f32" : k == KV_F16 ? "f16" : k == KV_BF16 ? "bf16" : "e4m3"); };
     kvt = kv_format();
     if (kvt != cfg.choice("kv_format"))
         printf("KV format: f16 (this model has no e4m3 KV kernels)\n");
 
-    if (info->arch == Arch::GLM && cfg.i("waves") <= 0)   // as DSF's: steps in flight hide the CPU experts' legs
+    if ((info->arch == Arch::GLM || info->arch == Arch::M5N) && cfg.i("waves") <= 0)   // as DSF's: steps in flight hide the CPU experts' legs
         waves = std::max(ndev, std::min(2 * ndev, 4));
     if (info->arch == Arch::DSF) {
         if (ndev > 8) {   // its stages may only start at layers 8, 14, 20, 24, 28, 32 and 36 (DsfArch::cut_ok)
@@ -1366,7 +1390,7 @@ int main(int argc, char** argv) {
     auto run = [&](auto arch) -> int {
     using A = decltype(arch);
     const bool dense = info->arch == Arch::DENSE;
-    if (A::glm) {   // its longer prompt steps (their workspaces too) where the GPUs hold the whole model: every expert read serves more rows
+    if (A::glm || A::m5n) {   // its longer prompt steps (their workspaces too) where the GPUs hold the whole model: every expert read serves more rows
         size_t need = 0, have = 0;
         for (auto& [name, t] : tc.model.t)
             need += t.size;
@@ -1377,7 +1401,7 @@ int main(int argc, char** argv) {
         step_rows = step_tokens > MT ? MSX : MS;
     }
     cu_fp4_parts = std::clamp(cfg.i("fp4_parts"), 0, 2);
-    const int TMAX = A::glm ? step_tokens : qfn::TMAX, LMAX = A::glm ? step_rows : qfn::LMAX;   // tokens, logit rows a step
+    const int TMAX = A::glm || A::m5n ? step_tokens : qfn::TMAX, LMAX = A::glm || A::m5n ? step_rows : qfn::LMAX;   // tokens, logit rows a step
     // what K_QSA's jobs are, as the UI names them: QFN's QSA mixers, the other models' attention, Inkling's layer visits
     kKindNames[K_QSA] = A::qfn && !dense ? "qsa" : A::ink ? "layer" : "attention";
     if (dense)
@@ -1428,7 +1452,10 @@ int main(int argc, char** argv) {
         printf("DFlash2: %s\n", has_df ? dp.c_str() : got ? "not a drafter for this model, MTP instead" : ("no manifest at " + dp + ", MTP instead").c_str());
     }
     if (dreamer) {
-        g_mind.ready = A::qfn && (dense ? g_mind.K == dn::D : has_df && g_mind.K == dfl::NT * A::D);   // a dense model's last layer, else the taps
+        // a dense model's last layer, else the taps; M5N's head's read before its norm (rt/m5n.h mix)
+        g_mind.ready = A::m5n ? g_mind.K == A::D : A::qfn && (dense ? g_mind.K == dn::D : has_df && g_mind.K == dfl::NT * A::D);
+        if (A::m5n)   // its chat template's tokens are its first 1000, whatever the projection says
+            g_mind.first = 1000, g_mind.special = A::NV;
         if (!g_mind.ready)
             printf("Residual view: the projection is for another model, or dflash is off: no pictures\n");
     }
@@ -1458,10 +1485,18 @@ int main(int argc, char** argv) {
             }
         }
     }
+    if (cfg.b("mtp") && mode != "kbench" && A::m5n) {   // M5N's MTP layer: a block of its own, every expert on the last GPU
+        const string mp = fbr::model_part(manifest, "mtp");
+        has_mtp = tc.model.load(mp, false, direct) && tc.model.find("mtp.eh_proj.weight");
+        if (has_mtp)
+            TensorCache::nextn = "mtp.";   // its experts with the dense weights
+        printf("MTP: %s\n", has_mtp ? mp.c_str() : ("no manifest at " + mp + ", drafts off").c_str());
+    }
 
-    // the MTP chain (QFN and dense models): its drafts' embeddings are the draft vocabulary's rows. By default the 27B's (the
-    // 9B's steps are too short for its passes), and that of a package whose MTP layer is good for it (flashbang.mtp_depth)
-    // from 14000 MiB of VRAM on: with less the embeddings cost too many resident experts
+    // the MTP chain (QFN, dense models, M5N): its drafts' embeddings are the draft vocabulary's rows (M5N: token_embd's, in
+    // mapped host memory). By default the 27B's (the 9B's steps are too short for its passes), M5N's (its layer is trained for
+    // 3), and that of a package whose MTP layer is good for it (flashbang.mtp_depth) from 14000 MiB of VRAM on: with less the
+    // embeddings cost too many resident experts
     const int depth = cfg.i("mtp_depth");   // (0: auto)
     size_t vram_mib = 0;
     for (int d = 0; d < ndev; d++) {
@@ -1469,14 +1504,16 @@ int main(int argc, char** argv) {
         vram_mib += std::min(gpu_info(gperm[d]).total >> 20, lim > 0 ? (size_t)lim : SIZE_MAX);
     }
     const bool deep = tc.model.hp.count("flashbang.mtp_depth") && vram_mib >= 14000;
-    const int auto_depth = deep ? (int)tc.model.hpi("flashbang.mtp_depth") : dense && dn::NL >= 64 ? 3 : 1;
-    qfn::mtp_depth = has_mtp && !dvoc.empty() ? std::clamp(depth > 0 ? depth : auto_depth, 1, 4) : has_df ? depth > 0 ? std::min(depth, dfl::BS - 1) : dfl::BS - 1 : 1;
+    const int auto_depth = deep ? (int)tc.model.hpi("flashbang.mtp_depth") : (dense && dn::NL >= 64) || A::m5n ? 3 : 1;
+    qfn::mtp_depth = has_mtp && (!dvoc.empty() || A::m5n) ? std::clamp(depth > 0 ? depth : auto_depth, 1, 4)
+                     : has_df                              ? depth > 0 ? std::min(depth, dfl::BS - 1) : dfl::BS - 1
+                                                           : 1;
     qfn::dflash = has_df;
     qfn::mtp_min_p = (float)atof(cfg.s("mtp_min_p").c_str());
     if (qfn::mtp_min_p <= 0)
         qfn::mtp_min_p = has_df ? 0.2f : 0.5f;
     auto set_chain = [&] {
-        qfn::mtp_chain = cfg.i("mtp_chain_streams") > 0 ? cfg.i("mtp_chain_streams") : dense ? has_df ? 16 : 8 : qfn::mtp_depth <= 1 ? 1 : has_df ? 2 : depth > 1 ? 4 : 1;
+        qfn::mtp_chain = cfg.i("mtp_chain_streams") > 0 ? cfg.i("mtp_chain_streams") : dense ? has_df ? 16 : 8 : qfn::mtp_depth <= 1 ? 1 : has_df || A::m5n ? 2 : depth > 1 ? 4 : 1;
     };
     set_chain();
     qfn::sample_cands = cfg.b("sample_candidates");
@@ -1546,10 +1583,10 @@ int main(int argc, char** argv) {
 
     int n2 = 0;   // slots with a second state buffer: the ones that may draft (set once the slot count is known)
     // mtp_streams 0 (auto): 8; a dense model, Inkling 64; GLM 1 (its drafting slots' KDA states, 8 buffers of 81 MB each, would
-    // take the VRAM of its experts)
-    const int mtp_auto_n = dense || info->arch == Arch::INK ? 64 : A::glm ? 1 : 8;
+    // take the VRAM of its experts); M5N 2 (from 4 streams its drafts' rows cost more than they bring)
+    const int mtp_auto_n = dense || info->arch == Arch::INK ? 64 : A::glm ? 1 : A::m5n ? 2 : 8;
     auto mtp_streams = [&] { return cfg.i("mtp_streams") > 0 ? cfg.i("mtp_streams") : mtp_auto_n; };
-    auto set_n2 = [&] { n2 = has_mtp || has_df ? A::qfn || A::glm ? std::min(slots, mtp_streams()) : slots : 0; };   // (DSF: no state buffers)
+    auto set_n2 = [&] { n2 = has_mtp || has_df ? A::qfn || A::glm || A::m5n ? std::min(slots, mtp_streams()) : slots : 0; };   // (DSF: no state buffers)
 
     // At least one full context, including when sizing the slots and expert cache.
     int auto_pages = 0;   // kv_pages 0: the sizing's choice (size_whole, size_part)
@@ -2713,7 +2750,7 @@ int main(int argc, char** argv) {
         using M = std::remove_pointer_t<std::decay_t<decltype(st0[0])>>;
         if constexpr (requires(M * x) { x->ring; })   // DSF: window rings and compressor tails
             return M::snap_state(st0, slot, h, ps);
-        else if constexpr (std::is_same_v<M, glm::Model>)   // GLM: its KDA states and conv tails, the DFlash2 ring
+        else if constexpr (std::is_same_v<M, glm::Model> || std::is_same_v<M, m5n::Model>)   // GLM: its KDA states and conv tails, the DFlash2 ring; M5N's GDP states and tails
             return M::snap_state(st0, slot, sbuf, h, ps);
         else {
         const size_t sb = sfmt ? 2 : 4, ng = M::gdn_before(M::NLAY);
@@ -2746,7 +2783,7 @@ int main(int argc, char** argv) {
 
     auto kv_page = [&](auto& st0, int page, int rows, uint8_t* h, vector<kvs::Piece>* ps) -> size_t {
         using M = std::remove_pointer_t<std::decay_t<decltype(st0[0])>>;
-        if constexpr (requires(M * x) { x->ring; } || std::is_same_v<M, glm::Model>)   // DSF, GLM: each layer's latents and index keys, whole
+        if constexpr (requires(M * x) { x->ring; } || std::is_same_v<M, glm::Model> || std::is_same_v<M, m5n::Model>)   // DSF, GLM, M5N: each layer's rows, whole
             return M::snap_page(st0, page, h, ps);
         else {
         const size_t kb = kv_bytes(kvt), row = (size_t)rows * M::KVW * kb;   // one layer's K (or V) rows
@@ -2779,7 +2816,7 @@ int main(int argc, char** argv) {
     };
 
     auto kv_fp = [&] {   // what a snapshot must match: the model, the state and KV formats, the MTP layer, the layout
-        const string s = manifest + "|" + (dense ? "dense" : A::qfn ? "qfn+indexer+rope" : A::dsf ? "dsf+tails4" : A::glm ? "glm+kda+pools+ring3k" : "ink+rings16") + "|" + kv_name(kvt) + "|" + cfg.s("state_format") +
+        const string s = manifest + "|" + (dense ? "dense" : A::qfn ? "qfn+indexer+rope" : A::dsf ? "dsf+tails4" : A::glm ? "glm+kda+pools+ring3k" : A::m5n ? "m5n+gdp3+mqa+idx" : "ink+rings16") + "|" + kv_name(kvt) + "|" + cfg.s("state_format") +
                          "|" + (has_mtp ? "mtp-prefill" : "") + (has_df ? "|dflash2-ring" : "") + "|yarn:" + to_string(yarn_factor) + ":" + to_string(yarn_original) +
                          "|pages";
         uint64_t h = 1469598103934665603ull;
@@ -3043,7 +3080,7 @@ int main(int argc, char** argv) {
             for (const qfn::Seq* q : act)
                 if (decodes(q)) {
                     tok++;
-                    const size_t cap = (A::qfn || A::glm) && !chains(q, act.size()) ? 1 : q->stand.size();   // (QFN, GLM: their state buffers)
+                    const size_t cap = (A::qfn || A::glm || A::m5n) && !chains(q, act.size()) ? 1 : q->stand.size();   // (QFN, GLM: their state buffers)
                     if (q->draft >= 0)
                         for (size_t i = 0; i < std::min(cap, q->stand.size()); i++)
                             cand.push_back({ q->stand[i], q });
@@ -3083,7 +3120,7 @@ int main(int argc, char** argv) {
 
             const int nmore = chains(q, act.size()) ? (int)q->more.size() : 0;   // drafts to verify
             int nv = q->stand.empty() ? 1 + nmore : verify.count(q) ? verify[q] : 0;
-            if (A::qfn || A::glm)   // (DFlash2's: no more than its state buffers hold)
+            if (A::qfn || A::glm || A::m5n)   // (DFlash2's: no more than its state buffers hold)
                 nv = std::min(nv, 1 + nmore);
             const bool draft = sample && q->draft >= 0 && nv > 0 && q->mtp_ok && q->slot < n2 && (int)act.size() <= mtp_streams() &&
                                q->toks.size() + 3 <= (size_t)qfn::CTX && q->toks.size() + 2 <= room;
@@ -3159,7 +3196,7 @@ int main(int argc, char** argv) {
             ndec += g.sample && !g.prompt;
         const bool mtp = (has_mtp || has_df) && pump.active <= mtp_streams() && spark_pays(ndec);
         for (auto& g : *segs)
-            if ((A::qfn || A::glm) && (has_df ? g.sq->slot >= n2 : !mtp))
+            if ((A::qfn || A::glm || A::m5n) && (has_df ? g.sq->slot >= n2 : !mtp))
                 g.sq->mtp_ok = false;
 
         Step* s = fl[w].s = dense ? dpipes[w].plan(segs, next_id++, mtp) : pipes[w].plan(segs, next_id++, mtp, after, sig);
@@ -4673,6 +4710,7 @@ int main(int argc, char** argv) {
     return info->arch == Arch::DSF   ? run(DsfArch{})
            : info->arch == Arch::INK ? run(InkArch{})
            : info->arch == Arch::GLM ? run(GlmArch{})
+           : info->arch == Arch::M5N ? run(M5nArch{})
            : info == &qwen4_35b      ? run(QfnArchT<qfn::A3B>{})
                                      : run(QfnArch{});
 }

@@ -2,9 +2,9 @@
 // frames with `dream`, the stream's id). With a projection loaded (the hello's dream) the newest on a Dashboard card beside its
 // controls, or across the card above them (expanded), rolled up until someone opens it; a click opens it over the page, where
 // it stays while newer ones come and the arrows lead through the last KEEP, until Clear. With the 9B, 27B, 35B or Flash Next
-// beside FLUX 3 Image Klein or MOSS-Image, through the projection for the pair (residual-view-<model>-<image model>), or the
-// 9B and MOSS-Image without one (its text encoder is the 9B): until they are there, the status panel's section says what
-// else is missing, and downloads the projection if the catalog has it.
+// beside FLUX 3 Image Klein or MOSS-Image, or Mistral 5 Nano beside FLUX 3 Image Klein, through the projection for the pair
+// (residual-view-<model>-<image model>), or the 9B and MOSS-Image without one (its text encoder is the 9B): until they are
+// there, the status panel's section says what else is missing, and downloads the projection if the catalog has it.
 import { st } from "./state.js";
 
 const KEEP = 100;

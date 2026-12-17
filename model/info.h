@@ -9,10 +9,11 @@ enum class Arch {
     DSF,     // rt/dsf.h: sparse latent attention with routed experts, Engram n-grams and hyper-connections (deepseek41)
     INK,     // rt/ink.h: a looped MoE with relative-position attention and short convolutions (inkling2_loop)
     GLM,     // rt/glm.h: KDA / sparse latent attention hybrid with routed experts and hyper-connections (glm5-next)
+    M5N,     // rt/m5n.h: gated delta product / sparse MQA hybrid with latent routed experts and a wide residual (mistral5n)
 };
 
 // QFN and DENSE: 3 of 4 layers GDN, every 4th gated attention; GDN 16 k heads of 128, attention heads of 256.
-// DSF: model/deepseek-v4.1-flash.h. INK: model/inkling-2-mini.h. GLM: model/glm-5.3-flash.h.
+// DSF: model/deepseek-v4.1-flash.h. INK: model/inkling-2-mini.h. GLM: model/glm-5.3-flash.h. M5N: model/mistral-5-nano.h.
 struct Shape {
     int width;           // residual width (one branch of QFN's residual)
     int layers;          // main layers, without the MTP layer

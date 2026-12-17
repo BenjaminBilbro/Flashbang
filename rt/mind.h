@@ -1,6 +1,7 @@
 #pragma once
 // What a picture that follows a reply is painted from (rt/dream.h): the DFlash2 drafter's taps of the followed sequence's
-// last rows. Its steps leave them here (rt/qfn.h), the image model's GPU projects them.
+// last rows (a dense model's last layer's rows before its norm, Mistral 5 Nano's head's read before its norm). Its steps
+// leave them here (rt/qfn.h, rt/dense.h, rt/m5n.h), the image model's GPU projects them.
 #include "../src/std.h"
 #include <cstring>
 
@@ -10,6 +11,7 @@ struct Mind {
 
     int K = 0;                  // floats a row (0: no projection loaded)
     int special = 0;            // token ids from here on are the chat template's: not in a picture
+    int first = 0;              // nor those below this (Mistral 5 Nano's: its first 1000)
     bool ready = false;         // the language model has such taps (set before its stages are laid out)
     atomic<uint32_t> id{ 0 };   // the followed sequence (0: none)
 
@@ -46,7 +48,7 @@ struct Mind {
         upto = len;
         vector<int> at;
         for (int p = len - 1; p >= 0 && pos.size() && pos[p % RING] == p && (int)at.size() < most; p--)
-            if (tok[p % RING] < special)
+            if (tok[p % RING] >= first && tok[p % RING] < special)
                 at.push_back(p % RING);
         for (size_t i = 0; i < at.size(); i++)
             memcpy(x + i * K, &rows[(size_t)at[at.size() - 1 - i] * K], K * 4);

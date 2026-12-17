@@ -1,6 +1,7 @@
 use crate::{
     api::{ApiError, Result},
     tokenizer::Tokens,
+    vision::Kind,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -10,6 +11,15 @@ pub const MIDDLE: u32 = 248061;
 pub const SUFFIX: u32 = 248062;
 pub const STOPS: [u32; 6] = [248060, 248061, 248062, 248063, 248064, 248065];
 
+// Qwen's FIM tokens: Mistral's vocabulary holds text at their ids, and its model's FIM format
+// (<s>[SUFFIX]suffix[PREFIX]prefix, mistral-common's) is not known to be trained, so it has none here
+pub fn on(tokens: &Tokens) -> bool {
+    tokens.kind != Kind::Mistral
+}
+pub fn stops(tokens: &Tokens) -> &'static [u32] {
+    if on(tokens) { &STOPS } else { &[] }
+}
+
 pub fn prompt(
     tokens: &Tokens,
     prefix: &str,
@@ -17,6 +27,9 @@ pub fn prompt(
     extra: &[Value],
     prompt: &str,
 ) -> Result<Vec<u32>> {
+    if !on(tokens) {
+        return Err(ApiError::bad("This model has no fill-in-the-middle format", ""));
+    }
     let encode = |s: &str| {
         tokens
             .encode(s)
@@ -52,6 +65,9 @@ pub fn prompt(
 }
 
 pub fn unsuffix(tokens: &Tokens, ids: &mut Vec<u32>) -> Option<(String, String)> {
+    if !on(tokens) {
+        return None;
+    }
     let prefix = ids.iter().position(|&n| n == PREFIX)?;
     let suffix = ids.iter().position(|&n| n == SUFFIX)?;
     if ids.last() != Some(&MIDDLE) || prefix >= suffix {
@@ -65,7 +81,7 @@ pub fn unsuffix(tokens: &Tokens, ids: &mut Vec<u32>) -> Option<(String, String)>
 }
 
 pub fn keeps(tokens: &Tokens, ids: &[u32]) -> Vec<u32> {
-    let Some(end) = ids.iter().position(|&n| n == SUFFIX) else {
+    let Some(end) = ids.iter().position(|&n| n == SUFFIX).filter(|_| on(tokens)) else {
         return Vec::new();
     };
     let newlines = ids[..end]

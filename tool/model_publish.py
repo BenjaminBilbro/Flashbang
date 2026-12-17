@@ -12,9 +12,10 @@ SOURCES = json.loads((HERE / "model_sources.json").read_text())
 CATALOG = ROOT / "fe/catalog.json"
 REPOS = {"qfn": "Qwen3.8-Flash-Next-Flashbang", "35b": "Qwen4-35B-A3B-Flashbang", "27b": "Qwen3.8-27B-Flashbang",
          "9b": "Qwen3.5-9B-Flashbang", "dsf": "DeepSeek-V4.1-Flash-Flashbang", "ink": "Inkling-2-Mini-Flashbang",
-         "glm": "GLM-5.3-Flash-Flashbang", "flux3k": "FLUX-3-Image-Klein-Flashbang", "moss": "MOSS-Image-Flashbang"}
+         "glm": "GLM-5.3-Flash-Flashbang", "m5n": "Mistral-5-Nano-Flashbang", "flux3k": "FLUX-3-Image-Klein-Flashbang", "moss": "MOSS-Image-Flashbang"}
 BASE = {"qfn": "Qwen/Qwen3.8-Flash-Next", "35b": "Qwen/Qwen4-35B-A3B", "27b": "Qwen/Qwen3.8-27B", "9b": "Qwen/Qwen3.5-9B",
         "dsf": "deepseek-ai/DeepSeek-V4.1-Flash-1214", "ink": "thinkingmachines/Inkling-2-Mini", "glm": "zai-org/GLM-5.3-Flash",
+        "m5n": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
         "flux3k": "black-forest-labs/flux-3-image-klein", "moss": "OpenMOSS-Team/MOSS-Image-SFT"}
 REFUSALS = {"qfn": ("Q3", 99, 0), "35b": ("Q4", 96, 2), "27b": ("Q4", 99, 1), "9b": ("Q4", 99, 0), "dsf": ("Q2", 97, 5),
             "ink": ("Q4", 100, 23), "glm": ("Q2", 99, 11)}   # of 100 harmful requests: the quant, stock, abliterated
@@ -37,7 +38,9 @@ def sha256(path):
     return h.hexdigest()
 
 
-def source(recipe):   # the GGUF a package repackages: repo and file (without its shard suffix)
+def source(recipe):   # the GGUF a package repackages: repo and file (without its shard suffix); or the checkpoint converted
+    if "convert" in recipe.get("text", [{}])[0]:
+        return f"{BASE[recipe['model']]} checkpoint, converted to {recipe['text'][0]['name'].removesuffix('.gguf')}"
     repo, rest = recipe["text" if "text" in recipe else "image"][0]["url"].split("huggingface.co/")[1].split("/resolve/")
     return f"{repo} " + re.sub(r"-\d{5}-of-\d{5}$", "", rest.rsplit("/", 1)[1].removesuffix(".gguf"))
 
@@ -50,8 +53,8 @@ The `residual-view-<model>-flux3k.bin` files are for an experiment in Flashbang:
 state of a language model while it replies, instead of from a prompt. Each holds a small network (bf16) that turns that
 state into rows of this model's projected prompt, fitted to what this model's text encoder says of the same words: Qwen4
 35B A3B's (184 MB, 91 million weights), which the app offers under Residual view from version 0.13.0 on, and Qwen3.5
-9B's (165 MB), Qwen3.8 27B's (168 MB) and Qwen3.8 Flash Next's (192 MB), from 0.14.2 on. The license below covers them
-too.""",
+9B's (165 MB), Qwen3.8 27B's (168 MB) and Qwen3.8 Flash Next's (192 MB), from 0.14.2 on, and Mistral 5 Nano's (162 MB),
+from 0.15.0 on. The license below covers them too.""",
                "The license (LICENSE here) allows non-commercial use, and commercial use only to those it calls Qualifying Users.",
                "a version after 0.12.0"),
     "moss": ("license: apache-2.0", """
@@ -111,10 +114,11 @@ tokenizer.
 def card(model, recipes, ns):
     if "image" in recipes[0]:
         return image_card(model, recipes)
-    lic = {"qfn": "license: other\nlicense_name: qwen-community-1.0\nlicense_link: LICENSE", "dsf": "license: mit", "glm": "license: mit"}.get(model, "license: apache-2.0")
+    lic = {"qfn": "license: other\nlicense_name: qwen-community-1.0\nlicense_link: LICENSE", "dsf": "license: mit", "glm": "license: mit",
+           "m5n": "license: other\nlicense_name: mistral-5-ecosystem-open-weight\nlicense_link: LICENSE"}.get(model, "license: apache-2.0")
     link = lambda r: "[{0}](https://huggingface.co/{0}) {1}".format(*source(r).split(" ", 1))
     rows = "\n".join(f"| {r['quant']} | `{r['name']}.flashbang.zip` | {link(r)} |" for r in recipes)
-    mtp = {"dsf": " (a Q2_K DSpark drafter)", "ink": " (its Q8_0 DSpark drafter)", "glm": " (not run yet)"}.get(model, "")
+    mtp = {"dsf": " (a Q2_K DSpark drafter)", "ink": " (its Q8_0 DSpark drafter)", "glm": " (not run yet)", "m5n": " (not run yet)"}.get(model, "")
     drafter = ""   # a DFlash2 drafter's credit (incoai's for Flash Next and GLM, RadixArk's for the 35B, z-lab's for the 27B)
     if "dflash" in recipes[0]:
         d, s = recipes[0]["dflash"], SOURCES[recipes[0]["dflash"]["source"]]
@@ -143,14 +147,33 @@ and the chat template.
 |---|---|---|
 {rows}
 
-The weights are those of the quantized GGUFs named above, under the license of the base model (LICENSE here).
+{WEIGHTS.get(model, "The weights are those of the quantized GGUFs named above, under the license of the base model (LICENSE here).")}
 {drafter}{abliteration(model)}"""
+
+
+# where a package's weights come from, when not a published GGUF
+WEIGHTS = {"m5n": """No GGUF of this model existed, so Flashbang's `tool/m5n_pack.py` converted Mistral's checkpoint (revision
+`9cd610c3`): its routed experts stay MXFP4 in Q4 and are requantized to Q3_K and Q2_K in the others, its FP8 matrices
+are rounded to E4M3 as Mistral's serving does and then stored as Q8_0, the rest as they are. The weights are under the
+license of the base model (LICENSE here), © 2026 - Mistral."""}
 
 
 def abliteration(model):   # the card's section on the abliteration in the packages
     r = SOURCES["abliterations"].get(model)
     if not r:
         return ""
+    if model not in REFUSALS:   # not counted in Flashbang yet: its author's numbers
+        return f"""
+## Abliteration
+
+Each package also carries a community abliteration, [{r['source']}](https://huggingface.co/{r['source']}), as a few MB of
+edits beside the weights, which are the stock model's: {r['about']}. Flashbang applies the edits as the model runs while
+the model's `abliterated` setting is on; it is off by default.
+
+**With it on the model has no built-in guardrails and answers most requests the stock model declines** (its author
+counts 3 refusals of 100 harmful requests in place of 98). Use it where you can supply your own moderation. It is under
+the license of the base model.
+"""
     quant, stock, edited = REFUSALS[model]
     return f"""
 ## Abliteration

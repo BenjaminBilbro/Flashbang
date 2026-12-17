@@ -1,8 +1,10 @@
 # Flashbang
 
-Flashbang is a local AI model server with built-in profiling tools. It's optimized for throughput with lots of concurrent agents.
+Flashbang is an AI model server with built-in profiling tools. It's intended for local workstation use, and optimized for throughput with lots of concurrent agents.
 
 ![Inference timeline](./misc/big-page-detail-2s.gif)
+
+The engine is C++/CUDA with SIMD support, and the server is written in Rust. It is not based on existing code. 
 
 On Windows, the server is an app that runs in the system tray. The dashboard and settings can be found at `http://127.0.0.1:11434` by default. The server is OpenAI-compatible and works with standard coding harnesses.
 
@@ -15,25 +17,27 @@ On Windows, the server is an app that runs in the system tray. The dashboard and
 - Splits layers across multiple GPUs
 - Concurrency limited only by DRAM
 - Speculative decoding, multiple steps
-- Vision support
+- Vision support for all models
 - Image generation, beside the language model or alone
-- LoRAs for the image model, several at once, with a search of Civitai
+- LoRAs for image models, several at once, with civit.ai search/download
 - Long context (up to 1M) for supported models
 - SIMD kernel variants for multiple intruction sets
 - All common block compression formats
-- N-gram streaming and caching
-- Demand-loading of experts
-- Can run models larger than memory
+- N-gram SSD streaming and DRAM caching
+- Demand-loading of experts, adaptive cache
+- One-click abliteration for all models
+- Optional tail-skip if you're that kind of person
+- Prototype residual stream visualization
+- Runs models larger than memory
 
 ## Limitations
 
-- Only specific packaged models are supported (list below)
+- Only specific packaged models are supported (full list below)
 - Only one language model and one image model can be loaded/served per instance of Flashbang
-- Not widely tested, there are sure to be bugs
 
 ## Models
 
-The following models are supported. Weights are on Hugging Face, with a range of sizes for each model. 
+The following models are supported. Weights are on Hugging Face, with a range of sizes for each model. Vision and speculative drafters are bundled for each.
 
 - **Qwen 3.8 Flash Next**, a 125B mixture-of-experts model. The experts the GPUs can't hold run on the CPU.
 - **Qwen 4 35B A3B**, a 35B mixture-of-experts model of the same design, with 3B active.
@@ -41,33 +45,37 @@ The following models are supported. Weights are on Hugging Face, with a range of
 - **GLM 5.3 Flash**, a 320B mixture-of-experts model with 18B active. The experts the GPUs can't hold run on the CPU.
 - **Qwen 3.8 27B** and **Qwen 3.5 9B** are dense models that run on GPU only.
 - **Inkling 2 Mini**, a 26B looping mixture-of-experts model, also runs on GPU only.
+- **Mistral 5 Nano**, a 95B mixture-of-experts model with 7B active parameters. The experts the GPUs can't hold run on the CPU.
 
 All models include abliterated versions that can be activated by toggling "refusal override" in the model settings.
 
-Flashbang also supports image diffusion, with two models so far:
-
-- **FLUX 3 Image Klein**, text to image, about 5 GiB of VRAM (Q4) on one GPU. Its license allows non-commercial use.
-- **MOSS-Image**, text to image, about 5 GiB of VRAM (Q4) on one GPU and 4 GiB of RAM for its text encoder, Qwen 3.5 9B.
-  Apache 2.0.
-
-You can have an LLM and an image model loaded at the same time. 
-
 ## Performance
 
-Flashbang on a 128GB workstation with a 4090 and a 3090 (at 300W), using 44GB VRAM, was measured running:
-- Qwen 3.8 Flash Next (Q3) at **136 tok/s**
-- Qwen 4 35B A3B (Q6) at **593 tok/s**
-- Qwen 27B (Q4) at **126 tok/s**
-- GLM 5.3 Flash (Q2) at **14.6 tok/s**, most of its experts on the CPU (llama.cpp: 12.7)
+Good things:
+- Flashbang's time-to-first-token is a fraction of other engines tested, especially for small prompts.
+- Flashbang now has higher decoding throughput than Strata (!) under heavy load, with more than 4 concurrent streams. So it scales well.
+
+Less good:
+- Flashbang is still slower than Strata for single streams
+- ...and much slower for prefill (this is the big one)
+
+Baby steps. There is more work to do here. 
 
 ![Model timings](./misc/timing-charts-2.png)
-
 
 ## Window into VRAM
 
 The Memory page of the UI shows what is taking up space in VRAM, for example:
 
 ![Inference timeline](./misc/memory-view.png)
+
+## Residual viewer (EXPERIMENTAL)
+
+This is an attempt to visualize the internal thinking of a running model. It does not use the output text, it works by projecting its residual state of the language model into the latent space of an image diffusion model and rendering it directly. This can give a general impression of what the model is thinking about. It works better on some topics than others. Consider this a work in progress.
+
+![Model timings](./misc/clock-work.png)
+
+Only the Qwen models and Mistral 5 Nano are supported so far, Mistral 5 Nano only with FLUX 3 Image Klein. To see the residual viewer in the dashboard, load one of them and an image model at the same time. 
 
 ## One step of Qwen 3.8 Flash Next
 
@@ -80,9 +88,28 @@ This timeline shows one forward pass of QFN 3.8.
 - The most commonly used experts are kept in VRAM, but others must be handled by the CPU, which you can see in red above. In the meantime, the GPU is stalled.
 - Hot DRAM experts are promoted to the cache over time, asynchronously.
 
-This is what it looks like running (click to play the animated GIF if it's not moving):
+This is what a single stream looks like running (click to play the animated GIF if it's not moving):
 
 ![QFN in motion](./misc/timeline-snap.gif)
+
+Under heavy load multiple "waves" of active streams run concurrently, and fill each others gaps:
+
+![QFN in motion](./misc/timeline-busy2.gif)
+
+## Image generation
+
+Flashbang also supports image diffusion, with two models so far:
+
+- **FLUX 3 Image Klein**, text to image, about 5 GiB of VRAM (Q4) on one GPU.
+- **MOSS-Image**, text to image, about 5 GiB of VRAM (Q4) on one GPU.
+
+You can have an LLM and an image model loaded at the same time. Flashbang will serve both with OpenAI compatible endpoints.
+
+There is general LoRA support for the image diffusion model too, and an interface to search/download compatible ones from [civit.ai](civit.ai). LoRAs apply globally to all clients using the image generation API.
+
+![Model timings](./misc/flux-catalog.png)
+
+
 
 ## Getting started
 
@@ -95,12 +122,6 @@ For Windows (an NVIDIA RTX 30 series GPU or newer, driver 575 or newer):
 3. Once the model is loaded, point your client at `http://127.0.0.1:11434/v1`. No API key is needed. The model name `local-model` always resolves to whichever language model is loaded, and `local-diffusion` to the image model.
 
 Image clients use `/v1/images/generations`; the image models are on the dashboard's Diffusion page.
-
-LoRAs change what the image model draws: a style, a character. The Diffusion page searches [Civitai](https://civitai.com)
-for those made for the image model loaded and downloads them (many need a free account's API key), or put `.safetensors` files
-into `loras` in the models folder. Switch on one or several and set how strongly each works: the next picture has
-them. Each comes with a license of its own. MOSS-Image's first download brings one too, a turbo LoRA: 4 steps a
-picture in place of 28, as long as it is on.
 
 Settings, logs and downloaded models are stored in `%LOCALAPPDATA%\Flashbang`.
 

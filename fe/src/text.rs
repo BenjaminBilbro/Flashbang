@@ -123,6 +123,50 @@ impl Blocks {
     }
 }
 
+// Mistral 5's control tokens in a chat's text (Detokenizer::decode), as noncharacters its text does not hold: Marks and
+// ToolText read them, so text that spells their names is text
+const M_THINK: char = '\u{fdd0}';
+const M_END: char = '\u{fdd1}';
+const M_CALLS: char = '\u{fdd2}';
+const M_ARGS: char = '\u{fdd3}';
+pub const MISTRAL_MARKS: [(u32, char, &str); 4] =
+    [(34, M_THINK, "[THINK]"), (35, M_END, "[/THINK]"), (9, M_CALLS, "[TOOL_CALLS]"), (32, M_ARGS, "[ARGS]")];
+
+// Mistral 5's turn, [THINK]reasoning[/THINK]answer, by its marks (as vLLM's parser): [THINK] opens the reasoning (again:
+// ignored), [/THINK] ends it (in the answer: ignored), and so does [TOOL_CALLS], which goes on to ToolText with [ARGS];
+// the reasoning's trailing whitespace is dropped
+#[derive(Default)]
+pub struct Marks {
+    pub thinking: bool,
+    space: String, // the reasoning's trailing whitespace, held
+}
+impl Marks {
+    pub fn route(&mut self, text: &str) -> (String, String) {
+        let (mut reasoning, mut content) = (String::new(), String::new());
+        for c in text.chars() {
+            match c {
+                M_THINK => self.thinking = true,
+                M_END | M_CALLS if self.thinking => {
+                    self.thinking = false;
+                    self.space.clear();
+                    if c == M_CALLS {
+                        content.push(c);
+                    }
+                }
+                M_END => {}
+                _ if !self.thinking => content.push(c),
+                M_ARGS => {}
+                c if c.is_whitespace() => self.space.push(c),
+                c => {
+                    reasoning.push_str(&std::mem::take(&mut self.space));
+                    reasoning.push(c);
+                }
+            }
+        }
+        (reasoning, content)
+    }
+}
+
 pub struct Detokenizer {
     tokens: Arc<Tokens>,
     pending: Vec<u32>,
@@ -131,11 +175,13 @@ pub struct Detokenizer {
     after_think: bool,
     pub reasoning: String,
     blocks: Option<Blocks>, // Inkling's, rather than <think>
+    marks: Option<Marks>,   // Mistral's chat: its control tokens decoded as MISTRAL_MARKS
 }
 impl Detokenizer {
     pub fn new(tokens: Arc<Tokens>, thinking: bool) -> Self {
         Self {
             blocks: (tokens.kind == Kind::Inkling).then(Blocks::default),
+            marks: (tokens.kind == Kind::Mistral).then(Marks::default),
             tokens,
             thinking,
             pending: Vec::new(),
@@ -144,7 +190,14 @@ impl Detokenizer {
             reasoning: String::new(),
         }
     }
+    // a completion's: special tokens by name
+    pub fn raw(tokens: Arc<Tokens>) -> Self {
+        Self { marks: None, ..Self::new(tokens, false) }
+    }
     pub fn decode(&mut self, token: u32) -> String {
+        if let Some((_, mark, _)) = MISTRAL_MARKS.iter().find(|(id, _, _)| *id == token).filter(|_| self.marks.is_some()) {
+            return self.flush() + &mark.to_string();
+        }
         self.pending.push(token);
         let text = self.tokens.decode(&self.pending);
         if text.ends_with('\u{fffd}') {
@@ -162,6 +215,10 @@ impl Detokenizer {
         let (reasoning, content) = if let Some(blocks) = &mut self.blocks {
             let routed = blocks.route(text, final_piece);
             self.thinking = blocks.open == INK_THINK;
+            routed
+        } else if let Some(marks) = &mut self.marks {
+            let routed = marks.route(text);
+            self.thinking = marks.thinking;
             routed
         } else if self.thinking {
             self.tail.push_str(text);
@@ -205,7 +262,7 @@ pub struct ToolText {
     pub content: String,
     pub calls: Vec<Value>,
     // DeepSeek's DSML: a <｜DSML｜ calls> block of invokes, each call's arguments streamed as they come;
-    // Inkling's JSON blocks (Blocks::route)
+    // Inkling's JSON blocks (Blocks::route); Mistral's [TOOL_CALLS] calls (in_block: in one)
     kind: Kind,
     in_block: bool,
 }
@@ -491,6 +548,71 @@ impl ToolText {
         Ok((content, calls))
     }
 
+    // Mistral's calls, [TOOL_CALLS]NAME[ARGS]{...} after the answer (if any), each to the next [TOOL_CALLS] or the turn's
+    // end (no end tag), their arguments streamed as they come; whitespace before the calls is dropped. The tags are its
+    // special tokens (Detokenizer's marks), so they are calls with or without tools; a { ends a name without [ARGS]
+    fn push_mistral(&mut self, final_piece: bool) -> Result<(String, Vec<Value>)> {
+        let mut content = String::new();
+        let mut calls = Vec::new();
+        let invalid = || ApiError::model("Model emitted an invalid tool call");
+        loop {
+            if !self.in_block {
+                let Some(start) = self.pending.find(M_CALLS) else {
+                    let text = self.pending.replace(M_ARGS, "");
+                    let hold = if final_piece { 0 } else { text.len() - text.trim_end().len() };
+                    content.push_str(&text[..text.len() - hold]);
+                    self.pending = text[text.len() - hold..].to_owned();
+                    break;
+                };
+                content.push_str(self.pending[..start].replace(M_ARGS, "").trim_end());
+                self.pending.drain(..start + M_CALLS.len_utf8());
+                self.in_block = true;
+            }
+            let end = self.pending.find(M_CALLS);
+            let body = &self.pending[..end.unwrap_or(self.pending.len())];
+            let split = body.find(M_ARGS).map(|at| (at, at + M_ARGS.len_utf8())).or_else(|| body.find('{').map(|at| (at, at)));
+            let done = end.is_some() || final_piece;
+            let Some((at, from)) = split else {
+                if done {
+                    return Err(ApiError::model("Model emitted an incomplete tool call"));
+                }
+                break;
+            };
+            let (name, args) = (body[..at].trim().to_owned(), body[from..].trim().to_owned());
+            if !done {
+                // a known tool's arguments so far, while they are JSON's start (an unknown tool fails once complete)
+                let mut json = serde_json::Deserializer::from_str(&args).into_iter::<Value>();
+                let start = args.starts_with('{')
+                    && match json.next() {
+                        Some(Ok(_)) => json.byte_offset() == args.len(),
+                        Some(Err(e)) => e.is_eof(),
+                        None => false,
+                    };
+                if start && self.tools.iter().any(|t| t["function"]["name"] == name) {
+                    calls.extend(self.emit(&name, &args)?);
+                }
+                break;
+            }
+            if name.is_empty() || !serde_json::from_str::<Value>(&args).is_ok_and(|v| v.is_object()) {
+                return Err(invalid());
+            }
+            calls.extend(self.emit(&name, &args)?);
+            self.calls.push(self.active.take().unwrap());
+            match end {
+                Some(end) => {
+                    self.pending.drain(..end + M_CALLS.len_utf8());
+                }
+                None => {
+                    self.pending.clear();
+                    self.in_block = false;
+                    break;
+                }
+            }
+        }
+        self.content.push_str(&content);
+        Ok((content, calls))
+    }
+
     fn parse(&self, body: &str) -> Result<Value> {
         let invalid = || ApiError::model("Model emitted an invalid tool call");
         let (name, args) = if self.kind == Kind::Glm {
@@ -567,7 +689,8 @@ impl ToolText {
 
     // a failed call's raw text to local/flashbang/engine.log
     pub fn log(&self, error: ApiError) -> ApiError {
-        crate::note(&format!("tool call failed: {}\n{}\n(end of tool call)", error.message, self.pending));
+        let text = MISTRAL_MARKS.iter().fold(self.pending.clone(), |text, (_, mark, name)| text.replace(*mark, name));
+        crate::note(&format!("tool call failed: {}\n{}\n(end of tool call)", error.message, text));
         error
     }
 
@@ -578,6 +701,7 @@ impl ToolText {
         match self.kind {
             Kind::DeepSeek => return self.push_dsml(final_piece),
             Kind::Inkling => return self.push_inkling(final_piece),
+            Kind::Mistral => return self.push_mistral(final_piece),
             Kind::Qwen | Kind::Qwen4 | Kind::Glm => {}
         }
         let mut content = String::new();

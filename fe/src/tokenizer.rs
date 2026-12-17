@@ -15,7 +15,7 @@ pub struct Tokens {
     // tokens that end inside a character (alone they decode to U+FFFD), ascending: a reasoning budget waits past them
     pub partial: Vec<u32>,
     // its chat format (Qwen's <think> and <tool_call> blocks, Qwen4's compact ones, DeepSeek's DSML tool calls,
-    // Inkling's message blocks, GLM's <arg_key> tool calls) and image plan
+    // Inkling's message blocks, GLM's <arg_key> tool calls, Mistral's special tokens) and image plan
     pub kind: crate::vision::Kind,
 }
 
@@ -87,6 +87,8 @@ impl Tokens {
             crate::vision::Kind::Inkling
         } else if template.contains("<arg_key>") {
             crate::vision::Kind::Glm
+        } else if template.contains("[MODEL_SETTINGS]") {
+            crate::vision::Kind::Mistral
         } else if env.get_template("chat")?.render(off).is_ok_and(|p| p.ends_with("<think></think>")) {
             crate::vision::Kind::Qwen4
         } else {
@@ -107,7 +109,7 @@ impl Tokens {
     }
 
     // the prompt opens the model's reasoning: its generation prompt ends "<think>\n" (Qwen) or "<think>" (Qwen4, DeepSeek,
-    // GLM)
+    // GLM); Mistral's never does (the model opens [THINK] itself)
     pub fn opens_thinking(prompt: &str) -> bool {
         prompt.ends_with("<think>\n") || prompt.ends_with("<think>")
     }
@@ -128,7 +130,8 @@ impl Tokens {
             .tokenizer
             .token_to_id("<|im_start|>")
             .or_else(|| self.tokenizer.token_to_id("<｜User｜>"))
-            .or_else(|| self.tokenizer.token_to_id("<|assistant|>").filter(|_| self.kind == crate::vision::Kind::Glm));
+            .or_else(|| self.tokenizer.token_to_id("<|assistant|>").filter(|_| self.kind == crate::vision::Kind::Glm))
+            .or_else(|| self.tokenizer.token_to_id("[INST]").filter(|_| self.kind == crate::vision::Kind::Mistral));
         match ids.iter().rposition(|id| Some(*id) == start) {
             Some(n) if n >= 256 => vec![n as u32, ids.len() as u32],
             _ => Vec::new(),

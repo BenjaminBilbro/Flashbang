@@ -165,20 +165,23 @@ struct Config {
             "TUNING.md)");
         add("mtp_streams", "0", "drain", "Model and server", "int", "",
             "drafts only while at most this many streams run (QFN's and DeepSeek's drafts pay at light load; under load their GPUs are "
-            "better used without), and that many slots keep what undoes a rejected draft: QFN's a second state buffer, a dense "
-            "model's a log of its drafts (DSF: every slot may draft; 0: auto: 8, a dense model and Inkling 64, every load, GLM 1)");
+            "better used without), and that many slots keep what undoes a rejected draft: QFN's and Mistral 5 Nano's a second state "
+            "buffer, a dense model's a log of its drafts (DSF: every slot may draft; 0: auto: 8, a dense model and Inkling 64, every "
+            "load, GLM 1, Mistral 5 Nano 2)");
         add("mtp_depth", "0", "restart", "Model and server", "int", "",
-            "MTP drafts a step at most (QFN and the dense models, with a draft vocabulary; up to 4): the MTP layer runs again on its "
-            "own output for each further draft, which runs while the draft head is at least mtp_min_p sure of it; a QFN chain "
-            "slot (mtp_chain_streams) keeps a state buffer more per draft, a dense model's drafting slot 4 MiB (the 27B); the draft "
-            "vocabulary's embeddings take 545 MiB on the last GPU for QFN, 1 GiB of RAM for the 27B. With dflash: the DFlash2 drafts a "
-            "step verifies at most (up to 7). 0: auto, MTP 1, 3 with the 27B and, from 14 GB of VRAM on, with a 35B package "
+            "MTP drafts a step at most (QFN and the dense models with a draft vocabulary, Mistral 5 Nano; up to 4): the MTP layer "
+            "runs again on its own output for each further draft, which runs while the draft head is at least mtp_min_p sure of "
+            "it; a QFN or Mistral 5 Nano chain slot (mtp_chain_streams) keeps a state buffer more per draft, a dense model's "
+            "drafting slot 4 MiB (the 27B); the draft vocabulary's embeddings take 545 MiB on the last GPU for QFN, 1 GiB of RAM "
+            "for the 27B, Mistral 5 Nano's whole vocabulary 0.8 GiB of RAM. With dflash: the DFlash2 drafts a step verifies at "
+            "most (up to 7). 0: auto, MTP 1, 3 with the 27B and Mistral 5 Nano and, from 14 GB of VRAM on, with a 35B package "
             "that has Qwen's MTP layer of December 7, DFlash2 7");
         add("mtp_chain_streams", "0", "drain", "Model and server", "int", "",
             "verify more than a stream's first draft (chained MTP drafts with mtp_depth above 1, DFlash2's, copied ones) only "
-            "while at most this many streams run, and with QFN only in the first this many slots, which keep a state buffer per "
-            "draft (the other drafting slots two); otherwise a step verifies a stream's first draft alone (the extra rows pay at "
-            "light load; 0: auto: QFN 2 with dflash, 4 with mtp_depth set above 1, else 1; a dense model 8, with dflash 16)");
+            "while at most this many streams run, and with QFN and Mistral 5 Nano only in the first this many slots, which keep a "
+            "state buffer per draft (the other drafting slots two); otherwise a step verifies a stream's first draft alone (the "
+            "extra rows pay at light load; 0: auto: QFN 2 with dflash, 4 with mtp_depth set above 1, else 1; Mistral 5 Nano 2; a "
+            "dense model 8, with dflash 16)");
         add("mtp_min_p", "0", "restart", "Model and server", "str", "",
             "the draft head's probability a chained MTP draft needs to run (mtp_depth above 1); DSF, Inkling and dflash: the "
             "chance that a draft and every one before it stand, for it to run (DeepSeek's by DSpark's confidence head, Inkling's "

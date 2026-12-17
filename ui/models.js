@@ -16,6 +16,7 @@ const ABOUT = {   // a model's tagline and its description
   flux3k: ["9B image model", "Draws pictures from a prompt of up to about 700 words, in 4 to 16 steps: for the images API, and for the language model on the Chat page when both are loaded. It takes about 5 GiB of VRAM (Q4) from one GPU."],
   moss: ["5B image model · 9B text encoder", "Draws pictures from a prompt of up to about 750 words, in 4 steps with the turbo LoRA the app downloads with it (about 2.4 s for 1024 x 1024 on an RTX 4090; 28 with guidance without it): for the images API, and for the language model on the Chat page when both are loaded. Its text encoder is Qwen 3.5 9B, so beside the 9B it paints that model's state in Residual view as it is. It takes about 5 GiB of VRAM (Q4) from one GPU, and its text encoder 4 GiB of RAM."],
   glm: ["320B MoE · 18B active", "320B hybrid MoE, 18B active per token. Experts that miss VRAM run on the CPU from RAM, so RAM plus VRAM sets its speed."],
+  m5n: ["95B MoE · 7B active", "95B hybrid MoE, 7B active per token. Experts that miss VRAM run on the CPU from RAM, so RAM plus VRAM sets its speed."],
 };
 
 const el = (tag, text, cls) => {

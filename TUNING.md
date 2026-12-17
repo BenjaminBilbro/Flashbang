@@ -65,7 +65,7 @@ tool\checks.bat                                    unit checks (C++, CUDA, JS); 
   else the 9B's 4096). Both with the LoRAs of `--image-loras`. The rows the maps are fitted on: `FB_DFLASH_DUMP=<file>`
   (the taps, RUNTIME.md 8) and, of a dense model, `FB_MIND_DUMP=<file>`, which appends every row of its last layer
   before the norm (int32 position, token and slot, then the f32 row) as it runs, e.g. over a file of prompts in `--mode
-  bench`.
+  bench`; of Mistral 5 Nano the same, each row its head's read before the norm.
 - **Accuracy experiments**: formats are settings, e.g. `--mode test --kv-format e4m3` or `--state-format f16`.
 - **API**: with a live front end, `python tool/check_chat.py` (OpenAI SDK: sampling, stops, usage, reasoning, a
   streamed tool loop). `python tool/check_session.py --model qfn --out <new folder> --expect-reuse` starts a front
@@ -240,6 +240,20 @@ python tool\load.py --n 16                                        the same throu
   with the automatic sizes 5 slots fit). QFN Q3 on both the same way (`waves 2`, its split and limits pinned, the 3090 at
   280 W), tok/s in all at 1 / 2 / 4 / 8 / 16 / 32 streams: depth 1 93 / 144 / 221 / 303 / 346 / 386, depth 3 119 / 168 /
   246 / 301 / 327 / 360 (its draft embeddings cost resident experts).
+  Mistral 5 Nano Q2 on a 4090 + 3090 (`bench --gen 256 --preload wait` over the short goldens, greedy, `--split 23`,
+  every expert resident), tok/s in all at 1 / 2 / 3 / 4 streams:
+
+  | drafts | 1 | 2 | 3 | 4 |
+  |---|---|---|---|---|
+  | none (`mtp 0`) | 92 | 175 | 237 | 305 |
+  | `mtp_depth 1` | 124 - 126 (73% kept) | 175 | | 282 |
+  | `mtp_depth 2` | 126 | 181 | | 292 |
+  | `mtp_depth 3` | 134 - 137 (66% kept) | 188 | 221 | 294 |
+
+  (`mtp_streams` 3 or 4 where it drafts at 3 or 4 streams.) Two waves keep both GPUs busy from 2 streams on, and a verify
+  row reads its own 10 experts a block, so the auto `mtp_streams` is 2 (3 and 4 streams then run as without drafts) and
+  the depth 3. `mtp_min_p` moved one stream's 256 tokens more through the text the drafts' rounding changes than through
+  the chain (0.3 125, 0.5 134 - 137, 0.7 147, 0.8 127, 0.9 126; two streams 0.5 188, 0.7 187): it stays 0.5.
   `mtp_q8` / `mtp_head_q4` cut the MTP pass about a fifth (0.72 -> 0.57 ms on a 3090, one row) without changing the
   output; the Q4_0 head may draft slightly worse.
 - **Dense GEMM** (the 27B, the 9B; `rt/dense.h` `gemm`): `k_few` up to 64 rows (`cu_few`: from 1 row for q4_K and q6_K,

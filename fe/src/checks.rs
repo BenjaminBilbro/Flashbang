@@ -536,6 +536,219 @@ fn glm_template_round_trip() {
     }
 }
 
+// text as Mistral's Detokenizer decodes it: its control tokens' names as their marks
+fn mistral_marked(text: &str) -> String {
+    text::MISTRAL_MARKS.iter().fold(text.to_owned(), |t, (_, mark, name)| t.replace(name, &mark.to_string()))
+}
+
+// Mistral's turn through Marks::route and ToolText as the chat handler runs them: the reasoning, the parser, the streamed
+// tool-call deltas
+fn mistral_turn(chunks: &[&str], tools: &Value, truncated: bool) -> api::Result<(String, text::ToolText, Vec<Value>)> {
+    let mut marks = text::Marks::default();
+    let mut parser = text::ToolText::new(tools.as_array().unwrap().clone(), vision::Kind::Mistral);
+    let (mut reasoning, mut deltas) = (String::new(), Vec::new());
+    for chunk in chunks {
+        let (r, content) = marks.route(chunk);
+        reasoning += &r;
+        deltas.extend(parser.push(&content, false)?.1);
+    }
+    deltas.extend(parser.finish("", truncated)?.1);
+    Ok((reasoning, parser, deltas))
+}
+
+#[test]
+fn mistral_turns_across_every_boundary() {
+    let tools = json!([{"type":"function","function":{"name":"get_weather","parameters":{"properties":{"city":{"type":"string"},"days":{"type":"integer"}}}}}]);
+    let turn = mistral_marked("[THINK]Paris, two days.\n[/THINK]Checking <b>now</b>.\n\n[TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\", \"days\": 2}[TOOL_CALLS] get_weather [ARGS] {\"city\": \"Lyon\", \"days\": 1}\n");
+    for split in turn.char_indices().map(|(i, _)| i) {
+        let (reasoning, parser, _) = mistral_turn(&[&turn[..split], &turn[split..]], &tools, false).unwrap();
+        assert_eq!((reasoning.as_str(), parser.content.as_str()), ("Paris, two days.", "Checking <b>now</b>."));
+        let calls = parser.calls.iter().map(|c| [&c["function"]["name"], &c["function"]["arguments"]]).collect::<Vec<_>>();
+        assert_eq!(calls, [[&json!("get_weather"), &json!(r#"{"city": "Paris", "days": 2}"#)], [&json!("get_weather"), &json!(r#"{"city": "Lyon", "days": 1}"#)]]);
+    }
+    // an answer alone, with or without tools; the names typed as text are text; a repeated [THINK] and a stray [/THINK]
+    // are ignored, and [ARGS] outside a call
+    for tools in [json!([]), tools.clone()] {
+        let (reasoning, parser, _) = mistral_turn(&[&mistral_marked("[THINK]Hmm. [/THINK]Paris.")], &tools, false).unwrap();
+        assert_eq!((reasoning.as_str(), parser.content.as_str()), ("Hmm.", "Paris."));
+    }
+    let typed = "Write [THINK] and [TOOL_CALLS]x[ARGS]{} as text.";
+    let (reasoning, parser, _) = mistral_turn(&[typed], &tools, false).unwrap();
+    assert_eq!((reasoning.as_str(), parser.content.as_str(), parser.calls.len()), ("", typed, 0));
+    let (reasoning, parser, _) = mistral_turn(&[&mistral_marked("[THINK]a[THINK] b[/THINK]c[/THINK]d[ARGS]")], &tools, false).unwrap();
+    assert_eq!((reasoning.as_str(), parser.content.as_str()), ("a b", "cd"));
+    // [TOOL_CALLS] ends the reasoning; a { ends a name without [ARGS]
+    let (reasoning, parser, _) = mistral_turn(&[&mistral_marked("[THINK]Plan.[TOOL_CALLS]get_weather{\"city\":\"Paris\"}")], &tools, false).unwrap();
+    assert_eq!((reasoning.as_str(), parser.content.as_str()), ("Plan.", ""));
+    assert_eq!(parser.calls[0]["function"]["arguments"], r#"{"city":"Paris"}"#);
+    // cut by the output limit: in its reasoning, in a call (finish_reason length) or not (an error)
+    let (reasoning, parser, _) = mistral_turn(&[&mistral_marked("[THINK]Hmm, ")], &tools, true).unwrap();
+    assert_eq!((reasoning.as_str(), parser.content.as_str()), ("Hmm,", ""));
+    let cut = mistral_marked("[TOOL_CALLS]get_weather[ARGS]{\"city\": \"Par");
+    let (_, parser, _) = mistral_turn(&[&cut], &tools, true).unwrap();
+    assert_eq!(parser.calls[0]["function"]["arguments"], r#"{"city": "Par"#);
+    assert!(mistral_turn(&[&cut], &tools, false).is_err());
+    assert!(mistral_turn(&[&mistral_marked("[TOOL_CALLS]get_weather")], &tools, false).is_err());
+    // an unknown tool fails, also without tools: its tags are special tokens; arguments that are not an object fail
+    let call = mistral_marked("[TOOL_CALLS]get_time[ARGS]{}");
+    assert_eq!(mistral_turn(&[&call], &tools, false).err().unwrap().message, "Model emitted an unknown tool: get_time");
+    assert!(mistral_turn(&[&call], &json!([]), false).is_err());
+    assert!(mistral_turn(&[&mistral_marked("[TOOL_CALLS]get_weather[ARGS][1]")], &tools, false).is_err());
+}
+
+#[test]
+fn mistral_streamed_arguments() {
+    let tools = json!([{"type":"function","function":{"name":"write","parameters":{"properties":{"path":{"type":"string"},"content":{"type":"string"},"mode":{"type":"integer"}}}}}]);
+    let args = json!({"content":"<html>\n日本語 🛠️ \"q\" \\p [ARGS] { [TOOL_CALLS]</html>\n","mode":420,"path":"a.html"});
+    let [think, end, calls, at] = text::MISTRAL_MARKS.map(|(_, mark, _)| mark);
+    let call = format!("{calls}write{at}{args}");
+    let input = format!("{think}Two files.{end}Writing.{call}{call}");
+    let chars = input.chars().collect::<Vec<_>>();
+    for size in [1, 2, 7, 31, chars.len()] {
+        let chunks = chars.chunks(size).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>();
+        let (reasoning, parser, deltas) = mistral_turn(&chunks.iter().map(String::as_str).collect::<Vec<_>>(), &tools, false).unwrap();
+        let mut calls = Vec::<Value>::new();
+        let mut pieces = vec![0; 2];
+        for mut delta in deltas {
+            let index = delta["index"].as_u64().unwrap() as usize;
+            pieces[index] += 1;
+            if index == calls.len() {
+                delta.as_object_mut().unwrap().remove("index");
+                calls.push(delta);
+            } else {
+                assert!(delta.get("id").is_none());
+                let combined = calls[index]["function"]["arguments"].as_str().unwrap().to_owned()
+                    + delta["function"]["arguments"].as_str().unwrap();
+                calls[index]["function"]["arguments"] = json!(combined);
+            }
+        }
+        assert_eq!(calls, parser.calls);
+        assert_eq!((reasoning.as_str(), parser.content.as_str()), ("Two files.", "Writing."));
+        for call in &calls {
+            assert_eq!(serde_json::from_str::<Value>(call["function"]["arguments"].as_str().unwrap()).unwrap(), args);
+        }
+        if size == 1 {
+            assert!(pieces.iter().all(|n| *n > 10), "{pieces:?}");
+        }
+    }
+}
+
+// Mistral 5's template (installed packages, or M5N_TEMPLATE_DIR: a folder with its tokenizer.json, generation_config.json
+// and chat_template.jinja): its kind and tokens, the spec's prompts (C6 A, B), every effort the API takes as its low, high
+// or max, system messages where they stand, an image's one pad, tool results in their calls' order (as
+// vision::mistral_order), the cache point, and its turn read back token by token through the marks, also one its budget
+// closed
+#[test]
+fn mistral_template_round_trip() {
+    let mut paths = std::fs::read_dir(crate::paths::default_models())
+        .map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect::<Vec<_>>())
+        .unwrap_or_default();
+    paths.retain(|p| p.to_string_lossy().ends_with(".flashbang.zip"));
+    let dir = std::env::var_os("M5N_TEMPLATE_DIR").map(|d| std::path::PathBuf::from(d).join("x.manifest.txt"));
+    paths.extend(dir.clone());
+    for path in paths {
+        let tokens = std::sync::Arc::new(tokenizer::Tokens::load(&path).unwrap());
+        assert!(tokens.kind == vision::Kind::Mistral || Some(&path) != dir.as_ref());
+        if tokens.kind != vision::Kind::Mistral {
+            continue;
+        }
+        let id = |t| tokens.tokenizer.token_to_id(t).unwrap();
+        assert_eq!(["<s>", "</s>", "[INST]", "[IMG]", "[IMG_BREAK]", "[IMG_END]"].map(id), [1, 2, 3, vision::MISTRAL_IMAGE, 12, 13]);
+        for (n, _, name) in text::MISTRAL_MARKS {
+            assert_eq!(id(name), n);
+        }
+        assert_eq!(tokens.eos.iter().copied().collect::<Vec<_>>(), [2]);
+        let chat = |req: Value| {
+            let options = api::chat_options(&req, tokens.kind).unwrap();
+            tokens.render(options.messages, options.template).unwrap()
+        };
+        let a = chat(json!({"messages":[{"role":"system","content":"You are a helpful assistant."},{"role":"user","content":"Hello!"}]}));
+        assert_eq!(tokens.encode(&a).unwrap(), [1, 17, 8683, 1907, 1263, 30469, 23605, 1046, 18, 36, 3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, 34037, 23665, 37, 3, 21424, 1033, 4]);
+        let b = chat(json!({"messages":[{"role":"user","content":"Hello!"}],"reasoning_effort":"max"}));
+        assert_eq!(tokens.encode(&b).unwrap(), [1, 36, 3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, 5332, 23665, 37, 3, 21424, 1033, 4]);
+        let user = json!({"role":"user","content":"Weather in Paris?"});
+        for effort in [None, Some("none"), Some("minimal"), Some("low"), Some("medium"), Some("high"), Some("xhigh"), Some("max")] {
+            for thinking in [None, Some(true), Some(false)] {
+                let mut req = json!({"messages":[user]});
+                if let Some(e) = effort {
+                    req["reasoning_effort"] = json!(e);
+                }
+                if let Some(t) = thinking {
+                    req["enable_thinking"] = json!(t);
+                }
+                let level = match effort {
+                    None if thinking == Some(false) => "low",
+                    None | Some("medium" | "high") => "high",
+                    Some("xhigh" | "max") => "max",
+                    Some(_) => "low",
+                };
+                let prompt = chat(req);
+                assert_eq!(prompt, format!("<s>[MODEL_SETTINGS]{{\"reasoning_effort\": \"{level}\"}}[/MODEL_SETTINGS][INST]Weather in Paris?[/INST]"));
+                assert!(!tokenizer::Tokens::opens_thinking(&prompt));
+            }
+        }
+        let prompt = chat(json!({"messages":[{"role":"system","content":"A."},user,{"role":"developer","content":"B."},{"role":"user","content":"v"}]}));
+        assert!(prompt.starts_with("<s>[SYSTEM_PROMPT]A.[/SYSTEM_PROMPT][MODEL_SETTINGS]"), "{prompt}");
+        assert!(prompt.ends_with("[/INST][SYSTEM_PROMPT]B.[/SYSTEM_PROMPT][INST]v[/INST]"), "{prompt}");
+        // an image is one pad (expanded by the chat handler to its block); the Chat page's images come first
+        let picture = json!({"role":"user","content":[{"type":"image_url","image_url":{"url":"data:,"}},{"type":"text","text":"What is it?"}]});
+        let ids = tokens.encode(&chat(json!({"messages":[picture]}))).unwrap();
+        let at = ids.iter().position(|&n| n == vision::MISTRAL_IMAGE).unwrap();
+        assert_eq!((ids[at - 1], ids.iter().filter(|&&n| n == vision::MISTRAL_IMAGE).count()), (id("[INST]"), 1));
+        // tool results in their calls' order, as pictures() takes their images
+        let tools = json!([{"type":"function","function":{"name":"get_weather","parameters":{"properties":{"city":{"type":"string"},"days":{"type":"integer"}}}}}]);
+        let call = |id: &str, city: &str| json!({"id":id,"type":"function","function":{"name":"get_weather","arguments":{"city":city,"days":2}}});
+        let looped = json!([user, {"role":"assistant","content":"","tool_calls":[call("a", "Paris"), call("b", "Lyon")]},
+                            {"role":"tool","tool_call_id":"b","content":"2"}, {"role":"tool","tool_call_id":"a","content":"1"}]);
+        let prompt = chat(json!({"messages":looped,"tools":tools}));
+        assert!(prompt.ends_with("[TOOL_RESULTS]1[/TOOL_RESULTS][TOOL_RESULTS]2[/TOOL_RESULTS]"), "{prompt}");
+        let mut order = looped.as_array().unwrap().iter().collect::<Vec<_>>();
+        vision::mistral_order(&mut order);
+        assert_eq!([&order[2]["content"], &order[3]["content"]], ["1", "2"]);
+        // the cache point: the last user message's [INST] (one near the start is none: the engine keeps the prompt's end)
+        let long = json!({"role":"user","content":"Remember this. ".repeat(300)});
+        assert!(tokens.chat_keeps(&tokens.encode(&chat(json!({"messages":[long]}))).unwrap()).is_empty());
+        let ids = tokens.encode(&chat(json!({"messages":[long, {"role":"assistant","content":"Yes."}, user]}))).unwrap();
+        let keep = tokens.chat_keeps(&ids);
+        assert_eq!(keep[1] as usize, ids.len());
+        assert_eq!(ids[keep[0] as usize..], tokens.encode("[INST]Weather in Paris?[/INST]").unwrap());
+        // a turn as the template writes it (an answer before the calls, or none), and one its budget closed, read back
+        // token by token
+        let options = json!({"tools":tools,"add_generation_prompt":false}).as_object().unwrap().clone();
+        let prompt = tokens.render(json!([user]), json!({"tools":tools}).as_object().unwrap().clone()).unwrap();
+        let close = api::thinking_close(true, tokens.kind);
+        let closed = format!("[THINK]Hmm.{close}Checking.");
+        for content in ["Checking.", ""] {
+            let turn = json!({"role":"assistant","reasoning_content":"Paris.","content":content,"tool_calls":[call("call_1", "Paris"), call("call_2", "Lyon")]});
+            let history = tokens.render(json!([user, turn]), options.clone()).unwrap();
+            let reply = history.strip_prefix(&prompt).unwrap().strip_suffix("</s>").unwrap().to_owned();
+            assert_eq!(&reply[..reply.find("[TOOL_CALLS]").unwrap()], format!("[THINK]Paris.[/THINK]{content}"));
+            for (text, reasoning) in [(reply.as_str(), "Paris."), (closed.as_str(), &closed[7..closed.find("[/THINK]").unwrap()])] {
+                let mut detok = text::Detokenizer::new(tokens.clone(), false);
+                let mut parser = text::ToolText::new(tools.as_array().unwrap().clone(), tokens.kind);
+                for token in tokens.encode(text).unwrap() {
+                    let piece = detok.decode(token);
+                    let (_, c) = detok.route(&piece, false);
+                    parser.push(&c, false).unwrap();
+                }
+                let piece = detok.flush();
+                let (_, c) = detok.route(&piece, true);
+                parser.finish(&c, false).unwrap();
+                assert_eq!(detok.reasoning, reasoning);
+                assert_eq!(parser.content, if text == reply { content } else { "Checking." });
+                assert_eq!(parser.calls.len(), if text == reply { 2 } else { 0 });
+                for (call, city) in parser.calls.iter().zip(["Paris", "Lyon"]) {
+                    let args = serde_json::from_str::<Value>(call["function"]["arguments"].as_str().unwrap()).unwrap();
+                    assert_eq!(args, json!({"city":city,"days":2}));
+                }
+            }
+        }
+        assert_eq!(tokens.encode(&close).unwrap().last(), Some(&id("[/THINK]")));
+        // a completion's text keeps the names
+        assert_eq!(text::Detokenizer::raw(tokens.clone()).decode(id("[THINK]")), "[THINK]");
+    }
+}
+
 #[test]
 fn streamed_tool_arguments_and_indices() {
     let tools = json!([{"type":"function","function":{"name":"write","parameters":{"properties":{
@@ -652,6 +865,13 @@ fn chat_cache_survives_omitted_reasoning() {
                 )
                 .unwrap();
             let keep = tokens.chat_keeps(&first);
+            if tokens.kind == vision::Kind::Mistral {
+                // its cache point is the last user message's [INST], here near the start: none, and the engine keeps
+                // the prompt's end, which the next prompt starts with
+                assert!(keep.is_empty());
+                assert_eq!(first[..], next[..first.len()]);
+                continue;
+            }
             assert_eq!(keep.len(), 2);
             assert_eq!(keep[1] as usize, first.len());
             let n = keep[0] as usize;

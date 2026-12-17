@@ -6,6 +6,22 @@ settings, packages or the engine protocol.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-17
+
+### Added
+
+- **Mistral 5 Nano**, Mistral's 95B mixture-of-experts model with 7B active (its NemoChonk-Nano-95B-A7B preview
+  checkpoint): Q2, Q3 and Q4 packages (40, 49 and 59 GB), converted from Mistral's checkpoint, the Q4's experts
+  Mistral's own MXFP4. The experts the GPUs can't hold run on the CPU. It sees images (its Pixtral encoder, in the
+  packages), calls tools, and takes reasoning effort low, high (its default) or max. Speculative drafting with its own
+  MTP layer is off by default (Drafting, in the model's settings): it speeds up one or two streams and costs VRAM that
+  would hold experts. On an RTX 4090 and an RTX 3090, with all of the Q2's experts in VRAM, one stream runs at 135
+  tokens a second with it and 92 without; on one RTX 3090, 85 and 80 (Q4: 78 and 68). Refusal override applies
+  OpenUncensored's abliteration (its author counts 3 refusals of 100 harmful requests in place of 98). Residual view
+  paints it beside FLUX 3 Image Klein (a 162 MB projection, a download from its section of the status panel), more
+  loosely than the Qwen models; not yet beside MOSS-Image. Not yet: code completion (its fill-in-the-middle format is
+  not known to be trained).
+
 ## [0.14.3] - 2026-12-16
 
 ### Changed

@@ -71,7 +71,7 @@ const GIB: u64 = 1 << 30;
 
 // an MoE's experts that miss VRAM run from RAM; a dense model's weights must fit in VRAM
 fn moe(key: &str) -> bool {
-    key.starts_with("qfn-") || key.starts_with("dsf-") || key.starts_with("35b-") || key.starts_with("glm-")
+    key.starts_with("qfn-") || key.starts_with("dsf-") || key.starts_with("35b-") || key.starts_with("glm-") || key.starts_with("m5n-")
 }
 
 // A package runs at full speed here: an MoE's weights in RAM and VRAM with room for the system, a dense model's in

@@ -1592,6 +1592,177 @@
         "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "size": 11358
       }
+    },
+    "m5n-q2": {
+      "model": "m5n",
+      "quant": "Q2",
+      "name": "Mistral-5-Nano-Q2",
+      "text": [
+        {
+          "name": "Mistral-5-Nano-Q2_K.gguf",
+          "convert": "q2_K",
+          "size": 35070638816,
+          "sha256": "009ef25f31c61eeec021a6ce5f17ba5ee87bff9aeefbe916f1e91ca175b62819"
+        }
+      ],
+      "vision": [
+        {
+          "name": "Mistral-5-Nano-vision-F16.gguf",
+          "convert": "vision",
+          "size": 3339526944,
+          "sha256": "c1fff7987a133d2fb38d1cd8ecbda3036b23cd74b43db33c263a824c02e95815"
+        }
+      ],
+      "mtp": {
+        "name": "Mistral-5-Nano-MTP-MXFP4.gguf",
+        "convert": "mtp",
+        "size": 1800027968,
+        "sha256": "0ed853598b3ef0a24a02d77b0dff8401a9063e219bba566638b8f22b11ef2094"
+      },
+      "assets": [
+        {
+          "name": "tokenizer.json",
+          "convert": "tokenizer",
+          "size": 17085747,
+          "sha256": "be7f30537c0220357e5bdaa7f008a6b544f37accf836e3b4c786bd6ca1e82b25"
+        },
+        {
+          "name": "chat_template.jinja",
+          "text": "{#- Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): mistral-common v15's prompt (InstructRequestNormalizerV15 and\n    InstructTokenizerV15) as text, the special tokens by name; the tokenizer turns the names into their ids.\n    Same-role user and assistant messages merge (text from different messages joined by a blank line, within one\n    message by nothing); every system message is its own block where it stands; tool results follow the order of\n    the calls; tools and model settings come before the first user message. An image is one [IMG]: the front end\n    expands it to its grid, ([IMG] x w [IMG_BREAK]) x h with the last [IMG_BREAK] an [IMG_END].\n    reasoning_effort: low, high or max (default high); none and minimal are low, medium high, xhigh max; without\n    one, enable_thinking false is low (the model has no thinking off). Nothing is prefilled: the model opens\n    [THINK] itself. Inputs mistral-common rejects are rendered rather than refused where that is harmless. #}\n{%- set efforts = {'none': 'low', 'minimal': 'low', 'low': 'low', 'medium': 'high', 'high': 'high', 'xhigh': 'max', 'max': 'max'} %}\n{%- set st = namespace(effort='high', tools='', first_user=true, call_ids=[], groups=[], msgs=[], role=none) %}\n{%- if reasoning_effort is defined and reasoning_effort is not none %}\n    {%- if reasoning_effort is not string or reasoning_effort not in efforts %}\n        {{- raise_exception('reasoning_effort must be low, high or max') }}\n    {%- endif %}\n    {%- set st.effort = efforts[reasoning_effort] %}\n{%- elif enable_thinking is defined and enable_thinking is not none and not enable_thinking %}\n    {%- set st.effort = 'low' %}\n{%- endif %}\n\n{#- the tools as mistral-common dumps them: type, then the function's name, description and parameters #}\n{%- if tools is defined and tools %}\n    {%- set ts = namespace(list=[]) %}\n    {%- for tool in tools %}\n        {%- set f = tool.function if tool.function is defined else tool %}\n        {%- set ts.list = ts.list + [{'type': 'function', 'function': {'name': f.name,\n            'description': f.description if f.description is defined and f.description is not none else '',\n            'parameters': f.parameters if f.parameters is defined and f.parameters is not none else {}}}] %}\n    {%- endfor %}\n    {%- set st.tools = '[AVAILABLE_TOOLS]' ~ (ts.list | tojson) ~ '[/AVAILABLE_TOOLS]' %}\n{%- endif %}\n\n{#- a group of messages' content as mistral-common aggregates it, rendered: text runs joined ('\\n\\n' between\n    messages), a single trailing image after text moved first; an assistant's reasoning a leading [THINK] block #}\n{%- macro render(msgs, role, prefix) %}\n    {%- set a = namespace(chunks=[], cur='', sep=false, images=0, others=0) %}\n    {%- for m in msgs %}\n        {%- set parts = m.content if m.content is defined and m.content is not none else '' %}\n        {%- set parts = [parts] if parts is string else parts %}\n        {%- set r = m.reasoning_content if m.reasoning_content is defined and m.reasoning_content is not none\n            else (m.reasoning if m.reasoning is defined and m.reasoning is not none else '') %}\n        {%- if role == 'assistant' and r %}\n            {%- set parts = [{'type': 'thinking', 'thinking': r}] + parts | list %}\n        {%- endif %}\n        {%- set a.sep = a.cur != '' %}\n        {%- for p in parts %}\n            {%- if p is string or p.type is not defined or p.type in ['text', 'input_text'] %}\n                {%- set t = p if p is string else (p.text if p.text is defined and p.text is not none else '') %}\n                {%- if t %}\n                    {%- set a.cur = a.cur ~ ('\\n\\n' if a.sep and a.cur != '' else '') ~ t %}\n                    {%- set a.sep = false %}\n                {%- endif %}\n            {%- else %}\n                {%- if p.type == 'thinking' %}\n                    {%- if role != 'assistant' %}\n                        {{- raise_exception('Thinking is only supported in assistant messages') }}\n                    {%- endif %}\n                    {%- set c = {'k': 'think', 'v': p.thinking, 'closed': p.closed if p.closed is defined and p.closed is not none else true} %}\n                {%- elif p.type in ['image', 'image_url', 'input_image'] or 'image_url' in p or 'image' in p %}\n                    {%- if role not in ['user', 'tool'] %}\n                        {{- raise_exception('Images are only supported in user and tool messages') }}\n                    {%- endif %}\n                    {%- set c = {'k': 'image'} %}\n                    {%- set a.images = a.images + 1 %}\n                {%- else %}\n                    {{- raise_exception('Unsupported content part: ' ~ p.type) }}\n                {%- endif %}\n                {%- if a.cur != '' %}\n                    {%- set a.chunks = a.chunks + [{'k': 'text', 'v': a.cur}] %}\n                    {%- set a.cur = '' %}\n                {%- endif %}\n                {%- set a.chunks = a.chunks + [c] %}\n                {%- set a.others = a.others + 1 %}\n            {%- endif %}\n        {%- endfor %}\n    {%- endfor %}\n    {%- if not a.chunks %}\n        {{- a.cur.rstrip(' ') if prefix else a.cur }}\n    {%- else %}\n        {%- if a.cur != '' %}\n            {%- set a.chunks = a.chunks + [{'k': 'text', 'v': a.cur}] %}\n        {%- endif %}\n        {%- set last = a.chunks | last %}\n        {%- if a.chunks | length >= 2 and a.others == 1 and last.k == 'image' %}\n            {%- set a.chunks = [last] + a.chunks[:-1] %}\n        {%- endif %}\n        {%- for c in a.chunks %}\n            {%- if c.k == 'text' %}\n                {{- c.v }}\n            {%- elif c.k == 'think' %}\n                {{- '[THINK]' ~ c.v ~ ('[/THINK]' if c.closed else '') }}\n            {%- else %}\n                {{- '[IMG]' }}\n            {%- endif %}\n        {%- endfor %}\n    {%- endif %}\n{%- endmacro %}\n\n{#- consecutive messages of one role form a group; a system message is always a group of its own #}\n{%- for m in messages %}\n    {%- set role = 'system' if m.role == 'developer' else m.role %}\n    {%- if role not in ['system', 'user', 'assistant', 'tool'] %}\n        {{- raise_exception('Unknown message role: ' ~ m.role) }}\n    {%- endif %}\n    {%- if role != st.role or role == 'system' %}\n        {%- if st.role is not none %}\n            {%- set st.groups = st.groups + [{'role': st.role, 'msgs': st.msgs}] %}\n        {%- endif %}\n        {%- set st.msgs = [m] %}\n        {%- set st.role = role %}\n    {%- else %}\n        {%- set st.msgs = st.msgs + [m] %}\n    {%- endif %}\n{%- endfor %}\n{%- if st.role is not none %}\n    {%- set st.groups = st.groups + [{'role': st.role, 'msgs': st.msgs}] %}\n{%- endif %}\n\n{{- '<s>' }}\n{%- for g in st.groups %}\n    {%- if g.role == 'system' %}\n        {{- '[SYSTEM_PROMPT]' ~ render(g.msgs, 'system', false) ~ '[/SYSTEM_PROMPT]' }}\n    {%- elif g.role == 'user' %}\n        {%- if st.first_user %}\n            {{- st.tools ~ '[MODEL_SETTINGS]{\"reasoning_effort\": \"' ~ st.effort ~ '\"}[/MODEL_SETTINGS]' }}\n            {%- set st.first_user = false %}\n        {%- endif %}\n        {{- '[INST]' ~ render(g.msgs, 'user', false) ~ '[/INST]' }}\n    {%- elif g.role == 'assistant' %}\n        {%- set ga = namespace(calls=[], prefix=false) %}\n        {%- for m in g.msgs %}\n            {%- if m.tool_calls is defined and m.tool_calls %}\n                {%- set ga.calls = ga.calls + m.tool_calls | list %}\n            {%- endif %}\n            {%- if m.prefix is defined and m.prefix %}\n                {%- set ga.prefix = true %}\n            {%- endif %}\n        {%- endfor %}\n        {%- generation %}\n        {{- render(g.msgs, 'assistant', ga.prefix) }}\n        {%- for tc in ga.calls %}\n            {%- set f = tc.function if tc.function is defined else tc %}\n            {%- set args = f.arguments if f.arguments is defined and f.arguments is not none else '' %}\n            {{- '[TOOL_CALLS]' ~ f.name ~ '[ARGS]' ~ ((args if args else '{}') if args is string else args | tojson) }}\n            {%- set st.call_ids = st.call_ids + [tc.id if tc.id is defined and tc.id is not none else 'null'] %}\n        {%- endfor %}\n        {{- '' if ga.prefix else '</s>' }}\n        {%- endgeneration %}\n    {%- else %}\n        {#- tool results: sorted (stably) by their call's place among the preceding assistants' calls, results without\n            a call last #}\n        {%- set tr = namespace(items=[]) %}\n        {%- for m in g.msgs %}\n            {%- set rid = m.tool_call_id if m.tool_call_id is defined else none %}\n            {%- set k = namespace(call=1000000, res=loop.index0) %}\n            {%- for cid in st.call_ids %}\n                {%- if cid == (rid if rid else 'null') %}\n                    {%- set k.call = loop.index0 %}\n                {%- endif %}\n            {%- endfor %}\n            {%- for m2 in g.msgs %}\n                {%- if (m2.tool_call_id if m2.tool_call_id is defined else none) == rid %}\n                    {%- set k.res = loop.index0 %}\n                {%- endif %}\n            {%- endfor %}\n            {%- set tr.items = tr.items + [{'key': k.call * 1000000 + k.res, 'm': m}] %}\n        {%- endfor %}\n        {%- for item in tr.items | sort(attribute='key') %}\n            {{- '[TOOL_RESULTS]' ~ render([item.m], 'tool', false) ~ '[/TOOL_RESULTS]' }}\n        {%- endfor %}\n        {%- set st.call_ids = [] %}\n    {%- endif %}\n{%- endfor %}\n"
+        },
+        {
+          "name": "generation_config.json",
+          "content": {
+            "bos_token_id": 1,
+            "eos_token_id": 2,
+            "pad_token_id": 11,
+            "do_sample": true,
+            "temperature": 1.0,
+            "top_p": 1.0,
+            "min_p": 0.005
+          }
+        }
+      ],
+      "license": {
+        "url": "https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/resolve/9cd610c3f4de49ebdaed5ca745acee74757713d6/LICENSE.md",
+        "name": "LICENSE",
+        "size": 3010,
+        "sha256": "6fe2ba6703c7530629e338d7e6cbb5e31a3bce8140872798fd75f21f2f70d38b"
+      }
+    },
+    "m5n-q3": {
+      "model": "m5n",
+      "quant": "Q3",
+      "name": "Mistral-5-Nano-Q3",
+      "text": [
+        {
+          "name": "Mistral-5-Nano-Q3_K.gguf",
+          "convert": "q3_K",
+          "size": 44230998752,
+          "sha256": "62b043ae725484fd98b64a6858fcaa6c76da454df4e66fc3ba4610fcb82661eb"
+        }
+      ],
+      "vision": [
+        {
+          "name": "Mistral-5-Nano-vision-F16.gguf",
+          "convert": "vision",
+          "size": 3339526944,
+          "sha256": "c1fff7987a133d2fb38d1cd8ecbda3036b23cd74b43db33c263a824c02e95815"
+        }
+      ],
+      "mtp": {
+        "name": "Mistral-5-Nano-MTP-MXFP4.gguf",
+        "convert": "mtp",
+        "size": 1800027968,
+        "sha256": "0ed853598b3ef0a24a02d77b0dff8401a9063e219bba566638b8f22b11ef2094"
+      },
+      "assets": [
+        {
+          "name": "tokenizer.json",
+          "convert": "tokenizer",
+          "size": 17085747,
+          "sha256": "be7f30537c0220357e5bdaa7f008a6b544f37accf836e3b4c786bd6ca1e82b25"
+        },
+        {
+          "name": "chat_template.jinja",
+          "text": "{#- Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): mistral-common v15's prompt (InstructRequestNormalizerV15 and\n    InstructTokenizerV15) as text, the special tokens by name; the tokenizer turns the names into their ids.\n    Same-role user and assistant messages merge (text from different messages joined by a blank line, within one\n    message by nothing); every system message is its own block where it stands; tool results follow the order of\n    the calls; tools and model settings come before the first user message. An image is one [IMG]: the front end\n    expands it to its grid, ([IMG] x w [IMG_BREAK]) x h with the last [IMG_BREAK] an [IMG_END].\n    reasoning_effort: low, high or max (default high); none and minimal are low, medium high, xhigh max; without\n    one, enable_thinking false is low (the model has no thinking off). Nothing is prefilled: the model opens\n    [THINK] itself. Inputs mistral-common rejects are rendered rather than refused where that is harmless. #}\n{%- set efforts = {'none': 'low', 'minimal': 'low', 'low': 'low', 'medium': 'high', 'high': 'high', 'xhigh': 'max', 'max': 'max'} %}\n{%- set st = namespace(effort='high', tools='', first_user=true, call_ids=[], groups=[], msgs=[], role=none) %}\n{%- if reasoning_effort is defined and reasoning_effort is not none %}\n    {%- if reasoning_effort is not string or reasoning_effort not in efforts %}\n        {{- raise_exception('reasoning_effort must be low, high or max') }}\n    {%- endif %}\n    {%- set st.effort = efforts[reasoning_effort] %}\n{%- elif enable_thinking is defined and enable_thinking is not none and not enable_thinking %}\n    {%- set st.effort = 'low' %}\n{%- endif %}\n\n{#- the tools as mistral-common dumps them: type, then the function's name, description and parameters #}\n{%- if tools is defined and tools %}\n    {%- set ts = namespace(list=[]) %}\n    {%- for tool in tools %}\n        {%- set f = tool.function if tool.function is defined else tool %}\n        {%- set ts.list = ts.list + [{'type': 'function', 'function': {'name': f.name,\n            'description': f.description if f.description is defined and f.description is not none else '',\n            'parameters': f.parameters if f.parameters is defined and f.parameters is not none else {}}}] %}\n    {%- endfor %}\n    {%- set st.tools = '[AVAILABLE_TOOLS]' ~ (ts.list | tojson) ~ '[/AVAILABLE_TOOLS]' %}\n{%- endif %}\n\n{#- a group of messages' content as mistral-common aggregates it, rendered: text runs joined ('\\n\\n' between\n    messages), a single trailing image after text moved first; an assistant's reasoning a leading [THINK] block #}\n{%- macro render(msgs, role, prefix) %}\n    {%- set a = namespace(chunks=[], cur='', sep=false, images=0, others=0) %}\n    {%- for m in msgs %}\n        {%- set parts = m.content if m.content is defined and m.content is not none else '' %}\n        {%- set parts = [parts] if parts is string else parts %}\n        {%- set r = m.reasoning_content if m.reasoning_content is defined and m.reasoning_content is not none\n            else (m.reasoning if m.reasoning is defined and m.reasoning is not none else '') %}\n        {%- if role == 'assistant' and r %}\n            {%- set parts = [{'type': 'thinking', 'thinking': r}] + parts | list %}\n        {%- endif %}\n        {%- set a.sep = a.cur != '' %}\n        {%- for p in parts %}\n            {%- if p is string or p.type is not defined or p.type in ['text', 'input_text'] %}\n                {%- set t = p if p is string else (p.text if p.text is defined and p.text is not none else '') %}\n                {%- if t %}\n                    {%- set a.cur = a.cur ~ ('\\n\\n' if a.sep and a.cur != '' else '') ~ t %}\n                    {%- set a.sep = false %}\n                {%- endif %}\n            {%- else %}\n                {%- if p.type == 'thinking' %}\n                    {%- if role != 'assistant' %}\n                        {{- raise_exception('Thinking is only supported in assistant messages') }}\n                    {%- endif %}\n                    {%- set c = {'k': 'think', 'v': p.thinking, 'closed': p.closed if p.closed is defined and p.closed is not none else true} %}\n                {%- elif p.type in ['image', 'image_url', 'input_image'] or 'image_url' in p or 'image' in p %}\n                    {%- if role not in ['user', 'tool'] %}\n                        {{- raise_exception('Images are only supported in user and tool messages') }}\n                    {%- endif %}\n                    {%- set c = {'k': 'image'} %}\n                    {%- set a.images = a.images + 1 %}\n                {%- else %}\n                    {{- raise_exception('Unsupported content part: ' ~ p.type) }}\n                {%- endif %}\n                {%- if a.cur != '' %}\n                    {%- set a.chunks = a.chunks + [{'k': 'text', 'v': a.cur}] %}\n                    {%- set a.cur = '' %}\n                {%- endif %}\n                {%- set a.chunks = a.chunks + [c] %}\n                {%- set a.others = a.others + 1 %}\n            {%- endif %}\n        {%- endfor %}\n    {%- endfor %}\n    {%- if not a.chunks %}\n        {{- a.cur.rstrip(' ') if prefix else a.cur }}\n    {%- else %}\n        {%- if a.cur != '' %}\n            {%- set a.chunks = a.chunks + [{'k': 'text', 'v': a.cur}] %}\n        {%- endif %}\n        {%- set last = a.chunks | last %}\n        {%- if a.chunks | length >= 2 and a.others == 1 and last.k == 'image' %}\n            {%- set a.chunks = [last] + a.chunks[:-1] %}\n        {%- endif %}\n        {%- for c in a.chunks %}\n            {%- if c.k == 'text' %}\n                {{- c.v }}\n            {%- elif c.k == 'think' %}\n                {{- '[THINK]' ~ c.v ~ ('[/THINK]' if c.closed else '') }}\n            {%- else %}\n                {{- '[IMG]' }}\n            {%- endif %}\n        {%- endfor %}\n    {%- endif %}\n{%- endmacro %}\n\n{#- consecutive messages of one role form a group; a system message is always a group of its own #}\n{%- for m in messages %}\n    {%- set role = 'system' if m.role == 'developer' else m.role %}\n    {%- if role not in ['system', 'user', 'assistant', 'tool'] %}\n        {{- raise_exception('Unknown message role: ' ~ m.role) }}\n    {%- endif %}\n    {%- if role != st.role or role == 'system' %}\n        {%- if st.role is not none %}\n            {%- set st.groups = st.groups + [{'role': st.role, 'msgs': st.msgs}] %}\n        {%- endif %}\n        {%- set st.msgs = [m] %}\n        {%- set st.role = role %}\n    {%- else %}\n        {%- set st.msgs = st.msgs + [m] %}\n    {%- endif %}\n{%- endfor %}\n{%- if st.role is not none %}\n    {%- set st.groups = st.groups + [{'role': st.role, 'msgs': st.msgs}] %}\n{%- endif %}\n\n{{- '<s>' }}\n{%- for g in st.groups %}\n    {%- if g.role == 'system' %}\n        {{- '[SYSTEM_PROMPT]' ~ render(g.msgs, 'system', false) ~ '[/SYSTEM_PROMPT]' }}\n    {%- elif g.role == 'user' %}\n        {%- if st.first_user %}\n            {{- st.tools ~ '[MODEL_SETTINGS]{\"reasoning_effort\": \"' ~ st.effort ~ '\"}[/MODEL_SETTINGS]' }}\n            {%- set st.first_user = false %}\n        {%- endif %}\n        {{- '[INST]' ~ render(g.msgs, 'user', false) ~ '[/INST]' }}\n    {%- elif g.role == 'assistant' %}\n        {%- set ga = namespace(calls=[], prefix=false) %}\n        {%- for m in g.msgs %}\n            {%- if m.tool_calls is defined and m.tool_calls %}\n                {%- set ga.calls = ga.calls + m.tool_calls | list %}\n            {%- endif %}\n            {%- if m.prefix is defined and m.prefix %}\n                {%- set ga.prefix = true %}\n            {%- endif %}\n        {%- endfor %}\n        {%- generation %}\n        {{- render(g.msgs, 'assistant', ga.prefix) }}\n        {%- for tc in ga.calls %}\n            {%- set f = tc.function if tc.function is defined else tc %}\n            {%- set args = f.arguments if f.arguments is defined and f.arguments is not none else '' %}\n            {{- '[TOOL_CALLS]' ~ f.name ~ '[ARGS]' ~ ((args if args else '{}') if args is string else args | tojson) }}\n            {%- set st.call_ids = st.call_ids + [tc.id if tc.id is defined and tc.id is not none else 'null'] %}\n        {%- endfor %}\n        {{- '' if ga.prefix else '</s>' }}\n        {%- endgeneration %}\n    {%- else %}\n        {#- tool results: sorted (stably) by their call's place among the preceding assistants' calls, results without\n            a call last #}\n        {%- set tr = namespace(items=[]) %}\n        {%- for m in g.msgs %}\n            {%- set rid = m.tool_call_id if m.tool_call_id is defined else none %}\n            {%- set k = namespace(call=1000000, res=loop.index0) %}\n            {%- for cid in st.call_ids %}\n                {%- if cid == (rid if rid else 'null') %}\n                    {%- set k.call = loop.index0 %}\n                {%- endif %}\n            {%- endfor %}\n            {%- for m2 in g.msgs %}\n                {%- if (m2.tool_call_id if m2.tool_call_id is defined else none) == rid %}\n                    {%- set k.res = loop.index0 %}\n                {%- endif %}\n            {%- endfor %}\n            {%- set tr.items = tr.items + [{'key': k.call * 1000000 + k.res, 'm': m}] %}\n        {%- endfor %}\n        {%- for item in tr.items | sort(attribute='key') %}\n            {{- '[TOOL_RESULTS]' ~ render([item.m], 'tool', false) ~ '[/TOOL_RESULTS]' }}\n        {%- endfor %}\n        {%- set st.call_ids = [] %}\n    {%- endif %}\n{%- endfor %}\n"
+        },
+        {
+          "name": "generation_config.json",
+          "content": {
+            "bos_token_id": 1,
+            "eos_token_id": 2,
+            "pad_token_id": 11,
+            "do_sample": true,
+            "temperature": 1.0,
+            "top_p": 1.0,
+            "min_p": 0.005
+          }
+        }
+      ],
+      "license": {
+        "url": "https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/resolve/9cd610c3f4de49ebdaed5ca745acee74757713d6/LICENSE.md",
+        "name": "LICENSE",
+        "size": 3010,
+        "sha256": "6fe2ba6703c7530629e338d7e6cbb5e31a3bce8140872798fd75f21f2f70d38b"
+      }
+    },
+    "m5n-q4": {
+      "model": "m5n",
+      "quant": "Q4",
+      "name": "Mistral-5-Nano-Q4",
+      "text": [
+        {
+          "name": "Mistral-5-Nano-MXFP4.gguf",
+          "convert": "mxfp4",
+          "size": 53391358688,
+          "sha256": "78c173c45b69fd20d646bdea3d67bba7cb6afd368f531b1e323f9041456e4a56"
+        }
+      ],
+      "vision": [
+        {
+          "name": "Mistral-5-Nano-vision-F16.gguf",
+          "convert": "vision",
+          "size": 3339526944,
+          "sha256": "c1fff7987a133d2fb38d1cd8ecbda3036b23cd74b43db33c263a824c02e95815"
+        }
+      ],
+      "mtp": {
+        "name": "Mistral-5-Nano-MTP-MXFP4.gguf",
+        "convert": "mtp",
+        "size": 1800027968,
+        "sha256": "0ed853598b3ef0a24a02d77b0dff8401a9063e219bba566638b8f22b11ef2094"
+      },
+      "assets": [
+        {
+          "name": "tokenizer.json",
+          "convert": "tokenizer",
+          "size": 17085747,
+          "sha256": "be7f30537c0220357e5bdaa7f008a6b544f37accf836e3b4c786bd6ca1e82b25"
+        },
+        {
+          "name": "chat_template.jinja",
+          "text": "{#- Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview): mistral-common v15's prompt (InstructRequestNormalizerV15 and\n    InstructTokenizerV15) as text, the special tokens by name; the tokenizer turns the names into their ids.\n    Same-role user and assistant messages merge (text from different messages joined by a blank line, within one\n    message by nothing); every system message is its own block where it stands; tool results follow the order of\n    the calls; tools and model settings come before the first user message. An image is one [IMG]: the front end\n    expands it to its grid, ([IMG] x w [IMG_BREAK]) x h with the last [IMG_BREAK] an [IMG_END].\n    reasoning_effort: low, high or max (default high); none and minimal are low, medium high, xhigh max; without\n    one, enable_thinking false is low (the model has no thinking off). Nothing is prefilled: the model opens\n    [THINK] itself. Inputs mistral-common rejects are rendered rather than refused where that is harmless. #}\n{%- set efforts = {'none': 'low', 'minimal': 'low', 'low': 'low', 'medium': 'high', 'high': 'high', 'xhigh': 'max', 'max': 'max'} %}\n{%- set st = namespace(effort='high', tools='', first_user=true, call_ids=[], groups=[], msgs=[], role=none) %}\n{%- if reasoning_effort is defined and reasoning_effort is not none %}\n    {%- if reasoning_effort is not string or reasoning_effort not in efforts %}\n        {{- raise_exception('reasoning_effort must be low, high or max') }}\n    {%- endif %}\n    {%- set st.effort = efforts[reasoning_effort] %}\n{%- elif enable_thinking is defined and enable_thinking is not none and not enable_thinking %}\n    {%- set st.effort = 'low' %}\n{%- endif %}\n\n{#- the tools as mistral-common dumps them: type, then the function's name, description and parameters #}\n{%- if tools is defined and tools %}\n    {%- set ts = namespace(list=[]) %}\n    {%- for tool in tools %}\n        {%- set f = tool.function if tool.function is defined else tool %}\n        {%- set ts.list = ts.list + [{'type': 'function', 'function': {'name': f.name,\n            'description': f.description if f.description is defined and f.description is not none else '',\n            'parameters': f.parameters if f.parameters is defined and f.parameters is not none else {}}}] %}\n    {%- endfor %}\n    {%- set st.tools = '[AVAILABLE_TOOLS]' ~ (ts.list | tojson) ~ '[/AVAILABLE_TOOLS]' %}\n{%- endif %}\n\n{#- a group of messages' content as mistral-common aggregates it, rendered: text runs joined ('\\n\\n' between\n    messages), a single trailing image after text moved first; an assistant's reasoning a leading [THINK] block #}\n{%- macro render(msgs, role, prefix) %}\n    {%- set a = namespace(chunks=[], cur='', sep=false, images=0, others=0) %}\n    {%- for m in msgs %}\n        {%- set parts = m.content if m.content is defined and m.content is not none else '' %}\n        {%- set parts = [parts] if parts is string else parts %}\n        {%- set r = m.reasoning_content if m.reasoning_content is defined and m.reasoning_content is not none\n            else (m.reasoning if m.reasoning is defined and m.reasoning is not none else '') %}\n        {%- if role == 'assistant' and r %}\n            {%- set parts = [{'type': 'thinking', 'thinking': r}] + parts | list %}\n        {%- endif %}\n        {%- set a.sep = a.cur != '' %}\n        {%- for p in parts %}\n            {%- if p is string or p.type is not defined or p.type in ['text', 'input_text'] %}\n                {%- set t = p if p is string else (p.text if p.text is defined and p.text is not none else '') %}\n                {%- if t %}\n                    {%- set a.cur = a.cur ~ ('\\n\\n' if a.sep and a.cur != '' else '') ~ t %}\n                    {%- set a.sep = false %}\n                {%- endif %}\n            {%- else %}\n                {%- if p.type == 'thinking' %}\n                    {%- if role != 'assistant' %}\n                        {{- raise_exception('Thinking is only supported in assistant messages') }}\n                    {%- endif %}\n                    {%- set c = {'k': 'think', 'v': p.thinking, 'closed': p.closed if p.closed is defined and p.closed is not none else true} %}\n                {%- elif p.type in ['image', 'image_url', 'input_image'] or 'image_url' in p or 'image' in p %}\n                    {%- if role not in ['user', 'tool'] %}\n                        {{- raise_exception('Images are only supported in user and tool messages') }}\n                    {%- endif %}\n                    {%- set c = {'k': 'image'} %}\n                    {%- set a.images = a.images + 1 %}\n                {%- else %}\n                    {{- raise_exception('Unsupported content part: ' ~ p.type) }}\n                {%- endif %}\n                {%- if a.cur != '' %}\n                    {%- set a.chunks = a.chunks + [{'k': 'text', 'v': a.cur}] %}\n                    {%- set a.cur = '' %}\n                {%- endif %}\n                {%- set a.chunks = a.chunks + [c] %}\n                {%- set a.others = a.others + 1 %}\n            {%- endif %}\n        {%- endfor %}\n    {%- endfor %}\n    {%- if not a.chunks %}\n        {{- a.cur.rstrip(' ') if prefix else a.cur }}\n    {%- else %}\n        {%- if a.cur != '' %}\n            {%- set a.chunks = a.chunks + [{'k': 'text', 'v': a.cur}] %}\n        {%- endif %}\n        {%- set last = a.chunks | last %}\n        {%- if a.chunks | length >= 2 and a.others == 1 and last.k == 'image' %}\n            {%- set a.chunks = [last] + a.chunks[:-1] %}\n        {%- endif %}\n        {%- for c in a.chunks %}\n            {%- if c.k == 'text' %}\n                {{- c.v }}\n            {%- elif c.k == 'think' %}\n                {{- '[THINK]' ~ c.v ~ ('[/THINK]' if c.closed else '') }}\n            {%- else %}\n                {{- '[IMG]' }}\n            {%- endif %}\n        {%- endfor %}\n    {%- endif %}\n{%- endmacro %}\n\n{#- consecutive messages of one role form a group; a system message is always a group of its own #}\n{%- for m in messages %}\n    {%- set role = 'system' if m.role == 'developer' else m.role %}\n    {%- if role not in ['system', 'user', 'assistant', 'tool'] %}\n        {{- raise_exception('Unknown message role: ' ~ m.role) }}\n    {%- endif %}\n    {%- if role != st.role or role == 'system' %}\n        {%- if st.role is not none %}\n            {%- set st.groups = st.groups + [{'role': st.role, 'msgs': st.msgs}] %}\n        {%- endif %}\n        {%- set st.msgs = [m] %}\n        {%- set st.role = role %}\n    {%- else %}\n        {%- set st.msgs = st.msgs + [m] %}\n    {%- endif %}\n{%- endfor %}\n{%- if st.role is not none %}\n    {%- set st.groups = st.groups + [{'role': st.role, 'msgs': st.msgs}] %}\n{%- endif %}\n\n{{- '<s>' }}\n{%- for g in st.groups %}\n    {%- if g.role == 'system' %}\n        {{- '[SYSTEM_PROMPT]' ~ render(g.msgs, 'system', false) ~ '[/SYSTEM_PROMPT]' }}\n    {%- elif g.role == 'user' %}\n        {%- if st.first_user %}\n            {{- st.tools ~ '[MODEL_SETTINGS]{\"reasoning_effort\": \"' ~ st.effort ~ '\"}[/MODEL_SETTINGS]' }}\n            {%- set st.first_user = false %}\n        {%- endif %}\n        {{- '[INST]' ~ render(g.msgs, 'user', false) ~ '[/INST]' }}\n    {%- elif g.role == 'assistant' %}\n        {%- set ga = namespace(calls=[], prefix=false) %}\n        {%- for m in g.msgs %}\n            {%- if m.tool_calls is defined and m.tool_calls %}\n                {%- set ga.calls = ga.calls + m.tool_calls | list %}\n            {%- endif %}\n            {%- if m.prefix is defined and m.prefix %}\n                {%- set ga.prefix = true %}\n            {%- endif %}\n        {%- endfor %}\n        {%- generation %}\n        {{- render(g.msgs, 'assistant', ga.prefix) }}\n        {%- for tc in ga.calls %}\n            {%- set f = tc.function if tc.function is defined else tc %}\n            {%- set args = f.arguments if f.arguments is defined and f.arguments is not none else '' %}\n            {{- '[TOOL_CALLS]' ~ f.name ~ '[ARGS]' ~ ((args if args else '{}') if args is string else args | tojson) }}\n            {%- set st.call_ids = st.call_ids + [tc.id if tc.id is defined and tc.id is not none else 'null'] %}\n        {%- endfor %}\n        {{- '' if ga.prefix else '</s>' }}\n        {%- endgeneration %}\n    {%- else %}\n        {#- tool results: sorted (stably) by their call's place among the preceding assistants' calls, results without\n            a call last #}\n        {%- set tr = namespace(items=[]) %}\n        {%- for m in g.msgs %}\n            {%- set rid = m.tool_call_id if m.tool_call_id is defined else none %}\n            {%- set k = namespace(call=1000000, res=loop.index0) %}\n            {%- for cid in st.call_ids %}\n                {%- if cid == (rid if rid else 'null') %}\n                    {%- set k.call = loop.index0 %}\n                {%- endif %}\n            {%- endfor %}\n            {%- for m2 in g.msgs %}\n                {%- if (m2.tool_call_id if m2.tool_call_id is defined else none) == rid %}\n                    {%- set k.res = loop.index0 %}\n                {%- endif %}\n            {%- endfor %}\n            {%- set tr.items = tr.items + [{'key': k.call * 1000000 + k.res, 'm': m}] %}\n        {%- endfor %}\n        {%- for item in tr.items | sort(attribute='key') %}\n            {{- '[TOOL_RESULTS]' ~ render([item.m], 'tool', false) ~ '[/TOOL_RESULTS]' }}\n        {%- endfor %}\n        {%- set st.call_ids = [] %}\n    {%- endif %}\n{%- endfor %}\n"
+        },
+        {
+          "name": "generation_config.json",
+          "content": {
+            "bos_token_id": 1,
+            "eos_token_id": 2,
+            "pad_token_id": 11,
+            "do_sample": true,
+            "temperature": 1.0,
+            "top_p": 1.0,
+            "min_p": 0.005
+          }
+        }
+      ],
+      "license": {
+        "url": "https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/resolve/9cd610c3f4de49ebdaed5ca745acee74757713d6/LICENSE.md",
+        "name": "LICENSE",
+        "size": 3010,
+        "sha256": "6fe2ba6703c7530629e338d7e6cbb5e31a3bce8140872798fd75f21f2f70d38b"
+      }
     }
   },
   "qfn_mtp": {
@@ -2093,6 +2264,47 @@
     ],
     "license": "Apache-2.0"
   },
+  "m5n_checkpoint": {
+    "repo": "https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/resolve/9cd610c3f4de49ebdaed5ca745acee74757713d6/",
+    "about": "Mistral 5 Nano's consolidated checkpoint, converted to GGUFs by tool/m5n_pack.py",
+    "files": [
+      {
+        "name": "consolidated-00001-of-00004.safetensors",
+        "size": 19998636842,
+        "sha256": "f7a6ffbcbe96242076b318ede8d13e9e38564722a32408d8518a8120ba25ba3e"
+      },
+      {
+        "name": "consolidated-00002-of-00004.safetensors",
+        "size": 19978548978,
+        "sha256": "6b7d762f3d42c0814af95b8072eeb80cf6fdf84bce5a11872cc76d8d7b5f156e"
+      },
+      {
+        "name": "consolidated-00003-of-00004.safetensors",
+        "size": 19998712196,
+        "sha256": "c223213ae9037270e62d21d140c9df7dea0811c7f7cd5586b2cb1eeb59e3e1c5"
+      },
+      {
+        "name": "consolidated-00004-of-00004.safetensors",
+        "size": 3314684526,
+        "sha256": "259048d286b6ba23b26c9664336be73976a7d9f296ac975420152c9a26b5bf54"
+      },
+      {
+        "name": "consolidated.safetensors.index.json",
+        "size": 5169469,
+        "sha256": "9e0350894488e0523c593261ce9a952fb89ef2c8b086ad75cba7943c848bd36c"
+      },
+      {
+        "name": "params.json",
+        "size": 3908,
+        "sha256": "71eac6d54e6636845b090254b840e7950992e0be5ff4a0fe0ef5e8fa03b4a297"
+      },
+      {
+        "name": "tekken.json",
+        "size": 33528416,
+        "sha256": "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c"
+      }
+    ]
+  },
   "abliterations": {
     "qfn": {
       "source": "orcarouter/Qwen3.8-Flash-Next-Uncensored",
@@ -2184,6 +2396,13 @@
           "https://huggingface.co/huihui-ai/Huihui-GLM-5.3-Flash-abliterated-GGUF/resolve/c43a994637c10f5c376b7a471b3afc7663f80b9b/UD-IQ4_XS/GLM-5.3-Flash-UD-IQ4_XS-00003-of-00005.gguf",
           "https://huggingface.co/huihui-ai/Huihui-GLM-5.3-Flash-abliterated-GGUF/resolve/c43a994637c10f5c376b7a471b3afc7663f80b9b/UD-IQ4_XS/GLM-5.3-Flash-UD-IQ4_XS-00004-of-00005.gguf"
         ]
+      }
+    },
+    "m5n": {
+      "source": "OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored",
+      "about": "OpenUncensored's abliteration of Mistral 5 Nano: a rank-2 refusal basis per block, projected out of the mixer's output and the FFN's (the shared expert's and the routed experts' projection up) of blocks 8 - 35, the experts left as they are",
+      "from": {
+        "edit": "https://huggingface.co/OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored/resolve/294c181d3df6fb3f44fb285049066322ee61ca5a/abliteration_edit.safetensors"
       }
     }
   }

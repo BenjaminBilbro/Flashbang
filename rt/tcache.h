@@ -53,8 +53,8 @@ struct TensorCache {
     }
 
     // a dense weight: on a GPU (not an expert or the token embedding); the experts of the layer nextn names too (an expert
-    // model's nextn MTP layer, which runs them all on the GPU)
-    static inline string nextn;   // "blk.<n>." (empty: none)
+    // model's nextn MTP layer, or M5N's MTP manifest, which run them all on the GPU)
+    static inline string nextn;   // "blk.<n>.", "mtp." (empty: none)
     static bool dense(const string& name) {
         return (name.find("_exps") == string::npos || (!nextn.empty() && name.rfind(nextn, 0) == 0)) &&
                name.find("token_embd") == string::npos;

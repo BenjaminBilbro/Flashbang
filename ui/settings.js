@@ -56,15 +56,15 @@ export function settings() {
   const engine = () => st.sys?.engine || {};
   const ready = () => engine().status === "ready";
   const h = () => (st.hello && st.helloOf === engine().model ? st.hello : {});   // the selected model's hello
-  const kind = () => h().memory?.kind || { "27b": "dense", "9b": "dense", dsf: "dsf", ink: "ink", glm: "glm" }[cfg.model] || "qfn";
+  const kind = () => h().memory?.kind || { "27b": "dense", "9b": "dense", dsf: "dsf", ink: "ink", glm: "glm", m5n: "m5n" }[cfg.model] || "qfn";
   const qfn = () => kind() === "qfn";
   const glm = () => kind() === "glm";
-  const experts = () => qfn() || glm() || kind() === "dsf";   // a model whose experts may run on the CPU
+  const experts = () => qfn() || glm() || kind() === "dsf" || kind() === "m5n";   // a model whose experts may run on the CPU
   const dense = () => kind() === "dense";
-  const recurrent = () => qfn() || dense() || glm();   // the models with a recurrent state (GDN, KDA)
+  const recurrent = () => qfn() || dense() || glm() || kind() === "m5n";   // the models with a recurrent state (GDN, KDA, GDP)
   const depth = () => h().mtp_auto || (cfg.model === "27b" ? 3 : 1);   // mtp_depth's automatic value without DFlash2
   const df = () => val("dflash") === "1" || (val("dflash") === "auto" && (cfg.model === "qfn" || cfg.model === "glm" || (cfg.model === "35b" && val("dream") === "1")) && h().dflash !== 0);   // drafting with DFlash2 (the 35B's auto: while Residual view is on)
-  const chain = () => (dense() ? (df() ? 16 : 8) : df() || +val("mtp_depth") > 1 ? 4 : 1);   // mtp_chain_streams'
+  const chain = () => (dense() ? (df() ? 16 : 8) : kind() === "m5n" && !df() ? 2 : df() || +val("mtp_depth") > 1 ? 4 : 1);   // mtp_chain_streams'
   const gpus = () => st.sys?.gpus || [];
   const devices = () => h().memory?.devices || [];
   const ngpu = () => h().gpus || 1;
@@ -477,7 +477,7 @@ export function settings() {
         ["slots", "Streams at once", (it) => auto(it, { min: 2, max: 64, cur: h().slots, now: true, fmt: (n) => `${n} streams` }),
           "Streams in VRAM together, each with its own recurrent state; more wait and take turns. Fewer leave room for context."],
         ["kv_format", "KV cache format", formats, "FP8 (E4M3, without scales) halves the KV cache of FP16.", () => qfn() || dense()],
-        ["state_format", "Recurrent state format", formats, "The GDN (GLM: KDA) state of every stream, a fixed size whatever its length; FP32 doubles it.", recurrent],
+        ["state_format", "Recurrent state format", formats, "The GDN (GLM: KDA; Mistral 5 Nano: GDP) state of every stream, a fixed size whatever its length; FP32 doubles it.", recurrent],
       ]],
       ["Drafts and images", "mtp", [
         ["mtp", `${spark ? "DSpark" : "MTP"} drafts`, toggle, `Drafts ${spark ? "a block of tokens with the DSpark drafter" : "tokens with the model's MTP layer"} and checks them in the next step: faster at light load, for some VRAM on the last GPU.`],
@@ -531,7 +531,7 @@ export function settings() {
     ]],
     ["Drafting", "mtp", [
       ["mtp_streams", "Draft up to", (it) => auto(it, { min: 1, max: 64, cur: h().mtp_streams || 8, now: true, fmt: (n) => `${n} streams` }),
-        "Drafting stops above this many running streams (under load the GPUs do better without), and that many slots keep what undoes a rejected draft. Auto: 8; GLM 1; dense models and Inkling draft at every load."],
+        "Drafting stops above this many running streams (under load the GPUs do better without), and that many slots keep what undoes a rejected draft. Auto: 8; GLM 1; Mistral 5 Nano 2; dense models and Inkling draft at every load."],
       ["mtp_depth", "Drafts a step", (it) => auto(it, { min: 1, max: df() ? 7 : 4, cur: df() ? 7 : depth(), fmt: (n) => `${n} draft${n > 1 ? "s" : ""}` }),
         `The MTP layer runs again on its own output for each draft after the first. Auto: ${depth()}, DFlash2 7.`, recurrent],
       ["mtp_chain_streams", "Longer drafts up to", (it) => auto(it, { min: 1, max: 64, cur: chain(), fmt: (n) => `${n} stream${n > 1 ? "s" : ""}` }),

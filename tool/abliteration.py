@@ -3,7 +3,8 @@
 # W' = W - B B^T W (a direction's length is the square root of its strength), so its output becomes y - B (B^T y), whatever
 # W's type, and the sum of a layer's experts needs one edit: the same few MB for every quant of a model. The sources
 # (model_sources.json "abliterations") name the published ones at pinned revisions; each is read from what its author
-# published: a LoRA of the directions, or the edited matrices beside the stock ones. tool/model_zip.py packs them.
+# published: a LoRA of the directions, the edited matrices beside the stock ones, or the directions themselves.
+# tool/model_zip.py packs them.
 import hashlib, json, re, struct, urllib.request
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
@@ -182,7 +183,21 @@ def dsf(src):   # a LoRA with one direction, meant for twice its strength: of it
     return es
 
 
-READERS = {"qfn": qfn, "35b": q35b, "27b": q27b, "9b": q9b, "glm": glm, "ink": ink, "dsf": dsf}
+def m5n(src):   # a rank-2 basis B and its strength s per block 8 - 35, as published, out of the mixer's output and the FFN's
+    ffns = "--.EEE.EEEE.EEEE.EEEE.EEEE.EEEE.EEE.EE--"   # (model/mistral-5-nano.h FFNS: . none)
+    ts = safetensors(src["edit"])
+    out = {}
+    for n in ts:
+        if n.startswith("B."):
+            l = int(n[2:])
+            B = read(ts[n]) * np.sqrt(read(ts[f"s.{l}"]))
+            out[f"blk.{l}.attn.edit"] = B
+            if ffns[l] != ".":
+                out[f"blk.{l}.ffn.edit"] = B
+    return out
+
+
+READERS = {"qfn": qfn, "35b": q35b, "27b": q27b, "9b": q9b, "glm": glm, "ink": ink, "dsf": dsf, "m5n": m5n}
 
 
 def edits(model, folder):   # the model's edits: tensor -> its directions, [k][D] fp32; read once, then from folder

@@ -10,6 +10,9 @@ pub const DEEPSEEK_IMAGE: u32 = 129264;
 pub const INKLING_IMAGE: u32 = 200054;
 // GLM's <|image|>, between <|begin_of_image|> and <|end_of_image|>
 pub const GLM_IMAGE: u32 = 154854;
+// Mistral 5's [IMG]: an image's whole block ([IMG] x wt [IMG_BREAK]) x ht, the last break [IMG_END], as pads (the encoder's
+// rows replace every one, the breaks' included)
+pub const MISTRAL_IMAGE: u32 = 10;
 
 // whose chat format (its replies' reasoning and tool calls) and image plan and pad token a model takes (from its chat
 // template)
@@ -20,6 +23,8 @@ pub enum Kind {
     DeepSeek,
     Inkling,
     Glm, // compact reasoning as Qwen4's, <arg_key> / <arg_value> tool calls, efforts low, high and max
+    Mistral, // Mistral 5's special tokens: [THINK]reasoning[/THINK] the model opens, [TOOL_CALLS]name[ARGS]{..} calls;
+             // efforts low, high and max
 }
 
 impl Kind {
@@ -29,6 +34,7 @@ impl Kind {
             Kind::DeepSeek => DEEPSEEK_IMAGE,
             Kind::Inkling => INKLING_IMAGE,
             Kind::Glm => GLM_IMAGE,
+            Kind::Mistral => MISTRAL_IMAGE,
         }
     }
 }
@@ -182,6 +188,74 @@ fn glm_plan(image: &RgbImage, maximum: usize) -> Picture {
     }
 }
 
+// Mistral 5's plan (mistral-common's, the model's spec A3.1): sides scaled together to 1540 at most (rounded half to
+// even), wt x ht tokens of 28 pixels (14-pixel patches, 2 x 2 merge) rounded up, the image resized to wt * 28 x ht * 28;
+// past maximum tokens, the cap lowered until they fit. Its block in the prompt, a row of wt [IMG] and a break per token
+// row, is nx = (wt + 1) ht pads (ny 1): the encoder writes the breaks' rows too
+fn mistral_plan(image: &RgbImage, maximum: usize) -> Picture {
+    let (w, h) = (image.width() as f64, image.height() as f64);
+    let grid = |side: f64| {
+        let ratio = (w / side).max(h / side);
+        let (w, h) = if ratio > 1. {
+            ((w / ratio).round_ties_even().max(1.), (h / ratio).round_ties_even().max(1.))
+        } else {
+            (w, h)
+        };
+        ((w / 28.).ceil() as u32, (h / 28.).ceil() as u32)
+    };
+    let mut side = w.max(h).min(1540.);
+    let (mut wt, mut ht) = grid(side);
+    while wt as usize * ht as usize > maximum {
+        side -= 1.;
+        (wt, ht) = grid(side);
+    }
+    Picture {
+        position: 0,
+        nx: (wt + 1) * ht,
+        ny: 1,
+        w: wt * 28,
+        h: ht * 28,
+        rgb: resize(image, wt * 28, ht * 28),
+    }
+}
+
+// a transparent image over white (Pillow's blend, as mistral-common and vLLM convert one)
+fn over_white(image: &image::RgbaImage) -> RgbImage {
+    RgbImage::from_fn(image.width(), image.height(), |x, y| {
+        let [r, g, b, a] = image.get_pixel(x, y).0.map(u32::from);
+        image::Rgb([r, g, b].map(|c| {
+            let v = 255 * (255 - a) + c * a + 128;
+            ((v + (v >> 8)) >> 8) as u8
+        }))
+    })
+}
+
+// a chat's messages in the order Mistral's template writes their images: a run of tool results sorted (stably) by their
+// calls' places among those of the assistant messages since the previous run, results without one last (mistral-common's
+// order; the template's ties as it breaks them)
+pub fn mistral_order(messages: &mut [&Value]) {
+    let (mut calls, mut i) = (Vec::new(), 0);
+    while i < messages.len() {
+        if messages[i]["role"] != "tool" {
+            for call in messages[i]["tool_calls"].as_array().filter(|_| messages[i]["role"] == "assistant").into_iter().flatten() {
+                calls.push(call["id"].as_str().unwrap_or("null"));
+            }
+            i += 1;
+            continue;
+        }
+        let end = messages[i..].iter().position(|m| m["role"] != "tool").map_or(messages.len(), |n| i + n);
+        let run = messages[i..end].to_vec();
+        let key = |m: &Value| {
+            let id = m["tool_call_id"].as_str().filter(|s| !s.is_empty()).unwrap_or("null");
+            let call = calls.iter().rposition(|c| *c == id).unwrap_or(usize::MAX);
+            (call, run.iter().rposition(|r| r["tool_call_id"] == m["tool_call_id"]))
+        };
+        messages[i..end].sort_by_key(|m| key(m));
+        calls.clear();
+        i = end;
+    }
+}
+
 pub async fn prepare(part: &Value, maximum: usize, kind: Kind) -> Result<Picture> {
     let url = part
         .get("image_url")
@@ -212,7 +286,12 @@ pub async fn prepare(part: &Value, maximum: usize, kind: Kind) -> Result<Picture
         tokio::fs::read(url.trim_start_matches("file://")).await?
     };
     tokio::task::spawn_blocking(move || {
-        let image = image::load_from_memory(&data)?.to_rgb8();
+        let image = image::load_from_memory(&data)?;
+        let image = if kind == Kind::Mistral && image.color().has_alpha() {
+            over_white(&image.to_rgba8())
+        } else {
+            image.to_rgb8()
+        };
         let (w, h) = image.dimensions();
         ensure!(
             w > 0 && h > 0 && maximum >= 8,
@@ -222,6 +301,7 @@ pub async fn prepare(part: &Value, maximum: usize, kind: Kind) -> Result<Picture
             Kind::DeepSeek => return Ok(deepseek_plan(&image, maximum)),
             Kind::Inkling => return Ok(inkling_plan(&image, maximum)),
             Kind::Glm => return Ok(glm_plan(&image, maximum)),
+            Kind::Mistral => return Ok(mistral_plan(&image, maximum)),
             Kind::Qwen | Kind::Qwen4 => {}
         }
         let (w, h) = (w as f64, h as f64);
@@ -363,5 +443,49 @@ mod tests {
         assert_eq!(plan(100, 3000, 64), (2, 32, 56, 896, 29, 896));
         assert_eq!(plan(1, 1, 8), (1, 1, 28, 28, 28, 28));
         assert_eq!(plan(100000, 10, 8), (1, 1, 28, 28, 27, 1));
+    }
+
+    // the Mistral 5 spec's grids (A3.1, mistral-common's resize targets): pads (wt + 1) ht, the resized size; then
+    // fewer tokens than the image wants
+    #[test]
+    fn mistral_plans() {
+        let plan = |w, h, maximum| {
+            let p = mistral_plan(&RgbImage::new(w, h), maximum);
+            assert_eq!(p.rgb.len(), (p.w * p.h * 3) as usize);
+            assert!(p.w % 28 == 0 && p.h % 28 == 0 && (p.w / 28 * (p.h / 28)) as usize <= maximum && p.ny == 1);
+            assert_eq!(p.nx, (p.w / 28 + 1) * (p.h / 28));
+            (p.nx, p.w, p.h)
+        };
+        for (w, h, nx, rw, rh) in [(4, 4, 2, 28, 28), (100, 60, 15, 112, 84), (1000, 700, 925, 1008, 700),
+                                   (1920, 1080, 1736, 1540, 868), (1080, 1920, 1760, 868, 1540), (4000, 3000, 2352, 1540, 1176),
+                                   (2048, 1366, 2072, 1540, 1036), (3850, 70, 56, 1540, 28), (4000, 20, 56, 1540, 28),
+                                   (1540, 1540, 3080, 1540, 1540), (1541, 1541, 3080, 1540, 1540)] {
+            assert_eq!(plan(w, h, 3025), (nx, rw, rh), "{w}x{h}");
+        }
+        assert_eq!(plan(1920, 1080, 1024), (43 * 24, 1176, 672));
+        assert_eq!(plan(100000, 10, 8), (9, 224, 28));
+        // a transparent pixel over white, an opaque one as it is
+        let rgba = image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba([0, 100, 200, if x == 0 { 0 } else { 255 }]));
+        assert_eq!(over_white(&rgba).into_raw(), [255, 255, 255, 0, 100, 200]);
+    }
+
+    // Mistral's template's tool results in their calls' order, results without a pending call last
+    #[test]
+    fn mistral_tool_order() {
+        let messages = serde_json::json!([
+            {"role":"user","content":"u"},
+            {"role":"assistant","content":"","tool_calls":[{"id":"a"},{"id":"b"}]},
+            {"role":"tool","tool_call_id":"x","content":"3"},
+            {"role":"tool","tool_call_id":"b","content":"2"},
+            {"role":"tool","tool_call_id":"a","content":"1"},
+            {"role":"user","content":"v"},
+            {"role":"assistant","content":"","tool_calls":[{"id":"c"}]},
+            {"role":"tool","tool_call_id":"a","content":"5"},
+            {"role":"tool","tool_call_id":"c","content":"4"},
+        ]);
+        let mut order = messages.as_array().unwrap().iter().collect::<Vec<_>>();
+        mistral_order(&mut order);
+        let text = order.iter().map(|m| m["content"].as_str().unwrap()).collect::<String>();
+        assert_eq!(text, "u123v45");
     }
 }

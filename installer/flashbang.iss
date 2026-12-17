@@ -41,11 +41,12 @@ Source: "..\rt\flashbang.exe"; DestDir: "{app}\rt"; Flags: ignoreversion
 Source: "..\rt\cudart64_12.dll"; DestDir: "{app}\rt"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
-; QFN's, the 35B's, DSF's and GLM's expert routing statistics to start from (copied beside the packages when the model first loads)
+; QFN's, the 35B's, DSF's, GLM's and M5N's expert routing statistics to start from (copied beside the packages when the model first loads)
 Source: "expert-stats.bin"; DestDir: "{app}"; Flags: ignoreversion
 Source: "expert-stats-35b.bin"; DestDir: "{app}"; Flags: ignoreversion
 Source: "expert-stats-dsf.bin"; DestDir: "{app}"; Flags: ignoreversion
 Source: "expert-stats-glm.bin"; DestDir: "{app}"; Flags: ignoreversion
+Source: "expert-stats-m5n.bin"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Flashbang"; Filename: "{app}\flashbang-desktop.exe"

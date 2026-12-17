@@ -416,6 +416,7 @@ impl Engine {
             Some("35b") => Some("expert-stats-35b.bin"),
             Some("dsf") => Some("expert-stats-dsf.bin"),
             Some("glm") => Some("expert-stats-glm.bin"),
+            Some("m5n") => Some("expert-stats-m5n.bin"),
             _ => None,
         };
         if let (Some(name), Some(package)) = (name, &package) {

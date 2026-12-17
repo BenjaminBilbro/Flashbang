@@ -247,6 +247,36 @@
       "core": 5818370252,
       "source": "unsloth/MOSS-Image-SFT-GGUF MOSS-Image-SFT-Q8_0",
       "release": "MOSS-Image-SFT"
+    },
+    {
+      "key": "m5n-q2",
+      "file": "Mistral-5-Nano-Q2.flashbang.zip",
+      "url": "https://huggingface.co/StuartRiffle/Mistral-5-Nano-Flashbang/resolve/cdc3a76406ed268b6291f13da40ddff235de2da0/Mistral-5-Nano-Q2.flashbang.zip",
+      "size": 40253029760,
+      "sha256": "10cd866f88b8b7eaf749b312596600ef1d3ac71f70fb4d5c5276644c2f991121",
+      "core": 40210103164,
+      "source": "mistralai/NemoChonk-Nano-95B-A7B-Preview checkpoint, converted to Mistral-5-Nano-Q2_K",
+      "release": "NemoChonk-Nano-95B-A7B-Preview"
+    },
+    {
+      "key": "m5n-q3",
+      "file": "Mistral-5-Nano-Q3.flashbang.zip",
+      "url": "https://huggingface.co/StuartRiffle/Mistral-5-Nano-Flashbang/resolve/1274dbf306870877af1863db4c59d0ecadc875f7/Mistral-5-Nano-Q3.flashbang.zip",
+      "size": 49413412585,
+      "sha256": "a53783c1f8cbb1b8a0bb922fa68f04da28cbf00d40f8efa66d144a52c5406f50",
+      "core": 49370463100,
+      "source": "mistralai/NemoChonk-Nano-95B-A7B-Preview checkpoint, converted to Mistral-5-Nano-Q3_K",
+      "release": "NemoChonk-Nano-95B-A7B-Preview"
+    },
+    {
+      "key": "m5n-q4",
+      "file": "Mistral-5-Nano-Q4.flashbang.zip",
+      "url": "https://huggingface.co/StuartRiffle/Mistral-5-Nano-Flashbang/resolve/8731dacadbcd586ca9e6f799abe2e7f0c3faeca4/Mistral-5-Nano-Q4.flashbang.zip",
+      "size": 58573755139,
+      "sha256": "e372f7fd346a59e2ceb567c3c6c5a6e63f74ff3d8bda02d250627a1cdbc865c9",
+      "core": 58530823036,
+      "source": "mistralai/NemoChonk-Nano-95B-A7B-Preview checkpoint, converted to Mistral-5-Nano-MXFP4",
+      "release": "NemoChonk-Nano-95B-A7B-Preview"
     }
   ],
   "residual_views": [
@@ -284,6 +314,15 @@
       "size": 165095460,
       "sha256": "472d0e63f60202c8667953cc98e687f35e2e88f86c6d2985e88bfc0dc8c766cb",
       "core": 165095460,
+      "source": ""
+    },
+    {
+      "key": "residual-view-m5n-flux3k",
+      "file": "residual-view-m5n-flux3k.bin",
+      "url": "https://huggingface.co/StuartRiffle/FLUX-3-Image-Klein-Flashbang/resolve/042dda62f79589e9f160035ec5b6af6fe77031e2/residual-view-m5n-flux3k.bin",
+      "size": 161949732,
+      "sha256": "8589e8888736429e68c0430c9f619a77e4834f02b7292bd956d1deb41d137947",
+      "core": 161949732,
       "source": ""
     },
     {

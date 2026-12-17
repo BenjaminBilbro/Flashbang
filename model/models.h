@@ -7,13 +7,15 @@
 #include "deepseek-v4.1-flash.h"
 #include "inkling-2-mini.h"
 #include "glm-5.3-flash.h"
+#include "mistral-5-nano.h"
 #include "flux-3-image-klein.h"
 #include "moss-image.h"
 #include <cstdio>
 #include <string>
 
 inline constexpr const ModelInfo* kModels[] = {
-    &qwen38_flash_next, &qwen4_35b, &qwen38_27b, &qwen35_9b, &deepseek41_flash, &inkling2_mini, &glm53_flash
+    &qwen38_flash_next, &qwen4_35b, &qwen38_27b, &qwen35_9b, &deepseek41_flash, &inkling2_mini, &glm53_flash,
+    &mistral5_nano
 };
 
 inline constexpr const ImageInfo* kImageModels[] = { &flux3_klein, &moss_image };
