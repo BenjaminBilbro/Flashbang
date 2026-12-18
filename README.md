@@ -75,7 +75,7 @@ This is an attempt to visualize the internal thinking of a running model. It doe
 
 ![Model timings](./misc/clock-work.png)
 
-Only Qwen models are supported so far. To see the residual viewer in the dashboard, load a Qwen model and one of the image models at the same time. 
+Only the Qwen models and Mistral 5 Nano are supported so far, Mistral 5 Nano only with FLUX 3 Image Klein. To see the residual viewer in the dashboard, load one of them and an image model at the same time. 
 
 ## One step of Qwen 3.8 Flash Next
 
