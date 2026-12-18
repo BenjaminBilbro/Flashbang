@@ -47,10 +47,11 @@ void m5n_layernorm(const float* x, const float* w, const float* b, float* y, int
 // misses counted in nmiss for the CPU)
 void m5n_route(const float* lg, const float* b, float scale, int T, int* ids, float* wts, const int* slot, int* ng, int* gslot, int* off,
                int* rows, int* pos, int* nmiss, cudaStream_t st);
+void m5n_moe_plan(const int* ids, const int* slot, int T, int* ng, int* gslot, int* off, int* rows, int* pos, int* nmiss, cudaStream_t st);
 // h = max(0, c tanh(x / c))^2, n values (h may be x)
 void m5n_relu2(const float* x, float* h, size_t n, float c, cudaStream_t st);
-// yg[t] = sum over the token's resident experts k of wts[t][k] yd[pos[t][k]] (rows of 768; pos -1: not resident)
-void m5n_moe_gather(const float* yd, const int* pos, const float* wts, float* yg, int T, cudaStream_t st);
+// yg[t] = (accum ? yg[t] : 0) + sum over the token's resident experts k of wts[t][k] yd[pos[t][k]] (rows of 768; pos -1: not resident)
+void m5n_moe_gather(const float* yd, const int* pos, const float* wts, float* yg, int T, cudaStream_t st, bool accum = false);
 // the routed experts' latent sum r = yg (if yg) + yr (the CPU's, mapped host memory, if *nmiss), RMS-normed: out[t] =
 // RMSNorm(r[t]; w), rows of 768
 void m5n_latent_norm(const float* yg, const float* yr, const int* nmiss, const float* w, float eps, float* out, int T, cudaStream_t st);

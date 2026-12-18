@@ -11,6 +11,7 @@ struct Space {
     int device = -1;   // >= 0: VRAM of that GPU; -1 pinned host; -2 pageable host
     uint8_t* base = nullptr;
     size_t cap = 0, used = 0;    // bytes reserved, bytes allocated
+    bool host_pinned = false;
     map<string, size_t> parts;   // label -> bytes
     map<string, size_t> counts;
     mutex mu;
@@ -44,6 +45,21 @@ struct Space {
         return true;
     }
 
+    // pin pageable host memory for zero-copy H2D DMA (best effort)
+    bool pin() {
+        lock_guard l(mu);
+        if (host_pinned)
+            return true;
+        if (device != -2 || !base || !cap)
+            return false;
+        if (cudaHostRegister(base, cap, cudaHostRegisterPortable) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        host_pinned = true;
+        return true;
+    }
+
     // everything allocated from it goes; reserve() again for a new capacity
     void release() {
         lock_guard l(mu);
@@ -57,6 +73,10 @@ struct Space {
             } else if (device == -1) {
                 cudaFreeHost(base);
             } else {
+                if (host_pinned) {
+                    cudaHostUnregister(base);
+                    host_pinned = false;
+                }
                 heap::release(base);
             }
         }

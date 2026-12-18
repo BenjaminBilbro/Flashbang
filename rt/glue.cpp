@@ -162,6 +162,34 @@ void silu_mul(const float* g, const float* u, float* h, int n) {
         h[i] = g[i] / (1.0f + expf(-g[i])) * u[i];
 }
 
+void relu2_tanh(const float* x, float* h, int n, float clamp) {
+    int i = 0;
+#ifdef __AVX2__
+    const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f);
+    const __m256 vc = _mm256_set1_ps(clamp), scale = _mm256_set1_ps(-2.0f / clamp);
+    for (; i + 8 <= n; i += 8) {
+        const __m256 v = _mm256_loadu_ps(x + i);
+        const __m256 pos = _mm256_cmp_ps(v, zero, _CMP_GT_OQ);
+        if (!_mm256_movemask_ps(pos)) {
+            _mm256_storeu_ps(h + i, zero);
+            continue;
+        }
+        const __m256 e = vexp(_mm256_mul_ps(v, scale));
+        const __m256 r = _mm256_mul_ps(vc, _mm256_div_ps(_mm256_sub_ps(one, e), _mm256_add_ps(one, e)));
+        _mm256_storeu_ps(h + i, _mm256_and_ps(pos, _mm256_mul_ps(r, r)));
+    }
+#endif
+    for (; i < n; i++) {
+        const float v = x[i];
+        if (v <= 0.f) {
+            h[i] = 0.f;
+        } else {
+            const float r = clamp * tanhf(v / clamp);
+            h[i] = r * r;
+        }
+    }
+}
+
 void axpy(float* y, const float* x, float a, int n) {
     int i = 0;
 #ifdef __AVX2__
@@ -281,5 +309,5 @@ Glue GLUE_FN() {
 #else
     const char* isa = "baseline";
 #endif
-    return { isa, argmax, vmax, above, topk, silu_mul, axpy, quant, to_half, from_half };
+    return { isa, argmax, vmax, above, topk, silu_mul, relu2_tanh, axpy, quant, to_half, from_half };
 }

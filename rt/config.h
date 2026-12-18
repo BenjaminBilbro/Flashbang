@@ -109,7 +109,7 @@ struct Config {
         add("residual_format", "f32", "live", "Memory and formats", "choice", "f32,bf16",
             "the residual between GPUs at a stage boundary (bf16: half the PCIe bytes, slightly less exact)");
         add("kv_format", "f16", "drain", "Memory and formats", "choice", "f32,f16,bf16,e4m3",
-            "KV cache elements (e4m3: FP8 without scales, half the bytes of f16; the Qwen models only, DeepSeek and Inkling use f16)");
+            "KV cache elements (e4m3: FP8 without scales, half the bytes of f16; the Qwen models and Mistral 5 Nano, DeepSeek and Inkling use f16)");
         add("waves", "0", "restart", "Scheduling", "int", "",
             "steps in flight, each with its own workspaces: enough to keep every GPU busy (0: two per GPU, to fill the gaps of the CPU "
             "experts; DSF: about four in all, one per GPU on four; one for a dense model or when every expert fits); the running "

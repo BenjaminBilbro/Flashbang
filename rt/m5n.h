@@ -88,6 +88,13 @@ struct Model {
     int* ids;
     float* wts;
     int *pos, *ng, *gslot, *goff, *rows, *tiles, *nmiss;
+    static constexpr int SB = 24;                      // experts per prefill streaming batch (double-buffered)
+    static constexpr size_t MAX_XBYTES = 4u << 20;     // upper bound per expert bundle for pinned staging sizing
+    uint8_t* xslab[2] = {};                            // non-evicting GPU scratch slabs for streamed prefill experts
+    int *xmap[2] = {}, *pos_s = nullptr, *nmiss_s = nullptr;
+    size_t xstride = 0;                                // bytes per slot in xslab
+    uint8_t* hxslab[2] = {};                           // pinned host staging for streamed prefill experts
+    int* hxmap[2] = {};
     float *xf, *hg, *ys;      // the FFN input, the shared expert's (a dense block's) hidden rows and output
     float *zl, *yg, *rn, *yl; // the latent: the experts' input, the resident experts' sum, its norm, its projection up
     float *gu, *hh, *yd;      // the resident experts' up rows, hidden rows, output rows
@@ -143,9 +150,12 @@ struct Model {
     bool mtp_on() const { return has_mtp && l1 == NL; }
 
     // ---- pinned host staging
+    static constexpr int HOST_T = 16;   // steps up to this long stage CPU leg inputs inside route()
     float* hR;    // the residual: the embedding, or the previous stage's
     float* hxf;   // the CPU experts' input rows (the latent)
+    float* hxf_s = nullptr;   // per-layer mapped staging for T <= HOST_T
     float* hyr;   // their sum (mapped: the combine reads it)
+    bool stage = true;
     float* hlogits = nullptr;
     float* hmind = nullptr;   // the followed sequence's last rows of the residual for g_mind (last stage, Residual view)
     float* hwts;
@@ -226,7 +236,8 @@ struct Model {
         x = dv(T2 * D, "workspace: x");
         y = dv(T2 * D, "workspace: y");
         xs = dv(T2 * D, "workspace: xs");
-        half = dv(T2 * DR / 2, "workspace: residual halves");
+        if (l0 > 0 || l1 < NL)
+            half = dv(T2 * DR / 2, "workspace: residual halves");
         if (ngdp()) {
             gq = dv(T2 * GQ, "workspace: GDP q");
             gk = dv(T2 * GKW, "workspace: GDP k");
@@ -282,7 +293,7 @@ struct Model {
         const size_t A2 = a2();
         wts = dv(A2, "workspace: wts");
         gu = dv(A2 * FF, "Expert up rows");
-        hh = dv(A2 * FF, "Expert hidden rows");
+        hh = gu;   // m5n_relu2 is element-wise in place
         yd = dv(A2 * DL, "Expert output rows");
         ids = (int*)dv(A2, "workspace: ids");
         pos = (int*)dv(A2, "workspace: pos");
@@ -292,6 +303,18 @@ struct Model {
         gslot = (int*)dv(NE, "workspace: gslot");
         goff = (int*)dv(NE + 1, "workspace: goff");
         nmiss = (int*)dv(1, "workspace: nmiss");
+        xstride = 0;
+        if (xc)
+            for (int l = l0; l < l1; l++)
+                xstride = std::max(xstride, xc->L[l].bytes);
+        if (xstride) {
+            for (int b = 0; b < 2; b++) {
+                xslab[b] = (uint8_t*)dv((SB * xstride + 3) / 4, "workspace: stream expert slab");
+                xmap[b] = (int*)dv(NE, "workspace: stream expert map");
+            }
+            pos_s = (int*)dv(A2, "workspace: stream pos");
+            nmiss_s = (int*)dv(1, "workspace: stream nmiss");
+        }
         md = (Meta*)dv(sizeof(Meta) / 4, "workspace: md");
         for (int l = l0; l < l1; l++)
             if (is_attn(l))
@@ -327,7 +350,8 @@ struct Model {
         const size_t head = last ? (LMAX + 2) * (size_t)NV + LMAX * (2 * CCAP + 1) + (g_mind.ready ? Mind::STEP * (size_t)DR : 0) +
                                        T2 * (D + 1) + 2 * (size_t)LMAX * qfn::mtp_depth   // (the MTP pass's)
                                  : 0;
-        return (T2 * (DR + DL * 2 + 3 * TOPK * NL) + head) * 4 + (last ? 2 + qfn::mtp_depth : 1) * sizeof(Meta) + (4u << 20);
+        return (T2 * (DR + DL * 2 + 3 * TOPK * NL) + (size_t)NL * HOST_T * DL + head) * 4 + (last ? 2 + qfn::mtp_depth : 1) * sizeof(Meta) +
+               2 * (SB * MAX_XBYTES + (size_t)NE * 4) + (4u << 20);
     }
 
     void init(Space* vram, Space* sspace, Space* pinned, const Model* share) {
@@ -488,6 +512,7 @@ struct Model {
 
         hR = hp(T2 * DR, "staging: hR");
         hxf = hp(T2 * DL, "staging: hxf");
+        hxf_s = hp((size_t)NL * HOST_T * DL, "staging: hxf_s");
         hyr = hp(T2 * DL, "staging: hyr");
         if (l1 == NL) {
             hlogits = hp((LMAX + 2) * (size_t)NV, "staging: hlogits");
@@ -502,6 +527,16 @@ struct Model {
         hids = (int*)hp(A2 * NL, "staging: hids");
         hpos = (int*)hp(A2 * NL, "staging: hpos");
         hm = (Meta*)hp(sizeof(Meta) / 4, "staging: hm");
+        if (xstride) {
+            for (int b = 0; b < 2; b++) {
+                hxslab[b] = (uint8_t*)pinned->alloc(SB * xstride, "staging: stream experts", 256);
+                hxmap[b] = (int*)hp(NE, "staging: stream map");
+                if (!hxslab[b]) {
+                    fprintf(stderr, "pinned space full (stream experts)\n");
+                    exit(1);
+                }
+            }
+        }
         if (has_mtp) {
             hmm = (Meta*)hp(sizeof(Meta) / 4, "staging: MTP meta");
             hmq = (Meta*)hp(sizeof(Meta) / 4 * depth, "staging: MTP meta");
@@ -536,13 +571,19 @@ struct Model {
         graphs.run((uint64_t)key << 16 | T, st, f, key >= 65536 ? 65536 : key % 1024);
     }
 
+    bool staged(int T) const { return stage && T <= HOST_T; }
+    float* hxf_at(int l, int T) const { return T <= HOST_T ? hxf_s + (size_t)l * HOST_T * DL : hxf; }
+
     void prepare_graphs(int T, cudaStream_t st) {
         graphs.preparing = true;
+        stage = false;
+        for (int l = l0; l < l1; l++)
+            stage |= (int)xc->L[l].ex.size() < NE;
         for (int l = l0; l < l1; l++) {
             run(l * 8, T, st, [&](cudaStream_t q) { mixer(l, T, q); });
             if (FFNS[l] == '.')
                 continue;
-            run(l * 8 + 1, T, st, [&](cudaStream_t q) { route(l, T, q); });
+            run(l * 8 + 1, T, st, [&](cudaStream_t q) { route(l, T, q, staged(T)); });
             run(l * 8 + 3, T, st, [&](cudaStream_t q) { combine(l, T, q); });
             if (!xc->L[l].ex.empty())
                 run(l * 8 + 2, T, st, [&](cudaStream_t q) { moe(l, T, q); });
@@ -651,8 +692,8 @@ struct Model {
     }
 
     // block l's FFN up to the experts: its read, the routing and latent input (of the shortcut read), the shared expert (a
-    // dense block: its FFN)
-    void route(int l, int T, cudaStream_t st) {
+    // dense block: its FFN); host: routing and latent rows into mapped staging for T <= HOST_T
+    void route(int l, int T, cudaStream_t st, bool host = false) {
         Layer& lw = L[l];
         if (FFNS[l] == '.')
             return;
@@ -667,7 +708,12 @@ struct Model {
 
         gemm(lw.router, xs, lg, T, st);
         m5n_route(lg, fp(lw.bias), rscale, T, ids, wts, xc->L[l].dslot, ng, gslot, goff, rows, pos, nmiss, st);
-        gemm(lw.ldown, xs, zl, T, st);
+        gemm(lw.ldown, xs, zl, T, st, &lw.router);
+        if (host) {
+            const size_t o = l * a2();
+            const int A = T * TOPK;
+            op_copies({ { hids + o, hwts + o, hpos + o, hxf_at(l, T) }, { ids, wts, pos, zl }, { A, A, A, T * DL } }, st);
+        }
         gemm(lw.sh_up, xf, hg, T, st);
         m5n_relu2(hg, hg, (size_t)T * FF, clamp, st);
         gemm(lw.sh_down, hg, ys, T, st);
@@ -698,14 +744,40 @@ struct Model {
         m5n_moe_gather(yd, pos, wts, yg, T, st);
     }
 
+    // one streamed batch of cnt missed experts in xslab[buf] (A_b active routed rows), accumulated into yg
+    void moe_stream(int l, int T, int buf, int cnt, int A_b, bool accum, cudaStream_t st) {
+        const XCache::Layer& xl = xc->L[l];
+        const int gmax = std::min(cnt, NE);
+        const uint8_t* slab = xslab[buf];
+        const uint8_t* wd = slab + FF * xl.ldg;
+        const bool mma = T >= MMA_T;
+        m5n_moe_plan(ids, xmap[buf], T, ng, gslot, goff, rows, pos_s, nmiss_s, st);
+        cu_quant(xl.tg, zl, T, DL, act, mma ? CU_GROUPED : CU_AUTO);
+        if (mma) {
+            cu_mma_tiles(xl.tg, DL, ng, goff, gmax, tiles);
+            cu_mma_grouped(xl.tg, slab, xl.ldg, xl.bytes, tiles, gslot, goff, rows, gmax, A_b, act, gu, FF, DL);
+        } else {
+            cu_gemv_grouped(xl.tg, slab, xl.ldg, xl.bytes, ng, gslot, goff, rows, gmax, act, gu, FF, DL);
+        }
+        m5n_relu2(gu, gu, (size_t)A_b * FF, clamp, st);
+        cu_quant(xl.td, gu, A_b, FF, act, mma ? CU_GROUPED : CU_AUTO);
+        if (mma && cu_fp4(xl.td, FF) != cu_fp4(xl.tg, DL))
+            cu_mma_tiles(xl.td, FF, ng, goff, gmax, tiles);
+        if (mma)
+            cu_mma_grouped(xl.td, wd, xl.ldd, xl.bytes, tiles, gslot, goff, nullptr, gmax, A_b, act, yd, DL, FF);
+        else
+            cu_gemv_grouped(xl.td, wd, xl.ldd, xl.bytes, ng, gslot, goff, nullptr, gmax, act, yd, DL, FF);
+        m5n_moe_gather(yd, pos_s, wts, yg, T, st, accum);
+    }
+
     // the FFN's write: a dense block's output, or the MoE's (the routed latent, resident and CPU, normed and projected up,
     // plus the shared expert)
-    void combine(int l, int T, cudaStream_t st) {
+    void combine(int l, int T, cudaStream_t st, bool streamed = false) {
         Layer& lw = L[l];
         if (is_dense(l)) {
             m5n_write(R, ys, nullptr, fp(lw.fw), fp(lw.fk), T, st);
         } else if (is_moe(l)) {
-            m5n_latent_norm(!xc->L[l].ex.empty() ? yg : nullptr, hyr, nmiss, fp(lw.lnorm), eps, rn, T, st);
+            m5n_latent_norm((!xc->L[l].ex.empty() || streamed) ? yg : nullptr, hyr, nmiss, fp(lw.lnorm), eps, rn, T, st);
             gemm(lw.lup, rn, yl, T, st);
             op_edit(yl, D, lw.ffn_edit, T, D, st);
             m5n_write(R, yl, ys, fp(lw.fw), fp(lw.fk), T, st);
@@ -1012,6 +1084,10 @@ struct Model {
         vector<vector<pair<int, float>>> rows;
         vector<int> used, u0, ord;
         vector<float*> xe, h, out;
+        vector<uint8_t*> axe, ah;
+        vector<size_t> lda_e, lda_h;
+        bool q_split = false;
+        unique_ptr<std::once_flag[]> qonce;
         Scratch buf;
         int C = 1;
         vector<fio::BlobLru::Blob> w;
@@ -1029,8 +1105,9 @@ struct Model {
         return mo.w[ui]->data();
     }
 
-    // block l's routing of T tokens (from the GPU): the misses' rows by expert
-    void routing(Moe& mo, int l, int T, int workers, bool tail) {
+    // block l's routing of T tokens (from the GPU): the misses' rows by expert; when slist != null, split heavy misses
+    // to GPU streaming (slist, with row counts in srows) and light misses to CPU so both finish together
+    void routing(Moe& mo, int l, int T, int workers, bool tail, vector<int>* slist = nullptr, vector<int>* srows = nullptr) {
         const int* rid = hids + l * a2();
         const int* rpos = hpos + l * a2();
         const float* rwts = hwts + l * a2();
@@ -1049,6 +1126,41 @@ struct Model {
         xc->recent(l, rid, T * TOPK, T);
         if (tail && xc->skip_tail(mo.rows, rid, rpos, rwts, T, TOPK))
             memset(hyr, 0, (size_t)T * DL * 4);
+
+        if (slist && srows) {
+            // Sort all missed experts ascending by row count: CPU takes the lightest (lowest FLOPs/MB), GPU streams the rest
+            vector<int> all_miss;
+            for (int e = 0; e < NE; e++)
+                if (!mo.rows[e].empty())
+                    all_miss.push_back(e);
+            std::stable_sort(all_miss.begin(), all_miss.end(), [&](int a, int b) { return mo.rows[a].size() < mo.rows[b].size(); });
+            // Default: time-balanced split for zero-copy streaming. FB_M5N_STREAM_CPU=0 streams 100% to GPU.
+            static const int cpu_share = [] {
+                const char* v = getenv("FB_M5N_STREAM_CPU");
+                return v ? atoi(v) : 100;
+            }();
+            const double pcie_ms_per_exp = (double)xc->L[l].bytes / (24.0e6);   // ~0.133 ms/expert at 24 GB/s
+            const double cpu_ms_per_row = 0.036 * (12.0 / std::max(workers, 1));
+            const double cpu_base_per_exp = 0.045 * (12.0 / std::max(workers, 1));
+            double cpu_est = 0;
+            size_t split = 0;
+            if (cpu_share > 0) {
+                for (; split < all_miss.size(); split++) {
+                    const int r = (int)mo.rows[all_miss[split]].size();
+                    const double next_cpu = cpu_est + cpu_base_per_exp + r * cpu_ms_per_row;
+                    const double rem_gpu = (double)(all_miss.size() - split - 1) * pcie_ms_per_exp;
+                    if (next_cpu > rem_gpu * (cpu_share / 100.0))
+                        break;
+                    cpu_est = next_cpu;
+                }
+            }
+            for (size_t i = split; i < all_miss.size(); i++) {
+                const int e = all_miss[i];
+                slist->push_back(e);
+                srows->push_back((int)mo.rows[e].size());
+                mo.rows[e].clear();
+            }
+        }
 
         const int nd = (int)xc->dram.size();
         for (int d = 0; d < nd; d++) {
@@ -1074,10 +1186,28 @@ struct Model {
         mo.h.resize(n);
         mo.out.resize(n);
         mo.w.resize(n);
-        size_t Rn = 0;
-        for (int e : mo.used)
-            Rn += mo.rows[e].size();
-        float* f = Rn ? mo.buf.get(Rn * (2 * DL + FF)) : nullptr;
+        const int tg = xc->L[l].tg, td = xc->L[l].td;
+        const int at_e = cpug::act_type(tg, DL), at_h = cpug::act_type(td, FF);
+        const size_t lde = cpug::row_bytes(at_e, DL), ldh = cpug::row_bytes(at_h, FF);
+        mo.q_split = at_h == fb::T_Q8_0;
+        if (mo.C > 1) {
+            mo.axe.resize(n);
+            mo.ah.resize(n);
+            mo.lda_e.resize(n);
+            mo.lda_h.resize(n);
+            if (!mo.q_split)
+                mo.qonce.reset(new std::once_flag[n]());
+        }
+        size_t Rn = 0, qbytes = 0;
+        for (int e : mo.used) {
+            const size_t m = mo.rows[e].size();
+            Rn += m;
+            if (mo.C > 1)
+                qbytes += ((m * lde + 63) & ~size_t(63)) + ((m * ldh + 63) & ~size_t(63));
+        }
+        float* f = Rn ? mo.buf.get(Rn * (2 * DL + FF) + (qbytes + 63 + 3) / 4) : nullptr;
+        uint8_t* qp = f ? (uint8_t*)(((uintptr_t)(f + Rn * (2 * DL + FF)) + 63) & ~uintptr_t(63)) : nullptr;
+        const float* src_xf = hxf_at(l, T);
         for (int ui = 0; ui < n; ui++) {
             const auto& r = mo.rows[mo.used[ui]];
             mo.xe[ui] = f;
@@ -1085,7 +1215,17 @@ struct Model {
             mo.out[ui] = f += r.size() * FF;
             f += r.size() * DL;
             for (size_t i = 0; i < r.size(); i++)
-                memcpy(mo.xe[ui] + i * DL, hxf + (size_t)r[i].first * DL, DL * 4);
+                memcpy(mo.xe[ui] + i * DL, src_xf + (size_t)r[i].first * DL, DL * 4);
+            if (mo.C > 1) {
+                mo.lda_e[ui] = lde;
+                mo.lda_h[ui] = ldh;
+                mo.axe[ui] = qp;
+                qp += (r.size() * lde + 63) & ~size_t(63);
+                mo.ah[ui] = qp;
+                qp += (r.size() * ldh + 63) & ~size_t(63);
+                for (size_t i = 0; i < r.size(); i++)
+                    qfn::quant_act(at_e, mo.xe[ui] + i * DL, mo.axe[ui] + i * lde, DL);
+            }
         }
     }
 
@@ -1104,15 +1244,17 @@ struct Model {
         const int r0 = span(FF, mo.C, item % mo.C), n = span(FF, mo.C, item % mo.C + 1) - r0;
         const int M = (int)mo.rows[mo.used[ui]].size();
         const uint8_t* b = bundle(mo, l, ui);
-        vector<float> up((size_t)M * n);
-        cpu_gemm(xl.tg, b + r0 * xl.ldg, xl.ldg, mo.xe[ui], M, DL, up.data(), n);
+        thread_local vector<float> up;
+        up.resize((size_t)M * n);
+        if (mo.C == 1)
+            cpu_gemm(xl.tg, b + r0 * xl.ldg, xl.ldg, mo.xe[ui], M, DL, up.data(), n);
+        else
+            cpug::run(xl.tg, b + r0 * xl.ldg, xl.ldg, mo.axe[ui], mo.lda_e[ui], M, DL, up.data(), n);
         for (int i = 0; i < M; i++) {
             float* h = mo.h[ui] + (size_t)i * FF + r0;
-            const float* ur = up.data() + (size_t)i * n;
-            for (int k = 0; k < n; k++) {
-                const float c = std::max(0.f, clamp * std::tanh(ur[k] / clamp));
-                h[k] = c * c;
-            }
+            g_glue.relu2_tanh(up.data() + (size_t)i * n, h, n, clamp);
+            if (mo.C > 1 && mo.q_split)
+                qfn::quant_act(fb::T_Q8_0, h, mo.ah[ui] + (size_t)i * mo.lda_h[ui] + cpug::row_bytes(fb::T_Q8_0, r0), n);
         }
     }
 
@@ -1122,8 +1264,23 @@ struct Model {
         const int r0 = span(DL, mo.C, item % mo.C), n = span(DL, mo.C, item % mo.C + 1) - r0;
         const int M = (int)mo.rows[mo.used[ui]].size();
         const uint8_t* b = bundle(mo, l, ui);
-        vector<float> o((size_t)M * n);
-        cpu_gemm(xl.td, b + FF * xl.ldg + r0 * xl.ldd, xl.ldd, mo.h[ui], M, FF, o.data(), n);
+        if (mo.C == 1) {
+            cpu_gemm(xl.td, b + FF * xl.ldg, xl.ldd, mo.h[ui], M, FF, mo.out[ui], DL);
+            return;
+        }
+        if (!mo.q_split)
+            std::call_once(mo.qonce[ui], [&] {
+                const int at_h = cpug::act_type(xl.td, FF);
+                for (int i = 0; i < M; i++)
+                    qfn::quant_act(at_h, mo.h[ui] + (size_t)i * FF, mo.ah[ui] + (size_t)i * mo.lda_h[ui], FF);
+            });
+        if (M == 1) {
+            cpug::run(xl.td, b + FF * xl.ldg + r0 * xl.ldd, xl.ldd, mo.ah[ui], mo.lda_h[ui], 1, FF, mo.out[ui] + r0, n);
+            return;
+        }
+        thread_local vector<float> o;
+        o.resize((size_t)M * n);
+        cpug::run(xl.td, b + FF * xl.ldg + r0 * xl.ldd, xl.ldd, mo.ah[ui], mo.lda_h[ui], M, FF, o.data(), n);
         for (int i = 0; i < M; i++)
             memcpy(mo.out[ui] + (size_t)i * DL + r0, o.data() + (size_t)i * n, n * 4);
     }
@@ -1499,45 +1656,169 @@ struct Pipe {
             if (FFNS[l] == '.')
                 continue;
 
-            Job* rt = gpu(*m, K_ROUTE, l, [m, l, T](cudaStream_t q) { m->run(l * 8 + 1, T, q, [=](cudaStream_t sq) { m->route(l, T, sq); }); });
+            Job* rt = gpu(*m, K_ROUTE, l, [m, l, T](cudaStream_t q) {
+                m->run(l * 8 + 1, T, q, [=](cudaStream_t sq) { m->route(l, T, sq, m->staged(T)); });
+            });
             edge(mix, rt);
 
             Job* cpu_sum = nullptr;
             Job* gx = nullptr;
+            shared_ptr<Model::Moe> stream_mo;
+            shared_ptr<vector<int>> slist;
+            static const bool stream_on = [] {
+                const char* v = getenv("FB_M5N_STREAM");
+                return !v || atoi(v) != 0;
+            }();
+            const bool use_stream = is_moe(l) && stream_on && s->prefill >= 64 && T >= 64 && m->xslab[0] &&
+                                    (int)m->xc->L[l].ex.size() < NE;
+            Job* cb = gpu(*m, K_COMBINE, l, [m, l, T](cudaStream_t q) { m->run(l * 8 + 3, T, q, [=](cudaStream_t sq) { m->combine(l, T, sq); }); });
             if (is_moe(l)) {
-                if (last_routing && last_routing->lane == rt->lane)
+                const bool host = !use_stream && m->staged(T);
+                if (!host && last_routing && last_routing->lane == rt->lane)
                     edge(last_routing, rt);
-                if ((int)m->xc->L[l].ex.size() == NE) {
-                    m->xc->n_hit += T * TOPK;
-                    m->xc->n_all += T * TOPK;
-                } else {
-                    Job* to_cpu = add_job(s, m->g, K_COPY, l, 2);
-                    to_cpu->what = C_TO_CPU;
-                    to_cpu->gpu = [m, l, T](Job&, void* st) {
-                        const size_t A = (size_t)T * TOPK, o = l * Model::a2();
-                        CK(cudaMemcpyAsync(m->hids + o, m->ids, A * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
-                        CK(cudaMemcpyAsync(m->hwts + o, m->wts, A * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
-                        CK(cudaMemcpyAsync(m->hpos + o, m->pos, A * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
-                        CK(cudaMemcpyAsync(m->hxf, m->zl, (size_t)T * DL * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
-                    };
-
-                    to_cpu->aux = (uint32_t)((size_t)T * (3 * TOPK * 4 + DL * 4));
-                    edge(rt, to_cpu);
-                    last_routing = to_cpu;
-                    auto mo = make_shared<Model::Moe>();
-                    int nw = 0;
-                    for (CpuLane* c : m->xc->lane)
-                        nw += c->workers;
-                    cpu_sum = cpu_experts(s, m, mo, l, T, to_cpu, [=] { m->routing(*mo, l, T, nw, m->xc->tail && !s->prefill); });
-                }
-
                 if (!m->xc->L[l].ex.empty()) {
                     gx = gpu(*m, K_EXPERTS, l, [m, l, T](cudaStream_t q) { m->run(l * 8 + 2, T, q, [=](cudaStream_t sq) { m->moe(l, T, sq); }); });
                     edge(rt, gx);
                 }
+                if ((int)m->xc->L[l].ex.size() == NE) {
+                    m->xc->n_hit += T * TOPK;
+                    m->xc->n_all += T * TOPK;
+                } else {
+                    auto mo = make_shared<Model::Moe>();
+                    int nw = 0;
+                    for (CpuLane* c : m->xc->lane)
+                        nw += c->workers;
+                    if (host) {
+                        cpu_sum = cpu_experts(s, m, mo, l, T, rt, [=] { m->routing(*mo, l, T, nw, m->xc->tail && !s->prefill); });
+                    } else {
+                        Job* to_cpu = add_job(s, m->g, K_COPY, l, 2);
+                        to_cpu->what = C_TO_CPU;
+                        to_cpu->gpu = [m, l, T](Job&, void* st) {
+                            const size_t A = (size_t)T * TOPK, o = l * Model::a2();
+                            CK(cudaMemcpyAsync(m->hids + o, m->ids, A * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
+                            CK(cudaMemcpyAsync(m->hwts + o, m->wts, A * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
+                            CK(cudaMemcpyAsync(m->hpos + o, m->pos, A * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
+                            CK(cudaMemcpyAsync(m->hxf, m->zl, (size_t)T * DL * 4, cudaMemcpyDeviceToHost, (cudaStream_t)st));
+                        };
+
+                        to_cpu->aux = (uint32_t)((size_t)T * (3 * TOPK * 4 + DL * 4));
+                        edge(rt, to_cpu);
+                        last_routing = to_cpu;
+                        if (use_stream) {
+                        stream_mo = mo;
+                        slist = make_shared<vector<int>>();
+                        auto srows = make_shared<vector<int>>();
+                        Job* count = add_job(s, m->cpu, K_ROUTE, l);
+                        edge(to_cpu, count);
+                        edge(count, cb);
+                        Job* after_gx = nullptr;
+                        if (gx) {
+                            after_gx = add_job(s, m->cpu, K_ROUTE, l);
+                            after_gx->items = 0;
+                            edge(gx, after_gx);
+                            edge(count, after_gx);
+                        }
+                        // CPU computes the light split after count populates mo
+                        cpu_sum = cpu_experts(s, m, mo, l, T, count, [] {});
+                        count->cpu = [s, m, mo, slist, srows, l, T, nw, after_gx, cb, count](Job&, int) {
+                            m->routing(*mo, l, T, nw, false, slist.get(), srows.get());
+                            const int n = (int)slist->size();
+                            if (!n)
+                                return;
+
+                            const size_t before = s->jobs.size();
+                            const size_t xb = m->xc->L[l].bytes, pay = m->xc->L[l].payload();
+                            const bool had_res = !m->xc->L[l].ex.empty();
+                            static const bool zc_on = [] {
+                                const char* v = getenv("FB_M5N_ZEROCOPY");
+                                return !v || atoi(v) != 0;
+                            }();
+                            const bool zc = zc_on && m->xc->full && m->xc->host_pinned[l];
+                            vector<Job*> h2d_jobs, comp_jobs;
+                            for (int b = 0, i0 = 0; i0 < n; b++, i0 += Model::SB) {
+                                const int cnt = std::min(Model::SB, n - i0);
+                                const int buf = b & 1;
+                                int ab = 0;
+                                for (int k = 0; k < cnt; k++)
+                                    ab += (*srows)[i0 + k];
+
+                                Job* stg = add_job(s, m->xc->io, K_LOAD, l);
+                                stg->items = zc ? 0 : cnt;
+                                stg->prep = [m, slist, i0, cnt, buf](Job&) {
+                                    std::fill(m->hxmap[buf], m->hxmap[buf] + NE, -1);
+                                    for (int k = 0; k < cnt; k++)
+                                        m->hxmap[buf][(*slist)[i0 + k]] = k;
+                                };
+                                if (!zc)
+                                    stg->cpu = [m, slist, l, i0, buf, xb, pay](Job&, int k) {
+                                        const int e = (*slist)[i0 + k];
+                                        uint8_t* dst = m->hxslab[buf] + (size_t)k * xb;
+                                        if (m->xc->full) {
+                                            memcpy(dst, m->xc->preloaded(l, e), pay);
+                                        } else {
+                                            auto bl = m->xc->bundle(l, e, true, true);
+                                            memcpy(dst, bl->data(), pay);
+                                        }
+                                    };
+
+                                Job* up = add_job(s, m->g, K_COPY, l, 1);
+                                up->what = C_XIN;
+                                up->aux = (uint32_t)((size_t)cnt * (zc ? pay : xb) + NE * 4);
+                                up->gpu = [m, slist, l, i0, buf, cnt, xb, pay, zc](Job&, void* st) {
+                                    auto q = (cudaStream_t)st;
+                                    if (zc) {
+                                        for (int k = 0; k < cnt; k++)
+                                            CK(cudaMemcpyAsync(m->xslab[buf] + (size_t)k * xb, m->xc->preloaded(l, (*slist)[i0 + k]), pay,
+                                                               cudaMemcpyHostToDevice, q));
+                                    } else {
+                                        CK(cudaMemcpyAsync(m->xslab[buf], m->hxslab[buf], (size_t)cnt * xb, cudaMemcpyHostToDevice, q));
+                                    }
+                                    CK(cudaMemcpyAsync(m->xmap[buf], m->hxmap[buf], NE * 4, cudaMemcpyHostToDevice, q));
+                                };
+
+                                Job* cmp = add_job(s, m->g, K_EXPERTS, l, 0);
+                                const bool accum = had_res || b > 0;
+                                cmp->gpu = [m, l, T, buf, cnt, ab, accum](Job&, void* st) {
+                                    m->moe_stream(l, T, buf, cnt, ab, accum, (cudaStream_t)st);
+                                };
+
+                                if (b < 2)
+                                    edge(count, stg);
+                                else
+                                    edge(h2d_jobs[b - 2], stg);
+                                edge(stg, up);
+                                if (b >= 1)
+                                    edge(h2d_jobs[b - 1], up);
+                                if (b >= 2)
+                                    edge(comp_jobs[b - 2], up);
+                                edge(up, cmp);
+                                if (b == 0) {
+                                    if (after_gx)
+                                        edge(after_gx, cmp);
+                                } else {
+                                    edge(comp_jobs[b - 1], cmp);
+                                }
+
+                                h2d_jobs.push_back(up);
+                                comp_jobs.push_back(cmp);
+                            }
+
+                            edge(comp_jobs.back(), cb);
+                            s->left += (int)(s->jobs.size() - before);
+                        };
+
+                        cb->gpu = [m, mo, slist, l, T](Job&, void* st) {
+                            auto q = (cudaStream_t)st;
+                            CK(cudaMemsetAsync(m->nmiss, mo->used.empty() ? 0 : 1, sizeof(int), q));
+                            m->combine(l, T, q, !slist->empty());
+                        };
+                    } else {
+                        cpu_sum = cpu_experts(s, m, mo, l, T, to_cpu, [=] { m->routing(*mo, l, T, nw, m->xc->tail && !s->prefill); });
+                    }
+                    }
+                }
             }
 
-            Job* cb = gpu(*m, K_COMBINE, l, [m, l, T](cudaStream_t q) { m->run(l * 8 + 3, T, q, [=](cudaStream_t sq) { m->combine(l, T, sq); }); });
             edge(gx ? gx : rt, cb);
             if (cpu_sum)
                 edge(cpu_sum, cb);

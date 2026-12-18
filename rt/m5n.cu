@@ -89,11 +89,30 @@ unsigned segs(int T) {
     return T < MSX ? T : MSX;
 }
 
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ < 890
+__device__ __forceinline__ float e4m3_f(uint32_t b) {
+    const uint32_t s = (b & 0x80) << 24, e = b >> 3 & 15, m = b & 7;
+    return e ? __uint_as_float(s | (e + 120) << 23 | m << 20) : __uint_as_float(__float_as_uint(m * 0.001953125f) | s);
+}
+#endif
+
+__device__ __forceinline__ uint8_t f_e4m3(float f) {
+    const uint32_t s = __float_as_uint(f) >> 24 & 0x80;
+    const float a = fminf(fabsf(f), 448.f);
+    if (a < 0.015625f)
+        return (uint8_t)(s | __float2int_rn(a * 512.f));   // subnormal (8 rounds up to the first normal)
+    uint32_t u = __float_as_uint(a);
+    u += 0x7ffff + (u >> 20 & 1);
+    return (uint8_t)(s | ((u >> 23) - 120) << 3 | (u >> 20 & 7));
+}
+
 __device__ __forceinline__ void stk(void* p, size_t i, int t, float v) {
     if (t == KV_F16)
         ((__half*)p)[i] = __float2half(v);
     else if (t == KV_BF16)
         ((__nv_bfloat16*)p)[i] = __float2bfloat16(v);
+    else if (t == KV_E4M3)
+        ((uint8_t*)p)[i] = f_e4m3(v);
     else
         ((float*)p)[i] = v;
 }
@@ -323,6 +342,22 @@ template <int N> __device__ __forceinline__ void load_ikeys(const void* pages, i
         if (kvt == KV_F32) {
             const float4 a = *(const float4*)((const float*)pages + base + e), b = *(const float4*)((const float*)pages + base + e + 4);
             x[u][0] = a.x, x[u][1] = a.y, x[u][2] = a.z, x[u][3] = a.w, x[u][4] = b.x, x[u][5] = b.y, x[u][6] = b.z, x[u][7] = b.w;
+        } else if (kvt == KV_E4M3) {
+            const uint2 r = *(const uint2*)((const uint8_t*)pages + base + e);
+#if __CUDA_ARCH__ >= 890
+            uint32_t h0, h1, h2, h3;
+            asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h0) : "h"((uint16_t)(r.x & 0xffffu)));
+            asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h1) : "h"((uint16_t)(r.x >> 16)));
+            asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h2) : "h"((uint16_t)(r.y & 0xffffu)));
+            asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h3) : "h"((uint16_t)(r.y >> 16)));
+            const float2 f0 = __half22float2(*(const __half2*)&h0), f1 = __half22float2(*(const __half2*)&h1);
+            const float2 f2 = __half22float2(*(const __half2*)&h2), f3 = __half22float2(*(const __half2*)&h3);
+            x[u][0] = f0.x, x[u][1] = f0.y, x[u][2] = f1.x, x[u][3] = f1.y;
+            x[u][4] = f2.x, x[u][5] = f2.y, x[u][6] = f3.x, x[u][7] = f3.y;
+#else
+            x[u][0] = e4m3_f(r.x & 0xffu), x[u][1] = e4m3_f(r.x >> 8 & 0xffu), x[u][2] = e4m3_f(r.x >> 16 & 0xffu), x[u][3] = e4m3_f(r.x >> 24);
+            x[u][4] = e4m3_f(r.y & 0xffu), x[u][5] = e4m3_f(r.y >> 8 & 0xffu), x[u][6] = e4m3_f(r.y >> 16 & 0xffu), x[u][7] = e4m3_f(r.y >> 24);
+#endif
         } else {
             const uint4 r = *(const uint4*)((const uint16_t*)pages + base + e);
             const uint32_t* h = (const uint32_t*)&r;
@@ -583,8 +618,12 @@ __device__ __forceinline__ uint32_t h2(__half a, __half b) {
     return *(const uint32_t*)&h;
 }
 
-// 8 elements of a page (offset a multiple of 8): f16 and bf16 as they are, f32 as f16
+// 8 elements of a page (offset a multiple of 8): f16, bf16 and e4m3 as they are, f32 as f16
 __device__ __forceinline__ uint4 load8(const void* pages, size_t off, int kvt) {
+    if (kvt == KV_E4M3) {
+        const uint2 r = *(const uint2*)((const uint8_t*)pages + off);
+        return make_uint4(r.x, r.y, 0, 0);
+    }
     if (kvt != KV_F32)
         return *(const uint4*)((const uint16_t*)pages + off);
     const float4 a = *(const float4*)((const float*)pages + off), b = *(const float4*)((const float*)pages + off + 4);
@@ -594,6 +633,21 @@ __device__ __forceinline__ uint4 load8(const void* pages, size_t off, int kvt) {
 
 // load8's 8 elements as f16
 __device__ __forceinline__ uint4 to_f16(uint4 u, int kvt) {
+    if (kvt == KV_E4M3) {
+#if __CUDA_ARCH__ >= 890
+        uint32_t h0, h1, h2v, h3;
+        asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h0) : "h"((uint16_t)(u.x & 0xffffu)));
+        asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h1) : "h"((uint16_t)(u.x >> 16)));
+        asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h2v) : "h"((uint16_t)(u.y & 0xffffu)));
+        asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h3) : "h"((uint16_t)(u.y >> 16)));
+        return make_uint4(h0, h1, h2v, h3);
+#else
+        return make_uint4(h2(__float2half(e4m3_f(u.x & 0xffu)), __float2half(e4m3_f(u.x >> 8 & 0xffu))),
+                          h2(__float2half(e4m3_f(u.x >> 16 & 0xffu)), __float2half(e4m3_f(u.x >> 24))),
+                          h2(__float2half(e4m3_f(u.y & 0xffu)), __float2half(e4m3_f(u.y >> 8 & 0xffu))),
+                          h2(__float2half(e4m3_f(u.y >> 16 & 0xffu)), __float2half(e4m3_f(u.y >> 24))));
+#endif
+    }
     if (kvt != KV_BF16)
         return u;
     uint32_t* x = (uint32_t*)&u;
@@ -921,13 +975,13 @@ __global__ void k_relu2(const float* x, float* h, size_t n, float c) {
     }
 }
 
-__global__ void k_moe_gather(const float* yd, const int* pos, const float* wts, float* yg, int T) {
+__global__ void k_moe_gather(const float* yd, const int* pos, const float* wts, float* yg, int T, int accum) {
     const size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x;
     if (i >= (size_t)T * DL)
         return;
 
     const int t = (int)(i / DL), d = (int)(i % DL);
-    float s = 0;
+    float s = accum ? yg[i] : 0.f;
     for (int k = 0; k < MK; k++) {
         const int p = pos[t * MK + k];
         if (p >= 0)
@@ -1031,12 +1085,16 @@ void m5n_route(const float* lg, const float* b, float scale, int T, int* ids, fl
     cu_launch(k_moe_plan, 1, NE, 0, st, ids, slot, T * MK, ng, gslot, off, rows, pos, nmiss);
 }
 
+void m5n_moe_plan(const int* ids, const int* slot, int T, int* ng, int* gslot, int* off, int* rows, int* pos, int* nmiss, cudaStream_t st) {
+    cu_launch(k_moe_plan, 1, NE, 0, st, ids, slot, T * MK, ng, gslot, off, rows, pos, nmiss);
+}
+
 void m5n_relu2(const float* x, float* h, size_t n, float c, cudaStream_t st) {
     cu_launch(k_relu2, blocks(n, 256), 256, 0, st, x, h, n, c);
 }
 
-void m5n_moe_gather(const float* yd, const int* pos, const float* wts, float* yg, int T, cudaStream_t st) {
-    cu_launch(k_moe_gather, blocks((size_t)T * DL, 256), 256, 0, st, yd, pos, wts, yg, T);
+void m5n_moe_gather(const float* yd, const int* pos, const float* wts, float* yg, int T, cudaStream_t st, bool accum) {
+    cu_launch(k_moe_gather, blocks((size_t)T * DL, 256), 256, 0, st, yd, pos, wts, yg, T, accum ? 1 : 0);
 }
 
 void m5n_latent_norm(const float* yg, const float* yr, const int* nmiss, const float* w, float eps, float* out, int T, cudaStream_t st) {

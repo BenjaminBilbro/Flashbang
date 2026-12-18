@@ -122,6 +122,7 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
     bool full = false;
     size_t full_bytes = 0;
     uint8_t* host_layer[NL] = {};
+    bool host_pinned[NL] = {};
     atomic<uint64_t> full_hits{ 0 };
 
     // transfer counters (bytes)
@@ -305,12 +306,13 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
     // as many threads as IO workers, shared by the domains; the reads as spans of step `step`, a thread's on rows row0 ..
     // row0 + nrow - 1 (the IO workers', idle meanwhile)
     void preload_all(Spaces& spaces, const vector<CpuList>& cpus, uint32_t step, int row0, int nrow) {
+        Space* layer_sp[NL] = {};
         for (int l = 0; l < NL; l++) {
             const size_t n = NE * L[l].bytes;
             if (!n)
                 continue;
-            auto* sp = spaces.add("expert DRAM layer " + to_string(l), -2, n);
-            host_layer[l] = sp->alloc(n, "all expert bundles");
+            layer_sp[l] = spaces.add("expert DRAM layer " + to_string(l), -2, n);
+            host_layer[l] = layer_sp[l]->alloc(n, "all expert bundles");
             full_bytes += n;
         }
 
@@ -338,6 +340,20 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
 
         for (auto& t : threads)
             t.join();
+        static const bool pin_on = [] {
+            const char* v = getenv("FB_M5N_PIN");
+            return !v || atoi(v) != 0;
+        }();
+        if (pin_on) {
+            int npin = 0;
+            for (int l = 0; l < NL; l++)
+                if (layer_sp[l]) {
+                    host_pinned[l] = layer_sp[l]->pin();
+                    npin += host_pinned[l];
+                }
+            if (npin)
+                printf("pinned %d of %d expert DRAM layers for zero-copy H2D\n", npin, NL);
+        }
     }
 
     struct Swap {

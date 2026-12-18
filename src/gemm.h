@@ -1076,10 +1076,10 @@ template <class W, class A> void gemm_i8(const GemmArgs& g) {
     // path (q2_0) for one or two
     if constexpr (A::id == T_Q8_0 && W::kSigned && !W::kMin && W::G % 32 == 0) {
         constexpr bool uc = requires { &W::dec256c; };
-        if (uc && M == 1)
+        if ((uc || W::id == T_MXFP4) && M == 1)
             return drive_direct<1, 8, &mk_i8c<W, 1, 8>>(g);
 
-        if (uc && M == 2)
+        if ((uc || W::id == T_MXFP4) && M == 2)
             return drive_direct<2, 4, &mk_i8c<W, 2, 4>>(g);
 
         if (M == 3 || M == 4)

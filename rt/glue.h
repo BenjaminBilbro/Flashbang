@@ -12,6 +12,7 @@ struct Glue {
     int (*above)(const float* x, int n, float thr, int* idx, int cap);   // indices with x >= thr (up to cap), the count
     int (*topk)(const float* x, int n, int k, int* idx);                 // the k best (k <= 256), best first
     void (*silu_mul)(const float* g, const float* u, float* h, int n);   // h = silu(g) * u
+    void (*relu2_tanh)(const float* x, float* h, int n, float clamp);    // h = max(clamp * tanh(x / clamp), 0)^2
     void (*axpy)(float* y, const float* x, float a, int n);              // y += a * x
     void (*quant)(int type, const float* x, uint8_t* d, int n);          // one activation row to Q8_K or Q8_0
     void (*to_half)(const float* x, uint16_t* d, int n, bool bf);        // f32 -> f16 / bf16

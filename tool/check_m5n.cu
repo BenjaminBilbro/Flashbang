@@ -3,6 +3,7 @@
 #include "../rt/m5n_ops.h"
 #include <cuda_fp16.h>
 #include <cuda_bf16.h>
+#include <cuda_fp8.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -87,12 +88,14 @@ double sig(double x) {
     return 1 / (1 + exp(-x));
 }
 
-// element formats (0 / KV_F32 f32, 1 / KV_F16 f16, 2 / KV_BF16 bf16) on the host
+// element formats (0 / KV_F32 f32, 1 / KV_F16 f16, 2 / KV_BF16 bf16, 3 / KV_E4M3 e4m3) on the host
 int fbytes(int f) {
-    return f ? 2 : 4;
+    return f == 3 ? 1 : f ? 2 : 4;
 }
 void fput(void* p, size_t i, int f, float v) {
-    if (f == 1)
+    if (f == 3)
+        ((__nv_fp8_e4m3*)p)[i] = __nv_fp8_e4m3(v);
+    else if (f == 1)
         ((__half*)p)[i] = __float2half(v);
     else if (f == 2)
         ((__nv_bfloat16*)p)[i] = __float2bfloat16(v);
@@ -100,7 +103,7 @@ void fput(void* p, size_t i, int f, float v) {
         ((float*)p)[i] = v;
 }
 float fget(const void* p, size_t i, int f) {
-    return f == 1 ? __half2float(((const __half*)p)[i]) : f == 2 ? __bfloat162float(((const __nv_bfloat16*)p)[i]) : ((const float*)p)[i];
+    return f == 3 ? float(((const __nv_fp8_e4m3*)p)[i]) : f == 1 ? __half2float(((const __half*)p)[i]) : f == 2 ? __bfloat162float(((const __nv_bfloat16*)p)[i]) : ((const float*)p)[i];
 }
 float fround(float v, int f) {
     char b[4];
@@ -426,7 +429,7 @@ void attention() {
     float *dsc = alloc<float>((size_t)QC * cap), *dpart = alloc<float>(M5N_PART);
     int* dsel = alloc<int>(TM * NSEL);
 
-    for (int kvt : { KV_F16, KV_BF16, KV_F32 }) {
+    for (int kvt : { KV_F16, KV_BF16, KV_F32, KV_E4M3 }) {
         void* pages = alloc<uint8_t>(pool * kv_bytes(kvt));
         CK(cudaMemset(pages, 0xff, pool * kv_bytes(kvt)));
 

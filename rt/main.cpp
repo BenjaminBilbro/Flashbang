@@ -1356,11 +1356,11 @@ int main(int argc, char** argv) {
         if (k.ends_with(".context_length"))
             native = atoi(v[0].c_str());
 
-    // the KV format (the choices are in KV_* order): DeepSeek's, Inkling's, GLM's and M5N's kernels have no FP8 KV, so e4m3 is
+    // the KV format (the choices are in KV_* order): DeepSeek's, Inkling's and GLM's kernels have no FP8 KV, so e4m3 is
     // f16 there (they had written f32 elements into pages sized for e4m3, four times past them)
     auto kv_format = [&] {
         const int k = cfg.choice("kv_format");
-        return (info->arch == Arch::DSF || info->arch == Arch::INK || info->arch == Arch::GLM || info->arch == Arch::M5N) && k == KV_E4M3
+        return (info->arch == Arch::DSF || info->arch == Arch::INK || info->arch == Arch::GLM) && k == KV_E4M3
                    ? (int)KV_F16
                    : k;
     };
@@ -1369,8 +1369,10 @@ int main(int argc, char** argv) {
     if (kvt != cfg.choice("kv_format"))
         printf("KV format: f16 (this model has no e4m3 KV kernels)\n");
 
-    if ((info->arch == Arch::GLM || info->arch == Arch::M5N) && cfg.i("waves") <= 0)   // as DSF's: steps in flight hide the CPU experts' legs
+    if (info->arch == Arch::GLM && cfg.i("waves") <= 0)   // as DSF's: steps in flight hide the CPU experts' legs
         waves = std::max(ndev, std::min(2 * ndev, 4));
+    if (info->arch == Arch::M5N && cfg.i("waves") <= 0)   // 1 GPU uses 1 wave to maximize resident experts; multi-GPU pipelines
+        waves = ndev == 1 ? 1 : std::max(ndev, std::min(2 * ndev, 4));
     if (info->arch == Arch::DSF) {
         if (ndev > 8) {   // its stages may only start at layers 8, 14, 20, 24, 28, 32 and 36 (DsfArch::cut_ok)
             printf("gpus: DSF runs on 8 of %d GPUs (a stage starts where its layers read no earlier picks)\n", ndev);
@@ -1390,14 +1392,15 @@ int main(int argc, char** argv) {
     auto run = [&](auto arch) -> int {
     using A = decltype(arch);
     const bool dense = info->arch == Arch::DENSE;
-    if (A::glm || A::m5n) {   // its longer prompt steps (their workspaces too) where the GPUs hold the whole model: every expert read serves more rows
+    if (A::glm || A::m5n) {   // its longer prompt steps (their workspaces too) where the GPUs hold the whole model or stream M5N experts
         size_t need = 0, have = 0;
         for (auto& [name, t] : tc.model.t)
             need += t.size;
         for (int d = 0; d < ndev; d++)
             have += gpu_info(gperm[d]).total;
         const int n = cfg.i("step_tokens");
-        step_tokens = std::clamp(n > 0 ? n : need * 1.2 < have ? MTX : MT, MT, MTX);
+        const int auto_t = A::m5n ? MTX : need * 1.2 < have ? 1024 : MT;
+        step_tokens = std::clamp(n > 0 ? n : auto_t, MT, MTX);
         step_rows = step_tokens > MT ? MSX : MS;
     }
     cu_fp4_parts = std::clamp(cfg.i("fp4_parts"), 0, 2);
@@ -1504,7 +1507,7 @@ int main(int argc, char** argv) {
         vram_mib += std::min(gpu_info(gperm[d]).total >> 20, lim > 0 ? (size_t)lim : SIZE_MAX);
     }
     const bool deep = tc.model.hp.count("flashbang.mtp_depth") && vram_mib >= 14000;
-    const int auto_depth = deep ? (int)tc.model.hpi("flashbang.mtp_depth") : (dense && dn::NL >= 64) || A::m5n ? 3 : 1;
+    const int auto_depth = deep ? (int)tc.model.hpi("flashbang.mtp_depth") : dense && dn::NL >= 64 ? 3 : 1;
     qfn::mtp_depth = has_mtp && (!dvoc.empty() || A::m5n) ? std::clamp(depth > 0 ? depth : auto_depth, 1, 4)
                      : has_df                              ? depth > 0 ? std::min(depth, dfl::BS - 1) : dfl::BS - 1
                                                            : 1;
