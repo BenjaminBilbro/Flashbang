@@ -176,6 +176,8 @@ struct Model {
 
     int graph_max = 16;
     GraphCache graphs;
+    uint8_t* scratch_ptr = nullptr;   // pure per-step GPU scratch [R, md) reusable when no wave step is in flight
+    size_t scratch_len = 0;
 
     static constexpr int ER = 16;                      // embedding rows per work item
     static constexpr int MMA_T = 64;                   // tokens a step from which the experts run on the tensor cores
@@ -306,18 +308,10 @@ struct Model {
             alias(logits, hoff, (LMAX + 2) * (size_t)NV);
             alias(Rg, hoff, LMAX * (size_t)DR);
             alias(xh, hoff, LMAX * (size_t)D);
-            chist = (uint32_t*)dv(LMAX * CAND_BINS, "Sampling candidates");
             csel = (uint32_t*)dv(LMAX * 3, "Sampling candidates");
             cval = dv(LMAX * CCAP, "Sampling candidates");
             cidx = (int*)dv(LMAX * CCAP, "Sampling candidates");
             ccnt = (int*)dv(LMAX, "Sampling candidates");
-            if (chist) {
-                int d0 = 0;
-                CK(cudaGetDevice(&d0));
-                CK(cudaSetDevice(g->device));
-                CK(cudaMemset(chist, 0, (size_t)LMAX * CAND_BINS * 4));
-                CK(cudaSetDevice(d0));
-            }
         }
 
         const size_t AQN = (size_t)std::max({ AH * AD, GKW, DFF, TOPK * FF });   // the widest quantized input a token (its experts' hidden rows)
@@ -355,6 +349,20 @@ struct Model {
             nmiss_s = (int*)dv(1, "workspace: stream nmiss");
         }
         md = (Meta*)dv(sizeof(Meta) / 4, "workspace: md");
+        if (R && md) {
+            scratch_ptr = (uint8_t*)R;
+            scratch_len = (size_t)((uint8_t*)md - (uint8_t*)R);
+        }
+        if (l1 == NL) {
+            chist = (uint32_t*)dv(LMAX * CAND_BINS, "Sampling candidates");
+            if (chist) {
+                int d0 = 0;
+                CK(cudaGetDevice(&d0));
+                CK(cudaSetDevice(g->device));
+                CK(cudaMemset(chist, 0, (size_t)LMAX * CAND_BINS * 4));
+                CK(cudaSetDevice(d0));
+            }
+        }
         for (int l = l0; l < l1; l++)
             if (is_attn(l))
                 L[l].iw = dv((size_t)IH * D, "indexer head weights");

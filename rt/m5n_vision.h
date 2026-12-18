@@ -63,17 +63,42 @@ struct Vision {
     float* zero;              // a zero bias (op_hgemm adds one)
     vector<float> brk, end;   // the [IMG_BREAK] and [IMG_END] rows
 
-    // RAM-offloaded CPU weights (lazy-loaded once on first image when cpu_mode == true; 0 MiB VRAM)
+    // RAM-offloaded weights (lazy-loaded once on first image when cpu_mode == true; 0 MiB permanent VRAM)
     static constexpr int PK_CPU = 640;   // PK padded to a multiple of 64 for AVX2 cpug::gemm
     struct CpuLayer {
         vector<uint16_t> qkv, o, gu, down;
         vector<float> ln1, ln2;
     };
     vector<CpuLayer> cL;
-    vector<uint16_t> cpe, cmrg, cw1, cw2;
+    vector<uint16_t> cpe, gpe, cmrg, cw1, cw2;
     vector<float> cpre, cmmn;
     std::once_flag cpu_loaded;
     std::mutex cpu_mu;
+    uint8_t* scratch_ptr = nullptr;   // borrowed idle wave scratch on GPU `dev` for streaming RAM -> GPU vision
+    size_t scratch_len = 0;
+
+    void set_scratch(uint8_t* p, size_t n) {
+        scratch_ptr = p;
+        scratch_len = n;
+    }
+
+    static size_t al256(size_t n) { return (n + 255) & ~size_t(255); }
+
+    size_t stream_need(int n, int T, size_t rgb_bytes) const {
+        const size_t sz_X = al256(std::max((size_t)n * D, (size_t)T * nout) * 4);
+        const size_t sz_Hn = al256((size_t)n * D * 2);
+        const size_t sz_QKV = al256(std::max({ (size_t)n * 3 * D, (size_t)n * FF, (size_t)n * PK, (size_t)T * D }) * 2);
+        const size_t sz_GU = al256(std::max({ (size_t)n * 2 * FF * 2, (size_t)n * D * 4, rgb_bytes, (size_t)T * nout * 2 }));
+        const size_t sz_zero = al256((size_t)std::max(2 * FF, nout) * 4);
+        const size_t sz_ln = al256((size_t)2 * D * 4);
+        const size_t sz_w = al256(std::max({ (size_t)2 * FF * D, (size_t)D * 4 * D, (size_t)nout * nout }) * 2);
+        return sz_X + sz_Hn + sz_QKV + sz_GU + sz_zero + sz_ln + sz_w;
+    }
+
+    size_t stream_bytes() const {
+        const int n = max_tok * 4;
+        return stream_need(n, max_tok, (size_t)n * PATCH * PATCH * 3) + (1u << 20);
+    }
 
     // workspace for max_tok tokens (4 patches each); the merge and adapter reuse it (below)
     uint8_t* img;   // the image
@@ -263,8 +288,11 @@ struct Vision {
             {
                 const vector<uint8_t> w = read("v.patch_embd.weight", (size_t)D * K * 2);
                 cpe.assign((size_t)D * PK_CPU, 0);
-                for (int r = 0; r < D; r++)
+                gpe.assign((size_t)D * PK, 0);
+                for (int r = 0; r < D; r++) {
                     memcpy(&cpe[(size_t)r * PK_CPU], &w[(size_t)r * K * 2], K * 2);
+                    memcpy(&gpe[(size_t)r * PK], &w[(size_t)r * K * 2], K * 2);
+                }
             }
             {
                 const vector<uint8_t> w = read("mm.merge.weight", (size_t)D * 4 * D * 2);
@@ -281,14 +309,106 @@ struct Vision {
             cw2 = rf16("mm.2.weight", (size_t)nout * nout);
             brk = rf32("mm.img_break", nout);
             end = rf32("mm.img_end", nout);
-            printf("vision (RAM/CPU): loaded %d layers into RAM in %.2f s (0 MiB VRAM)\n", nl, now_ns() / 1e9 - t0);
+            printf("vision (RAM): loaded %d layers into pageable RAM in %.2f s (0 MiB permanent VRAM)\n", nl, now_ns() / 1e9 - t0);
         });
+    }
+
+    // RAM-resident -> GPU-streaming vision forward pass: borrows idle wave scratch VRAM (~240 MiB max for 1024 tokens),
+    // streams fp16 matrices one at a time from pageable RAM to GPU tensor cores, leaves 0 MiB permanent VRAM & 0 experts evicted.
+    void encode_gpu_stream(vis::Task& t, cudaStream_t st) {
+        std::lock_guard<std::mutex> lk(cpu_mu);
+        ensure_cpu_loaded();
+        const int px = t.w / PATCH, n = px * (t.h / PATCH), wt = t.w / CELL, ht = t.h / CELL, T = wt * ht;
+        const size_t need = stream_need(n, T, t.rgb.size());
+        if (!scratch_ptr || scratch_len < need) {
+            fprintf(stderr, "vision (RAM->GPU): scratch %.1f MiB < need %.1f MiB, falling back to CPU\n",
+                    scratch_len / 1048576.0, need / 1048576.0);
+            encode_cpu_unlocked(t);
+            return;
+        }
+
+        uint8_t* p = scratch_ptr;
+        auto take = [&](size_t bytes) -> void* {
+            void* r = p;
+            p += al256(bytes);
+            return r;
+        };
+        float* sX = (float*)take(std::max((size_t)n * D, (size_t)T * nout) * 4);
+        void* sHn = take((size_t)n * D * 2);
+        void* sQKV = take(std::max({ (size_t)n * 3 * D, (size_t)n * FF, (size_t)n * PK, (size_t)T * D }) * 2);
+        void* sGU = take(std::max({ (size_t)n * 2 * FF * 2, (size_t)n * D * 4, t.rgb.size(), (size_t)T * nout * 2 }));
+        float* szero = (float*)take((size_t)std::max(2 * FF, nout) * 4);
+        float* sln = (float*)take((size_t)2 * D * 4);
+        void* sw = take(std::max({ (size_t)2 * FF * D, (size_t)D * 4 * D, (size_t)nout * nout }) * 2);
+
+        uint8_t* simg = (uint8_t*)sGU;
+        void* spt = sQKV;
+        void* sU = sQKV;    // disjoint in time from sQKV (attention -> FFN)
+        void* sU1 = sGU;    // disjoint in time from sQKV (adapter w1 -> w2)
+        uint16_t* q = (uint16_t*)sQKV;
+
+        CK(cudaSetDevice(dev));
+        CK(cudaMemsetAsync(szero, 0, (size_t)std::max(2 * FF, nout) * 4, st));
+        CK(cudaMemcpyAsync(simg, t.rgb.data(), t.rgb.size(), cudaMemcpyHostToDevice, st));
+        m5n_vis_patches(simg, t.h, t.w, mean, sd, spt, st);
+        CK(cudaMemcpyAsync(sw, gpe.data(), gpe.size() * 2, cudaMemcpyHostToDevice, st));
+        op_hgemm(spt, sw, szero, sX, n, D, PK, 0, 0, st);
+        CK(cudaMemcpyAsync(sln, cpre.data(), (size_t)D * 4, cudaMemcpyHostToDevice, st));
+        op_rms(sX, D, sX, D, sln, 1, n, D, eps, st);
+
+        for (int l = 0; l < nl; l++) {
+            const CpuLayer& y = cL[l];
+            CK(cudaMemcpyAsync(sln, y.ln1.data(), (size_t)D * 4, cudaMemcpyHostToDevice, st));
+            CK(cudaMemcpyAsync(sln + D, y.ln2.data(), (size_t)D * 4, cudaMemcpyHostToDevice, st));
+            m5n_vis_rms(sX, sln, sHn, n, eps, st);
+            CK(cudaMemcpyAsync(sw, y.qkv.data(), y.qkv.size() * 2, cudaMemcpyHostToDevice, st));
+            for (int i = 0; i < 3; i++)
+                op_hgemm(sHn, (uint16_t*)sw + (size_t)i * D * D, szero, q + (size_t)i * n * D, n, D, D, 2, 0, st);
+            m5n_vis_rope(q, n, px, theta, st);
+            op_attn128(q, q + (size_t)n * D, q + (size_t)2 * n * D, (float*)sGU, 0, n, n, HEADS, HEADS, false, st);
+            op_to_half((float*)sGU, (uint16_t*)sHn, (size_t)n * D, 0, st);
+            CK(cudaMemcpyAsync(sw, y.o.data(), y.o.size() * 2, cudaMemcpyHostToDevice, st));
+            op_hgemm(sHn, sw, szero, sX, n, D, D, 1, 0, st);
+            m5n_vis_rms(sX, sln + D, sHn, n, eps, st);
+            CK(cudaMemcpyAsync(sw, y.gu.data(), y.gu.size() * 2, cudaMemcpyHostToDevice, st));
+            op_hgemm(sHn, sw, szero, sGU, n, 2 * FF, D, 2, 0, st);
+            m5n_vis_swiglu(sGU, sU, n, 1.f / FS, st);
+            CK(cudaMemcpyAsync(sw, y.down.data(), y.down.size() * 2, cudaMemcpyHostToDevice, st));
+            m5n_vis_scale(sw, (size_t)D * FF, FS, st);
+            op_hgemm(sU, sw, szero, sX, n, D, FF, 1, 0, st);
+        }
+
+        CK(cudaMemcpyAsync(sln, cmmn.data(), (size_t)D * 4, cudaMemcpyHostToDevice, st));
+        m5n_vis_rms(sX, sln, sHn, n, eps, st);
+        CK(cudaMemcpyAsync(sw, cmrg.data(), cmrg.size() * 2, cudaMemcpyHostToDevice, st));
+        op_hgemm(sHn, sw, szero, sQKV, T, D, 4 * D, 2, 0, st);
+        CK(cudaMemcpyAsync(sw, cw1.data(), cw1.size() * 2, cudaMemcpyHostToDevice, st));
+        op_hgemm(sQKV, sw, szero, sU1, T, nout, D, 3, 0, st);
+        CK(cudaMemcpyAsync(sw, cw2.data(), cw2.size() * 2, cudaMemcpyHostToDevice, st));
+        op_hgemm(sU1, sw, szero, sX, T, nout, nout, 0, 0, st);
+
+        vector<float> rows((size_t)T * nout);
+        CK(cudaMemcpyAsync(rows.data(), sX, rows.size() * 4, cudaMemcpyDeviceToHost, st));
+        CK(cudaStreamSynchronize(st));
+
+        t.nout = nout;
+        t.emb.clear();
+        t.emb.reserve((size_t)(wt + 1) * ht * nout);
+        for (int r = 0; r < ht; r++) {
+            t.emb.insert(t.emb.end(), rows.begin() + (size_t)r * wt * nout, rows.begin() + (size_t)(r + 1) * wt * nout);
+            const vector<float>& e = r + 1 < ht ? brk : end;
+            t.emb.insert(t.emb.end(), e.begin(), e.end());
+        }
     }
 
     // RAM-offloaded CPU vision forward pass (0 MiB GPU VRAM; exact fp32 math matching GPU encoder)
     void encode_cpu(vis::Task& t) {
         std::lock_guard<std::mutex> lk(cpu_mu);
         ensure_cpu_loaded();
+        encode_cpu_unlocked(t);
+    }
+
+    void encode_cpu_unlocked(vis::Task& t) {
         const int px = t.w / PATCH, n = px * (t.h / PATCH), wt = t.w / CELL, ht = t.h / CELL, T = wt * ht;
         const int nw = std::clamp((int)std::thread::hardware_concurrency() / 2, 1, 12);
 
@@ -495,10 +615,13 @@ struct Vision {
         }
     }
 
-    // the image's block of embeddings into t.emb, on stream st (or CPU/RAM when cpu_mode)
+    // the image's block of embeddings into t.emb, on stream st (RAM -> GPU streaming or CPU when cpu_mode)
     void encode(vis::Task& t, cudaStream_t st) {
         if (cpu_mode) {
-            encode_cpu(t);
+            if (st && scratch_ptr)
+                encode_gpu_stream(t, st);
+            else
+                encode_cpu(t);
             return;
         }
         const int px = t.w / PATCH, n = px * (t.h / PATCH), wt = t.w / CELL, ht = t.h / CELL, T = wt * ht;

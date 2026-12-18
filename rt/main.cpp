@@ -1546,8 +1546,8 @@ int main(int argc, char** argv) {
 
     // The vision encoder in the archive (or beside a loose manifest); its projection must match the model's width.
     typename A::Vision venc;
-    size_t vis_bytes = 0;   // its GPU VRAM weights and workspace (0: no vision or RAM/CPU offloaded)
-    bool vis_on = false, vis_cpu = false;
+    size_t vis_bytes = 0;   // its GPU VRAM weights and workspace (0: no vision or RAM-offloaded)
+    bool vis_on = false, vis_cpu = false, vis_stream = false;
     if ((mode == "serve" || mode == "vision") && cfg.b("vision")) {
         const string vp = fbr::model_part(manifest, "vision");
         const int vgpu = cfg.i("vision_gpu");
@@ -1555,11 +1555,14 @@ int main(int argc, char** argv) {
             size_t tot_vram = 0;
             for (int d = 0; d < ndev; d++)
                 tot_vram += gpu_info(gperm[d]).total;
-            // Offload M5N vision to RAM/CPU (0 MiB VRAM) when vision_gpu == -2, or automatically on <56 GiB VRAM
-            // when vision_gpu < 0 (auto) so images work without stealing ~1,050 hot GPU experts.
-            if (vgpu == -2 || (vgpu < 0 && tot_vram < (56ull << 30))) {
+            // Offload M5N vision to pageable RAM with on-demand GPU streaming (0 MiB permanent VRAM, borrows idle wave
+            // scratch between steps) when vision_gpu == -2 or auto on <56 GiB VRAM; vision_gpu == -3 forces CPU-only.
+            if (vgpu == -3) {
                 venc.cpu_mode = true;
                 vis_cpu = true;
+            } else if (vgpu == -2 || (vgpu < 0 && tot_vram < (56ull << 30))) {
+                venc.cpu_mode = true;
+                vis_stream = true;
             }
         }
         venc.dev = (int)(std::find(gperm.begin(), gperm.end(), vgpu) - gperm.begin());
@@ -1569,18 +1572,21 @@ int main(int argc, char** argv) {
         venc.max_tok = std::max(8, cfg.i("vision_max_tokens"));
         if (venc.load(vp, direct)) {
             vis_on = true;
-            vis_bytes = vis_cpu ? 0 : venc.bytes();
+            vis_bytes = (vis_cpu || vis_stream) ? 0 : venc.bytes();
         }
         if (vis_on && venc.nout != (dense ? dn::D : A::D)) {
             printf("vision: %s projects to %d, the model is %d wide\n", vp.c_str(), venc.nout, dense ? dn::D : A::D);
             vis_on = false;
             vis_cpu = false;
+            vis_stream = false;
             vis_bytes = 0;
         }
 
-        printf("vision: %s\n", vis_on ? (vis_cpu ? (vp + ", up to " + to_string(venc.max_tok) + " tokens an image, RAM/CPU (0 MiB VRAM, lazy-loaded)")
-                                                 : (vp + ", up to " + to_string(venc.max_tok) + " tokens an image, " + to_string(vis_bytes >> 20) +
-                                                    " MiB on " + gpu_name(venc.dev)))
+        printf("vision: %s\n", vis_on ? (vis_stream ? (vp + ", up to " + to_string(venc.max_tok) + " tokens an image, RAM -> " +
+                                                       gpu_name(venc.dev) + " streaming (0 MiB permanent VRAM, lazy-loaded)")
+                                                    : vis_cpu ? (vp + ", up to " + to_string(venc.max_tok) + " tokens an image, RAM/CPU (0 MiB VRAM, lazy-loaded)")
+                                                              : (vp + ", up to " + to_string(venc.max_tok) + " tokens an image, " + to_string(vis_bytes >> 20) +
+                                                                 " MiB on " + gpu_name(venc.dev)))
                                             .c_str()
                                       : ("no manifest at " + vp + ", images off").c_str());
     }
@@ -1596,11 +1602,19 @@ int main(int argc, char** argv) {
         f.read((char*)t.rgb.data(), t.rgb.size());
         Spaces sp;
         cudaStream_t st = nullptr;
-        if (!vis_cpu) {
+        if (vis_stream) {
+            if constexpr (A::m5n) {
+                const size_t sb = venc.stream_bytes();
+                Space* s = sp.add("vision stream scratch", venc.dev, sb);
+                venc.set_scratch(s->alloc(sb - (1u << 20), "vision stream scratch"), sb - (1u << 20));
+                CK(cudaSetDevice(venc.dev));
+                CK(cudaStreamCreate(&st));
+            }
+        } else if (!vis_cpu) {
             venc.place(sp.add("vision", venc.dev, vis_bytes));
             CK(cudaStreamCreate(&st));
         }
-        for (int r = 0; r < (vis_cpu ? 1 : 3); r++) {
+        for (int r = 0; r < (vis_cpu ? 1 : vis_stream ? 2 : 3); r++) {
             const uint64_t t0 = now_ns();
             venc.encode(t, st);
             printf("%d x %d: %zu tokens in %.1f ms\n", t.w, t.h, t.emb.size() / venc.nout, (now_ns() - t0) / 1e6);
@@ -2763,6 +2777,14 @@ int main(int argc, char** argv) {
                 pipes[w].stages.push_back(&m);
             }
         }
+        if constexpr (A::m5n) {
+            if (vis_stream && !pipes.empty() && venc.dev < (int)pipes[0].stages.size()) {
+                auto* st0 = pipes[0].stages[venc.dev];
+                venc.set_scratch(st0->scratch_ptr, st0->scratch_len);
+                printf("vision: borrowing %.0f MiB idle %s wave 0 scratch (max image needs %.0f MiB)\n",
+                       st0->scratch_len / 1048576.0, gpu_name(venc.dev).c_str(), venc.stream_bytes() / 1048576.0);
+            }
+        }
     });
 
     auto logits_of = [&](int w) {   // wave w's logits in host memory
@@ -3662,6 +3684,7 @@ int main(int argc, char** argv) {
     // boundary (their state in host memory), and after a reconfiguration the ones beyond the new slots or pages
     deque<unique_ptr<qfn::Seq>> waitq;
     map<Step*, shared_ptr<vis::Task>> vsteps;   // images being encoded: their steps
+    deque<shared_ptr<vis::Task>> vqueue;        // RAM -> GPU streaming images waiting for idle wave scratch
     auto encode = [&](qfn::Seq* q) {            // a GPU job on the encoder's GPU for each image q still has to run
         for (auto& im : q->imgs) {
             if (im.sent || im.p0 + im.nx * im.ny <= (int)q->toks.size())
@@ -3669,6 +3692,10 @@ int main(int argc, char** argv) {
 
             im.sent = true;
             auto t = im.task;
+            if (vis_stream) {
+                vqueue.push_back(t);
+                continue;
+            }
             Step* s = new Step;
             s->id = next_id++;
             s->wave = -1;
@@ -4439,10 +4466,10 @@ int main(int argc, char** argv) {
         pump.queued = (int)waitq.size();
 
         // with nothing in flight: a reconfiguration or expert promotions
-        bool any = false;
+        bool waves_busy = false;
         for (auto& f : fl)
-            any |= f.s != nullptr;
-        any |= !vsteps.empty() || pstep || (imager && imager->step);
+            waves_busy |= f.s != nullptr;
+        bool any = waves_busy || !vsteps.empty() || !vqueue.empty() || pstep || (imager && imager->step);
         // nor a copy under way, or done since the loops above let go of theirs: its slot and pages are the old memory's
         any |= kv.inflight || !held.empty() || std::any_of(act.begin(), act.end(), [](auto& q) { return q->kv != nullptr; });
         if (!any && reconf_pending) {
@@ -4460,6 +4487,21 @@ int main(int argc, char** argv) {
             switch_edits();
             edits_pending = false;
         }
+
+        // RAM -> GPU streaming vision: run exclusively while waves are idle so wave 0 scratch VRAM is borrowed safely
+        if (vis_stream && !waves_busy && vsteps.empty() && !vqueue.empty() && !reconf_pending && !edits_pending) {
+            auto t = vqueue.front();
+            vqueue.pop_front();
+            Step* s = new Step;
+            s->id = next_id++;
+            s->wave = -1;
+            s->t0 = now_ns();
+            Job* j = add_job(s, gpu[venc.dev], K_VISION, -1);
+            j->gpu = [&venc, t](Job&, void* st) { venc.encode(*t, (cudaStream_t)st); };
+            vsteps[s] = t;
+            submit(s);
+        }
+        const bool vis_want = vis_stream && (!vqueue.empty() || !vsteps.empty());
 
         // expert promotions alongside the steps: a plan when the last one is done and every step in flight began after it
         if (!dense && !xc.upload && cfg.b("promote") && !pstep && !reconf_pending && !edits_pending) {
@@ -4513,7 +4555,7 @@ int main(int argc, char** argv) {
                 idle.push_back(w);
         std::sort(idle.begin(), idle.end(), [&](int a, int b) { return t_idle[a] < t_idle[b]; });
         for (int w : idle) {
-            if (reconf_pending || edits_pending || in_stage0() >= stage0_most())
+            if (reconf_pending || edits_pending || vis_want || in_stage0() >= stage0_most())
                 break;
 
             for (qfn::Seq* q : seqs()) {   // cancelled, or the context is full
@@ -4608,7 +4650,7 @@ int main(int argc, char** argv) {
         // a prompt's next chunk on a still idle wave while its last one runs: the two chain per layer (rt/qfn.h Chain), so
         // one step's GPU work overlaps the other's CPU experts, and the GPUs pipeline one prompt
         for (int w : idle) {
-            if (reconf_pending || edits_pending || in_stage0() >= stage0_most())
+            if (reconf_pending || edits_pending || vis_want || in_stage0() >= stage0_most())
                 break;
             if (fl[w].s)
                 continue;
