@@ -31,6 +31,8 @@ void cu_quant(int w, const float* A, int M, int K, CuAct a, int path = CU_AUTO);
 int cu_act(int w);   // the activation format cu_quant writes for w: types with equal values can share one cu_quant
 // path CU_AUTO: GEMV for M <= 8, else tensor-core MMA. W: 16-byte aligned, 16 bytes of readable tail padding.
 void cu_gemm(int w, const uint8_t* W, size_t ldw, CuAct a, float* C, int M, int N, int K, int path);
+// up to 4 matrices of one type and K over the same pre-quantized activations in one GEMV launch (M <= 8; falls back to cu_gemm for M > 8)
+void cu_gemv_multi(int w, const CuMats& ms, size_t ldw, CuAct a, int M, int K);
 // up to 64 rows on the tensor cores, up to 8 in about the time of one: q2_K, q4_K, q6_K and the IQ types but iq4_nl,
 // K % 512 == 0, the activations from cu_quant with path CU_FEW (the same for all these types). cu_few: it takes M rows
 // of type w no slower than the GEMV (q4_K and q6_K from 1 row, q2_K, iq3_s and iq4_xs from 2, the others from 3)

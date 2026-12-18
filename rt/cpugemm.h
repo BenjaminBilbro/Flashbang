@@ -60,7 +60,8 @@ struct Registry {
                 n += reg(all.data() + n);
         all.resize(n);
         for (auto& k : all) {
-            if ((k.need & ~ci.feats) || k.isa > max_isa || strcmp(k.path, "i8"))
+            const bool ok_path = !strcmp(k.path, "i8") || (!strcmp(k.path, "f32") && k.w == fb::T_F16 && k.a == fb::T_F32);
+            if ((k.need & ~ci.feats) || k.isa > max_isa || !ok_path)
                 continue;
 
             const fb::Kernel*& b = best[k.w][k.a];
@@ -134,6 +135,33 @@ inline void run(int wt, const uint8_t* W, size_t ldw, const uint8_t* A, size_t l
     g.out = fb::T_F32;
     g.nb = N % 64 == 0 ? 64 : N % 32 == 0 ? 32 : 16;
     g.n0 = 0;   // every column and row, on this thread
+    g.n1 = N;
+    g.m0 = 0;
+    g.m1 = M;
+    k->fn(g);
+}
+
+// Y[m][n] = X[m] . W[n] for f16 weights W (N x K) and f32 activations X (M x K)
+inline void run_f16(const uint8_t* W, size_t ldw, const float* X, int M, int K, float* Y, int N) {
+    const fb::Kernel* k = g_reg.pick(fb::T_F16, fb::T_F32, M, K);
+    if (!k) {
+        fprintf(stderr, "no CPU kernel for f16 x f32\n");
+        exit(1);
+    }
+
+    fb::GemmArgs g{};
+    g.M = M;
+    g.N = N;
+    g.K = K;
+    g.A = (const uint8_t*)X;
+    g.lda = (size_t)K * 4;
+    g.W = W;
+    g.ldw = ldw;
+    g.C = (uint8_t*)Y;
+    g.ldc = (size_t)N * 4;
+    g.out = fb::T_F32;
+    g.nb = N % 64 == 0 ? 64 : N % 32 == 0 ? 32 : 16;
+    g.n0 = 0;
     g.n1 = N;
     g.m0 = 0;
     g.m1 = M;

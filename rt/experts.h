@@ -346,13 +346,29 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
         }();
         if (pin_on) {
             int npin = 0;
+            size_t pin_cap = SIZE_MAX;
+#ifdef _WIN32
+            // On Windows, keep at least 24 GiB of free physical RAM untouched (ullAvailPhys is measured AFTER
+            // preload_all already allocated & faulted the expert pages), and never pin more than half of TotalPhys.
+            MEMORYSTATUSEX ms{};
+            ms.dwLength = sizeof ms;
+            if (GlobalMemoryStatusEx(&ms)) {
+                const size_t reserve_phys = 24ull << 30;
+                const size_t half_total = (size_t)(ms.ullTotalPhys / 2);
+                pin_cap = ms.ullAvailPhys >= reserve_phys ? half_total : 0;
+            }
+#endif
+            size_t pinned_bytes = 0;
             for (int l = 0; l < NL; l++)
-                if (layer_sp[l]) {
+                if (layer_sp[l] && pinned_bytes + layer_sp[l]->cap <= pin_cap) {
                     host_pinned[l] = layer_sp[l]->pin();
-                    npin += host_pinned[l];
+                    if (host_pinned[l]) {
+                        pinned_bytes += layer_sp[l]->cap;
+                        npin++;
+                    }
                 }
             if (npin)
-                printf("pinned %d of %d expert DRAM layers for zero-copy H2D\n", npin, NL);
+                printf("pinned %d of %d expert DRAM layers (%.2f GiB) for zero-copy H2D\n", npin, NL, pinned_bytes / (double)(1ull << 30));
         }
     }
 
@@ -728,57 +744,68 @@ template <int NL_, int NE_, int FF_, int D_> struct ExpertCacheT : ExpertCounts 
             const int to = y.spares.back(), from = y.slot[c];
             y.spares.pop_back();
             const size_t nb = y.payload();
-            uint8_t* buf = ring + (n % RING) * stride;
-            Job* rd = add_job(s, io, K_LOAD, l);   // immutable preload, else the DRAM cache (moves to the GPU), else files
-            rd->aux = (uint32_t)nb;
-            rd->cpu = [this, &y, l, h, buf, nb](Job& j, int) {
-                j.kind = K_COPY;   // in the timeline a load only when it reads the files
-                if (full)
-                    memcpy(buf, preloaded(l, h), nb);
-                else if (auto bb = dram[dom(h)]->find((uint64_t)l * NE + h))
-                    memcpy(buf, bb->data(), nb);
-                else {
-                    j.kind = K_LOAD;
-                    read_bundle(y, h, buf);
-                    n_promo_read++;
-                }
-                if (!full)
-                    dram[dom(h)]->erase((uint64_t)l * NE + h);
-            };
-
-            Job* up = add_job(s, gpu[y.gpu], K_COPY, l, 1);
-            up->what = C_XIN;
-            uint8_t* dst = y.slab + (size_t)to * y.bytes;
-            up->gpu = [dst, buf, nb](Job&, void* st) { CK(cudaMemcpyAsync(dst, buf, nb, cudaMemcpyHostToDevice, (cudaStream_t)st)); };
-            up->aux = (uint32_t)nb;
-            edge(rd, up);
-            if (prev)
-                edge(prev, rd);
-            if (n >= RING)
-                edge(sent[n - RING], rd);
-            prev = rd;
-            sent.push_back(up);
-            ups[y.gpu].push_back(up);
-            if (back && dram[dom(c)]->cap >= nb) {
-                uint8_t* bb = back + (kept.size() % BACK) * stride;
-                const uint8_t* src = y.slab + (size_t)from * y.bytes;
-                Job* dn = add_job(s, gpu[y.gpu], K_COPY, l, 2);
-                dn->what = C_XOUT;
-                dn->gpu = [bb, src, nb](Job&, void* st) { CK(cudaMemcpyAsync(bb, src, nb, cudaMemcpyDeviceToHost, (cudaStream_t)st)); };
-                dn->aux = (uint32_t)nb;
-                Job* kp = add_job(s, io, K_COPY, l);
-                kp->cpu = [this, l, c, bb, nb](Job&, int) {
-                    heap::Scope scope(heap::Experts);
-                    auto b = dram[dom(c)]->blob(nb);
-                    memcpy(b->data(), bb, nb);
-                    dram[dom(c)]->put((uint64_t)l * NE + c, b);
+            if (full && host_pinned[l]) {
+                Job* up = add_job(s, gpu[y.gpu], K_COPY, l, 1);
+                up->what = C_XIN;
+                uint8_t* dst = y.slab + (size_t)to * y.bytes;
+                const uint8_t* src = preloaded(l, h);
+                up->gpu = [dst, src, nb](Job&, void* st) { CK(cudaMemcpyAsync(dst, src, nb, cudaMemcpyHostToDevice, (cudaStream_t)st)); };
+                up->aux = (uint32_t)nb;
+                ups[y.gpu].push_back(up);
+            } else {
+                const size_t rn = sent.size();
+                uint8_t* buf = ring + (rn % RING) * stride;
+                Job* rd = add_job(s, io, K_LOAD, l);   // immutable preload, else the DRAM cache (moves to the GPU), else files
+                rd->aux = (uint32_t)nb;
+                rd->cpu = [this, &y, l, h, buf, nb](Job& j, int) {
+                    j.kind = K_COPY;   // in the timeline a load only when it reads the files
+                    if (full)
+                        memcpy(buf, preloaded(l, h), nb);
+                    else if (auto bb = dram[dom(h)]->find((uint64_t)l * NE + h))
+                        memcpy(buf, bb->data(), nb);
+                    else {
+                        j.kind = K_LOAD;
+                        read_bundle(y, h, buf);
+                        n_promo_read++;
+                    }
+                    if (!full)
+                        dram[dom(h)]->erase((uint64_t)l * NE + h);
                 };
 
-                edge(rd, dn);
-                edge(dn, kp);
-                if (kept.size() >= BACK)
-                    edge(kept[kept.size() - BACK], dn);
-                kept.push_back(kp);
+                Job* up = add_job(s, gpu[y.gpu], K_COPY, l, 1);
+                up->what = C_XIN;
+                uint8_t* dst = y.slab + (size_t)to * y.bytes;
+                up->gpu = [dst, buf, nb](Job&, void* st) { CK(cudaMemcpyAsync(dst, buf, nb, cudaMemcpyHostToDevice, (cudaStream_t)st)); };
+                up->aux = (uint32_t)nb;
+                edge(rd, up);
+                if (prev)
+                    edge(prev, rd);
+                if (rn >= RING)
+                    edge(sent[rn - RING], rd);
+                prev = rd;
+                sent.push_back(up);
+                ups[y.gpu].push_back(up);
+                if (back && dram[dom(c)]->cap >= nb) {
+                    uint8_t* bb = back + (kept.size() % BACK) * stride;
+                    const uint8_t* src = y.slab + (size_t)from * y.bytes;
+                    Job* dn = add_job(s, gpu[y.gpu], K_COPY, l, 2);
+                    dn->what = C_XOUT;
+                    dn->gpu = [bb, src, nb](Job&, void* st) { CK(cudaMemcpyAsync(bb, src, nb, cudaMemcpyDeviceToHost, (cudaStream_t)st)); };
+                    dn->aux = (uint32_t)nb;
+                    Job* kp = add_job(s, io, K_COPY, l);
+                    kp->cpu = [this, l, c, bb, nb](Job&, int) {
+                        heap::Scope scope(heap::Experts);
+                        auto b = dram[dom(c)]->blob(nb);
+                        memcpy(b->data(), bb, nb);
+                        dram[dom(c)]->put((uint64_t)l * NE + c, b);
+                    };
+
+                    edge(rd, dn);
+                    edge(dn, kp);
+                    if (kept.size() >= BACK)
+                        edge(kept[kept.size() - BACK], dn);
+                    kept.push_back(kp);
+                }
             }
             int64_t* pt = patch[y.gpu] + 4 * np[y.gpu]++;
             pt[0] = (int64_t)(y.dslot + h);

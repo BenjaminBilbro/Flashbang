@@ -8,6 +8,9 @@
 #include <functional>
 #include <memory>
 #include <nvtx3/nvToolsExt.h>   // header-only; ranges and thread names show in Nsight Systems, no cost otherwise
+#ifdef _WIN32
+#include <intrin.h>
+#endif
 #ifndef _WIN32
 #include <pthread.h>
 #include <sched.h>
@@ -290,6 +293,7 @@ struct CpuPool {
     vector<string> wname;        // per worker: its name (and telemetry row)
     vector<thread> th;
     uint64_t seq = 0;          // pushes so far
+    atomic<int> qitems{ 0 };   // queued work items (fast check for short spin before kernel sleep)
     int lo_cap = INT_MAX;      // the last workers that may run prompt work
     int row0 = 0;              // the first worker's telemetry row
     bool quit = false;
@@ -320,6 +324,7 @@ struct CpuPool {
         {
             lock_guard l(mu);
             q[j->st && j->st->prefill > 0][k].push_back({ seq++, j });
+            qitems.fetch_add(j->items, std::memory_order_release);
         }
 
         cv.notify_all();
@@ -344,10 +349,21 @@ struct CpuPool {
         name_thread(wname[w]);
         if (!pin.empty())
             pin_thread(pin[w]);
+        const bool spin_ok = !pin.empty();
         for (;;) {
             // the next item of the oldest job of the first class with work (prompt work on the last lo_cap workers)
             Job* j;
             int item;
+            if (spin_ok && qitems.load(std::memory_order_acquire) <= 0 && !quit) {
+                const uint64_t t0 = now_ns();
+                while (qitems.load(std::memory_order_acquire) <= 0 && !quit && now_ns() - t0 < 80000ull) {
+#if defined(_WIN32) && (defined(_M_X64) || defined(_M_IX86))
+                    _mm_pause();
+#elif defined(__x86_64__) || defined(__i386__)
+                    __builtin_ia32_pause();
+#endif
+                }
+            }
             {
                 unique_lock l(mu);
                 int k = -1, c = 0;
@@ -363,6 +379,7 @@ struct CpuPool {
 
                 j = q[c][k].front().j;
                 item = j->next_item++;
+                qitems.fetch_sub(1, std::memory_order_relaxed);
                 if (item + 1 >= j->items)
                     q[c][k].pop_front();
             }

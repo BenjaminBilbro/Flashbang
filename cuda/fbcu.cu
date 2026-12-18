@@ -698,6 +698,86 @@ template <int T, int MR, bool PASS = false> __global__ void __launch_bounds__(12
     }
 }
 
+// multi-matrix GEMV over shared activations: up to 4 matrices of the same type, K, and ldw in one launch
+template <int T, int MR> __global__ void __launch_bounds__(128)
+    k_gemv_multi(CuMats ms, size_t ldw, CuAct a, int M, int K) {
+    using F = Fmt<T>;
+    constexpr int SEG = F::BY * 1024 / F::QK, NV = (SEG + 30) / 16;
+    __shared__ uint4 sbuf[4][NV + 2];
+    const int lane = threadIdx.x & 31, wid = threadIdx.x >> 5, nc = K / 32;
+    int n = blockIdx.x * 4 + wid, mi = 0;
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+        if (n < ms.N[i]) {
+            mi = i;
+            break;
+        }
+        n -= ms.N[i];
+        mi = i + 1;
+    }
+    if (mi >= 4 || n >= ms.N[mi])
+        return;
+
+    const int N = ms.N[mi];
+    float* __restrict__ C = ms.C[mi];
+    const uint8_t* src = ms.W[mi] + (size_t)n * ldw;
+    const int8_t* aq[MR];
+    const float *as[MR], *am[MR];
+    for (int r = 0; r < MR; r++) {
+        const int rr = r < M ? r : 0;
+        aq[r] = a.q + (size_t)rr * K + 32 * lane;
+        as[r] = a.s + (size_t)rr * nc + lane;
+        am[r] = a.m + (size_t)rr * (K / F::G) + 32 / F::G * lane;
+    }
+
+    float acc[MR] = {};
+    for (int c0 = 0; c0 < nc; c0 += 32, src += SEG) {
+        const int nch = min(32, nc - c0), lead = (int)((uintptr_t)src & 15), nv = (F::BY * nch * 32 / F::QK + lead + 15) / 16;
+        const uint4* s16 = (const uint4*)(src - lead);
+        for (int j = 0; j < (NV + 31) / 32; j++)
+            if (lane + 32 * j < nv)
+                sbuf[wid][lane + 32 * j] = __ldg(s16 + lane + 32 * j);
+        __syncwarp();
+        if (lane < nch) {
+            const Q32 q = dec_at<T>((const uint8_t*)sbuf[wid] + lead, 32 * lane);
+            for (int r = 0; r < MR; r++) {
+                const int4* ap = (const int4*)(aq[r] + 32 * c0);
+                const int4 x0 = ap[0], x1 = ap[1];
+                int d0 = __dp4a((int)q.w[0], x0.x, 0), d1 = __dp4a((int)q.w[4], x1.x, 0);
+                d0 = __dp4a((int)q.w[1], x0.y, d0);
+                d1 = __dp4a((int)q.w[5], x1.y, d1);
+                d0 = __dp4a((int)q.w[2], x0.z, d0);
+                d1 = __dp4a((int)q.w[6], x1.z, d1);
+                d0 = __dp4a((int)q.w[3], x0.w, d0);
+                d1 = __dp4a((int)q.w[7], x1.w, d1);
+                float v;
+                if (F::IS)
+                    v = q.s[0] * (float)(F::G == 32 ? q.is[0] * (d0 + d1) : q.is[0] * d0 + q.is[1] * d1);
+                else if (F::G == 32)
+                    v = q.s[0] * (float)(d0 + d1);
+                else
+                    v = q.s[0] * (float)d0 + q.s[1] * (float)d1;
+                v *= as[r][c0];
+                if (F::MIN && F::G == 32)
+                    v += q.m[0] * am[r][c0];
+                if (F::MIN && F::G == 16)
+                    v += q.m[0] * am[r][2 * c0] + q.m[1] * am[r][2 * c0 + 1];
+                acc[r] += v;
+            }
+        }
+
+        __syncwarp();
+    }
+
+    for (int r = 0; r < MR; r++) {
+        float v = acc[r];
+        for (int o = 16; o; o >>= 1)
+            v += __shfl_xor_sync(0xffffffff, v, o);
+        if (lane == 0 && r < M)
+            C[(size_t)r * N + n] = v;
+    }
+}
+
 // grouped GEMV (MoE experts): the k_gemv warp loop for W row n against m <= MR activation rows given by position
 // (rows[p] or p itself), output rows p0 .. p0 + m
 template <int T, int MR> __device__ __forceinline__ void gemv_rows(const uint8_t* src, uint4* sb, CuAct a, const int* rows, float* C, int N,
@@ -2073,6 +2153,35 @@ void cu_gemm(int w, const uint8_t* W, size_t ldw, CuAct a, float* C, int M, int 
 #define X(T)                                                                                                                               \
     if (w == T)                                                                                                                            \
         return launch<T>(W, ldw, a, C, M, N, K, path);
+    CU_TYPES(X)
+#undef X
+}
+
+template <int T> static void launch_multi(const CuMats& ms, size_t ldw, CuAct a, int M, int K) {
+    if (M <= 8) {
+        const int tot = ms.N[0] + ms.N[1] + ms.N[2] + ms.N[3];
+        const int nb = (tot + 3) / 4;
+        if (M <= 1)
+            cu_launch(k_gemv_multi<T, 1>, nb, 128, 0, cu_default_stream, ms, ldw, a, M, K);
+        else if (M <= 2)
+            cu_launch(k_gemv_multi<T, 2>, nb, 128, 0, cu_default_stream, ms, ldw, a, M, K);
+        else if (M <= 4)
+            cu_launch(k_gemv_multi<T, 4>, nb, 128, 0, cu_default_stream, ms, ldw, a, M, K);
+        else
+            cu_launch(k_gemv_multi<T, 8>, nb, 128, 0, cu_default_stream, ms, ldw, a, M, K);
+        if (!cu_recorder)
+            CK(cudaGetLastError());
+        return;
+    }
+    for (int i = 0; i < 4; i++)
+        if (ms.N[i] > 0)
+            launch<T>(ms.W[i], ldw, a, ms.C[i], M, ms.N[i], K, M <= 32 ? CU_MMA32 : CU_MMA);
+}
+
+void cu_gemv_multi(int w, const CuMats& ms, size_t ldw, CuAct a, int M, int K) {
+#define X(T)                                                                                                                               \
+    if (w == T)                                                                                                                            \
+        return launch_multi<T>(ms, ldw, a, M, K);
     CU_TYPES(X)
 #undef X
 }

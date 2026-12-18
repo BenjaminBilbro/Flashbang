@@ -39,7 +39,8 @@ struct Vision {
     static constexpr float FS = 64.f;
     int nout = 3072;   // the text model's width (the adapter's)
     int dev = 0;
-    int max_tok = 1024;   // the largest image, in merged tokens (sizes the workspace)
+    bool cpu_mode = false;   // RAM-offloaded CPU vision encoder (0 MiB GPU VRAM, lazy-loaded on first image)
+    int max_tok = 1024;      // the largest image, in merged tokens (sizes the workspace)
     int nl = 0;
     int side = 1540;   // an image's sides at most
     float eps = 1e-5f;
@@ -61,6 +62,18 @@ struct Vision {
     void *w1, *w2;            // the adapter, f16
     float* zero;              // a zero bias (op_hgemm adds one)
     vector<float> brk, end;   // the [IMG_BREAK] and [IMG_END] rows
+
+    // RAM-offloaded CPU weights (lazy-loaded once on first image when cpu_mode == true; 0 MiB VRAM)
+    static constexpr int PK_CPU = 640;   // PK padded to a multiple of 64 for AVX2 cpug::gemm
+    struct CpuLayer {
+        vector<uint16_t> qkv, o, gu, down;
+        vector<float> ln1, ln2;
+    };
+    vector<CpuLayer> cL;
+    vector<uint16_t> cpe, cmrg, cw1, cw2;
+    vector<float> cpre, cmmn;
+    std::once_flag cpu_loaded;
+    std::mutex cpu_mu;
 
     // workspace for max_tok tokens (4 patches each); the merge and adapter reuse it (below)
     uint8_t* img;   // the image
@@ -207,8 +220,287 @@ struct Vision {
         CK(cudaDeviceSynchronize());
     }
 
-    // the image's block of embeddings into t.emb, on stream st
+    // lazy-load fp16 vision weights into normal pageable RAM (0 MiB GPU VRAM)
+    void ensure_cpu_loaded() {
+        std::call_once(cpu_loaded, [&] {
+            heap::Scope scope(heap::Vision);
+            const double t0 = now_ns() / 1e9;
+            auto rf16 = [&](const string& name, size_t n) {
+                const vector<uint8_t> b = read(name, n * 2);
+                vector<uint16_t> v(n);
+                memcpy(v.data(), b.data(), n * 2);
+                return v;
+            };
+            auto rf32 = [&](const string& name, size_t n) {
+                const vector<uint8_t> b = read(name, n * 4);
+                vector<float> v(n);
+                memcpy(v.data(), b.data(), n * 4);
+                return v;
+            };
+            cL.resize(nl);
+            for (int l = 0; l < nl; l++) {
+                const string b = "v.blk." + to_string(l) + ".";
+                CpuLayer& y = cL[l];
+                y.qkv.resize((size_t)3 * D * D);
+                const char* qkv[] = { "attn_q.weight", "attn_k.weight", "attn_v.weight" };
+                for (int i = 0; i < 3; i++) {
+                    const vector<uint8_t> tmp = read(b + qkv[i], (size_t)D * D * 2);
+                    memcpy(y.qkv.data() + (size_t)i * D * D, tmp.data(), tmp.size());
+                }
+                y.o = rf16(b + "attn_out.weight", (size_t)D * D);
+                y.gu.resize((size_t)2 * FF * D);
+                {
+                    const vector<uint8_t> tg = read(b + "ffn_gate.weight", (size_t)FF * D * 2);
+                    const vector<uint8_t> tu = read(b + "ffn_up.weight", (size_t)FF * D * 2);
+                    memcpy(y.gu.data(), tg.data(), tg.size());
+                    memcpy(y.gu.data() + (size_t)FF * D, tu.data(), tu.size());
+                }
+                y.down = rf16(b + "ffn_down.weight", (size_t)D * FF);
+                y.ln1 = rf32(b + "ln1.weight", D);
+                y.ln2 = rf32(b + "ln2.weight", D);
+            }
+            const int K = 3 * PATCH * PATCH;
+            {
+                const vector<uint8_t> w = read("v.patch_embd.weight", (size_t)D * K * 2);
+                cpe.assign((size_t)D * PK_CPU, 0);
+                for (int r = 0; r < D; r++)
+                    memcpy(&cpe[(size_t)r * PK_CPU], &w[(size_t)r * K * 2], K * 2);
+            }
+            {
+                const vector<uint8_t> w = read("mm.merge.weight", (size_t)D * 4 * D * 2);
+                const uint16_t* a = (const uint16_t*)w.data();
+                cmrg.resize((size_t)D * 4 * D);
+                for (size_t o = 0; o < D; o++)
+                    for (int c = 0; c < D; c++)
+                        for (int k = 0; k < 4; k++)
+                            cmrg[(o * 4 + k) * D + c] = a[(o * D + c) * 4 + k];
+            }
+            cpre = rf32("v.pre_ln.weight", D);
+            cmmn = rf32("v.mm_norm.weight", D);
+            cw1 = rf16("mm.1.weight", (size_t)nout * D);
+            cw2 = rf16("mm.2.weight", (size_t)nout * nout);
+            brk = rf32("mm.img_break", nout);
+            end = rf32("mm.img_end", nout);
+            printf("vision (RAM/CPU): loaded %d layers into RAM in %.2f s (0 MiB VRAM)\n", nl, now_ns() / 1e9 - t0);
+        });
+    }
+
+    // RAM-offloaded CPU vision forward pass (0 MiB GPU VRAM; exact fp32 math matching GPU encoder)
+    void encode_cpu(vis::Task& t) {
+        std::lock_guard<std::mutex> lk(cpu_mu);
+        ensure_cpu_loaded();
+        const int px = t.w / PATCH, n = px * (t.h / PATCH), wt = t.w / CELL, ht = t.h / CELL, T = wt * ht;
+        const int nw = std::clamp((int)std::thread::hardware_concurrency() / 2, 1, 12);
+
+        auto par = [&](int count, auto&& fn) {
+            if (nw <= 1 || count <= 1) {
+                fn(0, count);
+                return;
+            }
+            const int nt = std::min(nw, count);
+            vector<thread> th;
+            th.reserve(nt);
+            for (int ti = 0; ti < nt; ti++) {
+                const int a = count * ti / nt, b = count * (ti + 1) / nt;
+                th.emplace_back([&, a, b] { fn(a, b); });
+            }
+            for (auto& x : th)
+                x.join();
+        };
+
+        auto gemm_f16 = [&](const uint16_t* W, const float* A, int M, int K, float* C, int N, bool add = false) {
+            const size_t ldw = (size_t)K * 2;
+            if (M >= nw) {
+                par(M, [&](int m0, int m1) {
+                    const int mm = m1 - m0;
+                    if (add) {
+                        vector<float> tmp((size_t)mm * N);
+                        cpug::run_f16((const uint8_t*)W, ldw, A + (size_t)m0 * K, mm, K, tmp.data(), N);
+                        float* dst = C + (size_t)m0 * N;
+                        for (size_t i = 0; i < (size_t)mm * N; i++)
+                            dst[i] += tmp[i];
+                    } else {
+                        cpug::run_f16((const uint8_t*)W, ldw, A + (size_t)m0 * K, mm, K, C + (size_t)m0 * N, N);
+                    }
+                });
+            } else {
+                const int nc = (N + 63) / 64;
+                par(nc, [&](int c0, int c1) {
+                    const int n0 = c0 * 64, nn = std::min(N, c1 * 64) - n0;
+                    if (nn <= 0)
+                        return;
+                    vector<float> tmp((size_t)M * nn);
+                    cpug::run_f16((const uint8_t*)(W + (size_t)n0 * K), ldw, A, M, K, tmp.data(), nn);
+                    for (int m = 0; m < M; m++) {
+                        float* dst = C + (size_t)m * N + n0;
+                        const float* src = tmp.data() + (size_t)m * nn;
+                        if (add)
+                            for (int j = 0; j < nn; j++)
+                                dst[j] += src[j];
+                        else
+                            memcpy(dst, src, (size_t)nn * 4);
+                    }
+                });
+            }
+        };
+
+        auto rms_norm = [&](const float* src, const float* w, float* dst, int rows) {
+            par(rows, [&](int r0, int r1) {
+                for (int r = r0; r < r1; r++) {
+                    const float* x = src + (size_t)r * D;
+                    float* y = dst + (size_t)r * D;
+                    float ss = 0.f;
+                    for (int i = 0; i < D; i++)
+                        ss += x[i] * x[i];
+                    const float rs = 1.f / std::sqrt(ss / D + eps);
+                    for (int i = 0; i < D; i++)
+                        y[i] = x[i] * rs * w[i];
+                }
+            });
+        };
+
+        // 1. Extract patches in 2x2 merge order (padded to PK_CPU = 640)
+        vector<float> pt((size_t)n * PK_CPU, 0.f);
+        par(n, [&](int p0, int p1) {
+            for (int p = p0; p < p1; p++) {
+                const int g = p / 4, r = p % 4;
+                const int py = g / (px / 2) * 2 + r / 2, px0 = g % (px / 2) * 2 + r % 2;
+                float* dst = pt.data() + (size_t)p * PK_CPU;
+                for (int ch = 0; ch < 3; ch++)
+                    for (int ky = 0; ky < PATCH; ky++)
+                        for (int kx = 0; kx < PATCH; kx++) {
+                            const size_t idx = ((size_t)(py * PATCH + ky) * t.w + px0 * PATCH + kx) * 3 + ch;
+                            dst[ch * PATCH * PATCH + ky * PATCH + kx] = ((float)t.rgb[idx] / 255.f - mean[ch]) / sd[ch];
+                        }
+            }
+        });
+
+        vector<float> X((size_t)n * D), Hn((size_t)n * D), Q((size_t)n * D), K((size_t)n * D), V((size_t)n * D);
+        vector<float> AO((size_t)n * D), GU((size_t)n * 2 * FF), U((size_t)n * FF);
+
+        gemm_f16(cpe.data(), pt.data(), n, PK_CPU, X.data(), D);
+        rms_norm(X.data(), cpre.data(), X.data(), n);
+
+        // Precompute 2D RoPE cos/sin per patch & pair (64 pairs/head)
+        vector<float> rcos((size_t)n * 64), rsin((size_t)n * 64);
+        float freq[64];
+        for (int j = 0; j < 64; j++) {
+            const int f = j < 32 ? 2 * j : 2 * (j - 32) + 1;
+            freq[j] = 1.f / std::pow(theta, f / 64.f);
+        }
+        for (int p = 0; p < n; p++) {
+            const int g = p / 4, r = p % 4;
+            const int py = g / (px / 2) * 2 + r / 2, px0 = g % (px / 2) * 2 + r % 2;
+            for (int j = 0; j < 64; j++) {
+                const float ang = (float)(j < 32 ? py : px0) * freq[j];
+                rcos[(size_t)p * 64 + j] = std::cos(ang);
+                rsin[(size_t)p * 64 + j] = std::sin(ang);
+            }
+        }
+        auto apply_rope = [&](float* qk) {
+            par(n, [&](int p0, int p1) {
+                for (int p = p0; p < p1; p++) {
+                    const float *cs = rcos.data() + (size_t)p * 64, *sn = rsin.data() + (size_t)p * 64;
+                    for (int h = 0; h < HEADS; h++) {
+                        float* v = qk + (size_t)p * D + h * HD;
+                        for (int j = 0; j < 64; j++) {
+                            const float a = v[2 * j], b = v[2 * j + 1];
+                            v[2 * j] = a * cs[j] - b * sn[j];
+                            v[2 * j + 1] = a * sn[j] + b * cs[j];
+                        }
+                    }
+                }
+            });
+        };
+
+        const float ascale = 1.f / std::sqrt((float)HD);
+        for (int l = 0; l < nl; l++) {
+            const CpuLayer& y = cL[l];
+            rms_norm(X.data(), y.ln1.data(), Hn.data(), n);
+            gemm_f16(y.qkv.data(), Hn.data(), n, D, Q.data(), D);
+            gemm_f16(y.qkv.data() + (size_t)D * D, Hn.data(), n, D, K.data(), D);
+            gemm_f16(y.qkv.data() + (size_t)2 * D * D, Hn.data(), n, D, V.data(), D);
+            apply_rope(Q.data());
+            apply_rope(K.data());
+
+            // Full bidirectional self-attention: parallelize across HEADS * n
+            par(HEADS, [&](int h0, int h1) {
+                vector<float> scores(n);
+                for (int h = h0; h < h1; h++) {
+                    for (int qi = 0; qi < n; qi++) {
+                        const float* qr = Q.data() + (size_t)qi * D + h * HD;
+                        float mx = -1e30f;
+                        for (int ki = 0; ki < n; ki++) {
+                            const float* kr = K.data() + (size_t)ki * D + h * HD;
+                            float s = 0.f;
+                            for (int d = 0; d < HD; d++)
+                                s += qr[d] * kr[d];
+                            s *= ascale;
+                            scores[ki] = s;
+                            if (s > mx)
+                                mx = s;
+                        }
+                        float sum = 0.f;
+                        for (int ki = 0; ki < n; ki++) {
+                            const float e = std::exp(scores[ki] - mx);
+                            scores[ki] = e;
+                            sum += e;
+                        }
+                        const float inv = 1.f / sum;
+                        float* out = AO.data() + (size_t)qi * D + h * HD;
+                        memset(out, 0, HD * 4);
+                        for (int ki = 0; ki < n; ki++) {
+                            const float w = scores[ki] * inv;
+                            const float* vr = V.data() + (size_t)ki * D + h * HD;
+                            for (int d = 0; d < HD; d++)
+                                out[d] += w * vr[d];
+                        }
+                    }
+                }
+            });
+
+            gemm_f16(y.o.data(), AO.data(), n, D, X.data(), D, true);
+            rms_norm(X.data(), y.ln2.data(), Hn.data(), n);
+            gemm_f16(y.gu.data(), Hn.data(), n, D, GU.data(), 2 * FF);
+            par(n, [&](int r0, int r1) {
+                for (int r = r0; r < r1; r++) {
+                    const float* gr = GU.data() + (size_t)r * 2 * FF;
+                    const float* ur = gr + FF;
+                    float* dst = U.data() + (size_t)r * FF;
+                    for (int i = 0; i < FF; i++) {
+                        const float g = gr[i];
+                        dst[i] = g / (1.f + std::exp(-g)) * ur[i];
+                    }
+                }
+            });
+            gemm_f16(y.down.data(), U.data(), n, FF, X.data(), D, true);
+        }
+
+        // Merge 2x2 patches + GELU adapter
+        rms_norm(X.data(), cmmn.data(), Hn.data(), n);
+        vector<float> M((size_t)T * D), A1((size_t)T * nout), rows((size_t)T * nout);
+        gemm_f16(cmrg.data(), Hn.data(), T, 4 * D, M.data(), D);
+        gemm_f16(cw1.data(), M.data(), T, D, A1.data(), nout);
+        for (float& v : A1)
+            v = 0.5f * v * (1.f + std::tanh(0.7978845608f * (v + 0.044715f * v * v * v)));
+        gemm_f16(cw2.data(), A1.data(), T, nout, rows.data(), nout);
+
+        t.nout = nout;
+        t.emb.clear();
+        t.emb.reserve((size_t)(wt + 1) * ht * nout);
+        for (int r = 0; r < ht; r++) {
+            t.emb.insert(t.emb.end(), rows.begin() + (size_t)r * wt * nout, rows.begin() + (size_t)(r + 1) * wt * nout);
+            const vector<float>& e = r + 1 < ht ? brk : end;
+            t.emb.insert(t.emb.end(), e.begin(), e.end());
+        }
+    }
+
+    // the image's block of embeddings into t.emb, on stream st (or CPU/RAM when cpu_mode)
     void encode(vis::Task& t, cudaStream_t st) {
+        if (cpu_mode) {
+            encode_cpu(t);
+            return;
+        }
         const int px = t.w / PATCH, n = px * (t.h / PATCH), wt = t.w / CELL, ht = t.h / CELL, T = wt * ht;
         uint16_t* q = (uint16_t*)QKV;
         CK(cudaMemcpyAsync(img, t.rgb.data(), t.rgb.size(), cudaMemcpyHostToDevice, st));

@@ -1401,7 +1401,7 @@ int main(int argc, char** argv) {
         const int n = cfg.i("step_tokens");
         const int auto_t = A::m5n ? MTX : need * 1.2 < have ? 1024 : MT;
         step_tokens = std::clamp(n > 0 ? n : auto_t, MT, MTX);
-        step_rows = step_tokens > MT ? MSX : MS;
+        step_rows = A::m5n ? MS : step_tokens > MT ? MSX : MS;
     }
     cu_fp4_parts = std::clamp(cfg.i("fp4_parts"), 0, 2);
     const int TMAX = A::glm || A::m5n ? step_tokens : qfn::TMAX, LMAX = A::glm || A::m5n ? step_rows : qfn::LMAX;   // tokens, logit rows a step
@@ -1488,12 +1488,19 @@ int main(int argc, char** argv) {
             }
         }
     }
-    if (cfg.b("mtp") && mode != "kbench" && A::m5n) {   // M5N's MTP layer: a block of its own, every expert on the last GPU
+    if (cfg.b("mtp") && mode != "kbench" && A::m5n) {   // M5N's MTP layer: offload its 512 experts (1.71 GB) to CPU/DRAM when main experts don't all fit in VRAM
         const string mp = fbr::model_part(manifest, "mtp");
         has_mtp = tc.model.load(mp, false, direct) && tc.model.find("mtp.eh_proj.weight");
-        if (has_mtp)
-            TensorCache::nextn = "mtp.";   // its experts with the dense weights
-        printf("MTP: %s\n", has_mtp ? mp.c_str() : ("no manifest at " + mp + ", drafts off").c_str());
+        if (has_mtp) {
+            size_t tot_vram = 0;
+            for (int d = 0; d < ndev; d++)
+                tot_vram += gpu_info(gperm[d]).total;
+            static const bool force_gpu = getenv("FB_M5N_MTP_GPU_EXPS") && atoi(getenv("FB_M5N_MTP_GPU_EXPS")) != 0;
+            if (force_gpu || tot_vram >= (56ull << 30))
+                TensorCache::nextn = "mtp.";   // keep MTP experts on GPU only if the whole model fits
+        }
+        printf("MTP: %s%s\n", has_mtp ? mp.c_str() : ("no manifest at " + mp + ", drafts off").c_str(),
+               has_mtp && TensorCache::nextn.empty() ? " (MTP experts on CPU/DRAM, +1.71 GB VRAM for main experts)" : "");
     }
 
     // the MTP chain (QFN, dense models, M5N): its drafts' embeddings are the draft vocabulary's rows (M5N: token_embd's, in
@@ -1530,8 +1537,8 @@ int main(int argc, char** argv) {
     else if (qfn::mtp_depth > 1)
         printf("MTP chain: up to %d drafts a step, each after the first at a draft-head probability of %.2f or more\n",
                qfn::mtp_depth, qfn::mtp_min_p);
-    // copied drafts (QFN, while it drafts): from the sequence's own context (rt/copy.h)
-    qfn::copy_depth = A::qfn && !dense && (has_mtp || has_df) ? std::clamp(cfg.i("copy_drafts"), 0, qfn::CMAX) : 0;
+    // copied drafts (QFN and M5N, while drafting): from the sequence's own context (rt/copy.h)
+    qfn::copy_depth = (A::qfn || A::m5n) && !dense && (has_mtp || has_df) ? std::clamp(cfg.i("copy_drafts"), 0, qfn::CMAX) : 0;
     if (qfn::copy_depth)
         printf("copied drafts: up to %d a step, from the sequence's own context where they bring more tokens a second than the %s\n",
                qfn::copy_depth, has_df ? "DFlash2 drafter's" : "MTP layer's");
@@ -1539,29 +1546,47 @@ int main(int argc, char** argv) {
 
     // The vision encoder in the archive (or beside a loose manifest); its projection must match the model's width.
     typename A::Vision venc;
-    size_t vis_bytes = 0;   // its weights and workspace (0: no vision)
+    size_t vis_bytes = 0;   // its GPU VRAM weights and workspace (0: no vision or RAM/CPU offloaded)
+    bool vis_on = false, vis_cpu = false;
     if ((mode == "serve" || mode == "vision") && cfg.b("vision")) {
         const string vp = fbr::model_part(manifest, "vision");
-        venc.dev = (int)(std::find(gperm.begin(), gperm.end(), cfg.i("vision_gpu")) - gperm.begin());
+        const int vgpu = cfg.i("vision_gpu");
+        if constexpr (A::m5n) {
+            size_t tot_vram = 0;
+            for (int d = 0; d < ndev; d++)
+                tot_vram += gpu_info(gperm[d]).total;
+            // Offload M5N vision to RAM/CPU (0 MiB VRAM) when vision_gpu == -2, or automatically on <56 GiB VRAM
+            // when vision_gpu < 0 (auto) so images work without stealing ~1,050 hot GPU experts.
+            if (vgpu == -2 || (vgpu < 0 && tot_vram < (56ull << 30))) {
+                venc.cpu_mode = true;
+                vis_cpu = true;
+            }
+        }
+        venc.dev = (int)(std::find(gperm.begin(), gperm.end(), vgpu) - gperm.begin());
         if (venc.dev >= ndev)
             venc.dev = most_sms(ndev);
 
         venc.max_tok = std::max(8, cfg.i("vision_max_tokens"));
-        if (venc.load(vp, direct))
-            vis_bytes = venc.bytes();
-        if (vis_bytes && venc.nout != (dense ? dn::D : A::D)) {
+        if (venc.load(vp, direct)) {
+            vis_on = true;
+            vis_bytes = vis_cpu ? 0 : venc.bytes();
+        }
+        if (vis_on && venc.nout != (dense ? dn::D : A::D)) {
             printf("vision: %s projects to %d, the model is %d wide\n", vp.c_str(), venc.nout, dense ? dn::D : A::D);
+            vis_on = false;
+            vis_cpu = false;
             vis_bytes = 0;
         }
 
-        printf("vision: %s\n", vis_bytes ? (vp + ", up to " + to_string(venc.max_tok) + " tokens an image, " + to_string(vis_bytes >> 20) +
-                                            " MiB on " + gpu_name(venc.dev))
-                                               .c_str()
-                                         : ("no manifest at " + vp + ", images off").c_str());
+        printf("vision: %s\n", vis_on ? (vis_cpu ? (vp + ", up to " + to_string(venc.max_tok) + " tokens an image, RAM/CPU (0 MiB VRAM, lazy-loaded)")
+                                                 : (vp + ", up to " + to_string(venc.max_tok) + " tokens an image, " + to_string(vis_bytes >> 20) +
+                                                    " MiB on " + gpu_name(venc.dev)))
+                                            .c_str()
+                                      : ("no manifest at " + vp + ", images off").c_str());
     }
 
     if (mode == "vision") {   // an image's embeddings, into <image>.f32 (to check the encoder against a reference)
-        if (!vis_bytes)
+        if (!vis_on)
             return 1;
 
         vis::Task t;
@@ -1570,17 +1595,20 @@ int main(int argc, char** argv) {
         t.rgb.resize((size_t)t.w * t.h * 3);
         f.read((char*)t.rgb.data(), t.rgb.size());
         Spaces sp;
-        venc.place(sp.add("vision", venc.dev, vis_bytes));
-        cudaStream_t st;
-        CK(cudaStreamCreate(&st));
-        for (int r = 0; r < 3; r++) {
+        cudaStream_t st = nullptr;
+        if (!vis_cpu) {
+            venc.place(sp.add("vision", venc.dev, vis_bytes));
+            CK(cudaStreamCreate(&st));
+        }
+        for (int r = 0; r < (vis_cpu ? 1 : 3); r++) {
             const uint64_t t0 = now_ns();
             venc.encode(t, st);
             printf("%d x %d: %zu tokens in %.1f ms\n", t.w, t.h, t.emb.size() / venc.nout, (now_ns() - t0) / 1e6);
         }
 
         std::ofstream(image + ".f32", std::ios::binary).write((const char*)t.emb.data(), t.emb.size() * 4);
-        CK(cudaStreamDestroy(st));
+        if (st)
+            CK(cudaStreamDestroy(st));
         return 0;
     }
 
@@ -1662,7 +1690,12 @@ int main(int argc, char** argv) {
         const int chain =
             moe && has_mtp && qfn::mtp_depth > 1 && bnd[d + 1] == A::NL ? 40 + 12 * qfn::mtp_depth * (std::min(qfn::mtp_chain, 8) - 1) : 0;
         const int graphs = (int)(waves * (32 + (moe ? 0.5 : 0.36) * graph_max * (bnd[d + 1] - bnd[d]) + chain));
-        return std::max(set, (int64_t)(graphs + (gpu_info(gperm[d]).display ? 1024 + driver : 128)) << 20);
+#ifdef _WIN32
+        const int min_res = std::max(graphs + 512, 768);   // keep >= 600 MiB free for Windows WDDM + desktop/UI so VRAM never pages
+#else
+        const int min_res = std::max(graphs + 256, 512);
+#endif
+        return std::max(set, (int64_t)(gpu_info(gperm[d]).display ? graphs + 1024 + driver : min_res) << 20);
     };
     auto usable = [&](int d) {   // its free VRAM less the reserve, within its limit
         const int64_t f = (int64_t)freeb[d] - reserve(d), lim = (int64_t)per_gpu(vram_limit, d, 0) << 20;
@@ -2519,7 +2552,7 @@ int main(int argc, char** argv) {
                              ",\"kv_page_tokens\":" + to_string(KP) + ",\"ctx\":" + to_string(qfn::CTX) + ",\"native_ctx\":" + to_string(native) +
                              ",\"kv_token_bytes\":" + to_string(kvtb) + ",\"kv_format\":\"" + kv_name(kvt) +
                              "\",\"state_bytes\":" + to_string(st) + ",\"gpus\":" + to_string(ndev) + ",\"bounds\":[" + bounds + "]" +
-                             ",\"vision\":" + to_string(vis_bytes ? venc.max_tok : 0) + ",\"abliteration\":" + to_string(has_edits) +
+                             ",\"vision\":" + to_string(vis_on ? venc.max_tok : 0) + ",\"abliteration\":" + to_string(has_edits) +
                              ",\"mtp_streams\":" + to_string(has_mtp || has_df ? mtp_streams() : 0) + ",\"mtp_auto\":" + to_string(auto_depth) + ",\"dflash\":" + to_string(!dfm.empty()) +
                              ",\"model\":\"" +
                              std::filesystem::absolute(manifest).generic_string() + "\"";
@@ -2967,7 +3000,14 @@ int main(int argc, char** argv) {
             xy = xy * k + r * t;
         }
         double det() const { return n * xx - x * x; }
-        double b() const { return n < 1 ? 0 : det() > 0.05 * n * n ? std::max(0.0, (n * xy - x * y) / det()) : 0.2 * y / std::max(x, 1.0); }
+        double b() const {
+            if (n < 1)
+                return 0;
+            const double hi = 0.5 * y / std::max(x, 1.0);
+            if (det() <= 0.25 * n * n)
+                return 0.2 * y / std::max(x, 1.0);
+            return std::clamp((n * xy - x * y) / det(), 0.0, hi);
+        }
         double a() const { return n < 1 ? 1 : std::max(0.0, (y - b() * x) / n); }
     } vcost;
 
@@ -3633,8 +3673,13 @@ int main(int argc, char** argv) {
             s->id = next_id++;
             s->wave = -1;
             s->t0 = now_ns();
-            Job* j = add_job(s, gpu[venc.dev], K_VISION, -1);
-            j->gpu = [&venc, t](Job&, void* st) { venc.encode(*t, (cudaStream_t)st); };
+            if (vis_cpu) {
+                Job* j = add_job(s, &io, K_VISION, -1);
+                j->cpu = [&venc, t](Job&, int) { venc.encode(*t, nullptr); };
+            } else {
+                Job* j = add_job(s, gpu[venc.dev], K_VISION, -1);
+                j->gpu = [&venc, t](Job&, void* st) { venc.encode(*t, (cudaStream_t)st); };
+            }
             vsteps[s] = t;
             submit(s);
         }
@@ -4230,7 +4275,7 @@ int main(int argc, char** argv) {
                 bool bad = false;   // images: vision on, their pads in the prompt, their size
                 for (auto& im : r.imgs) {
                     const int n = im.nx * im.ny;
-                    bad |= !vis_bytes || !venc.valid(im.nx, im.ny, im.w, im.h) || im.p0 < 0 || im.p0 + n > (int)r.tok.size();
+                    bad |= !vis_on || !venc.valid(im.nx, im.ny, im.w, im.h) || im.p0 < 0 || im.p0 + n > (int)r.tok.size();
                     for (int k = 0; !bad && k < n; k++)
                         bad |= r.tok[im.p0 + k] != info->image_pad;
                 }

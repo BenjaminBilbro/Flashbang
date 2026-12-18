@@ -88,7 +88,7 @@ struct Model {
     int* ids;
     float* wts;
     int *pos, *ng, *gslot, *goff, *rows, *tiles, *nmiss;
-    static constexpr int SB = 24;                      // experts per prefill streaming batch (double-buffered)
+    static constexpr int SB = 8;                       // experts per prefill streaming batch (double-buffered)
     static constexpr size_t MAX_XBYTES = 4u << 20;     // upper bound per expert bundle for pinned staging sizing
     uint8_t* xslab[2] = {};                            // non-evicting GPU scratch slabs for streamed prefill experts
     int *xmap[2] = {}, *pos_s = nullptr, *nmiss_s = nullptr;
@@ -126,7 +126,12 @@ struct Model {
     struct Mtp {
         Layer b;                     // its block: attention, indexer, router, latent, shared expert, norms
         Wt enorm, hnorm, eh, norm;   // the input's norms and projection, the output's norm
-        Wt up, down;                 // the routed experts, all of them ([expert][rows][K])
+        Wt up, down;                 // the routed experts, all of them ([expert][rows][K]) when on GPU
+        bool exp_cpu = false;        // offload MTP's 512 experts (1.71 GB) to CPU/DRAM for +512 main GPU experts
+        int exp_tg = 0, exp_td = 0;
+        size_t exp_ldg = 0, exp_ldd = 0;
+        vector<uint8_t> up_dram, dn_dram;
+        const uint8_t *up_ptr = nullptr, *dn_ptr = nullptr;
     };
     bool has_mtp = false;
     Mtp mtp;
@@ -139,14 +144,21 @@ struct Model {
     int* mrow = nullptr;                 // per MTP row: its row of R
     int* dids = nullptr;                 // the drafts, [level][LMAX]
     float *dprob = nullptr, *amx = nullptr;   // their draft-head probabilities, the argmax's scratch
-    int* dslot_all = nullptr;            // expert -> slot, the identity (every expert resident)
+    int* dslot_all = nullptr;            // expert -> slot, the identity (or all -1 when mtp.exp_cpu)
     Meta *mm = nullptr, *mq = nullptr;   // the MTP rows' metadata, the draft rows' of each level
     Meta *hmm = nullptr, *hmq = nullptr; // their host staging, and mrow's, the embeddings', the drafts'
     int *hmrow = nullptr, *hdids = nullptr;
     float *hme = nullptr, *hdprob = nullptr;
+    int* hmtp_ids = nullptr;             // pinned/mapped staging for CPU MTP experts
+    float *hmtp_wts = nullptr, *hmtp_zl = nullptr, *hmtp_yr = nullptr;
+    vector<float> mtp_out_tmp;           // scratch [LMAX * TOPK * DL] for parallel CPU MTP experts
+    vector<uint8_t> mtp_axe;             // quantized zl rows for CPU MTP experts
     int mtp_rows = 0, mtp_drafts = 0;    // MTP rows and draft rows of the current step (set by its CPU job)
     int mtp_levels = 1;                  // and its chain's levels (1: no chain, no segment's would be verified)
-    int mtp_key() const { return 65536 + (mtp_levels > 1) * 1024 + mtp_drafts; }   // its graph
+    int mtp_key() const { return 65536 + (mtp_levels > 1) * 1024 + mtp_drafts; }   // its graph (GPU experts)
+    int mtp_key_pre(int lv) const { return lv == 0 ? 65536 + mtp_drafts : 65536 + 1024 + lv * 256 + mtp_drafts; }
+    int mtp_key_mid(int lv) const { return 65536 + 2048 + lv * 256 + mtp_drafts; }
+    int mtp_key_post(int lv) const { return 65536 + 4096 + lv * 256 + mtp_drafts; }
     bool mtp_on() const { return has_mtp && l1 == NL; }
 
     // ---- pinned host staging
@@ -218,6 +230,8 @@ struct Model {
         Km = w0.Km;
         trash = w0.trash;
         embq = w0.embq;
+        mtp.up_ptr = w0.mtp.up_ptr;
+        mtp.dn_ptr = w0.mtp.dn_ptr;
     }
 
     size_t state_bytes() {
@@ -235,43 +249,63 @@ struct Model {
         R = dv(T2 * DR, "workspace: R");
         x = dv(T2 * D, "workspace: x");
         y = dv(T2 * D, "workspace: y");
-        xs = dv(T2 * D, "workspace: xs");
+        xs = x;   // disjoint: route(xs) -> mixer(x) -> shared_moe(xf) -> combine(yl)
+        xf = x;
+        yl = x;
         if (l0 > 0 || l1 < NL)
             half = dv(T2 * DR / 2, "workspace: residual halves");
-        if (ngdp()) {
-            gq = dv(T2 * GQ, "workspace: GDP q");
-            gk = dv(T2 * GKW, "workspace: GDP k");
-            gv = dv(T2 * GVW, "workspace: GDP v");
-            ga = dv(T2 * GH, "workspace: GDP decay");
-            gb = dv(T2 * GH * GN, "workspace: GDP beta");
-            gz = dv(T2 * GO, "workspace: GDP gate");
-            go = dv(T2 * GO, "workspace: GDP out");
+        const size_t A2 = a2();
+        const size_t gdp_n = ngdp() ? T2 * (GQ + GKW + GVW + GH + GH * GN + GO + GO) + 7 * 64 : 0;
+        const size_t att_n = (natt() || mtp_on()) ? T2 * (AH * AD + AD + AD + D + IH * ID + IH + ID + ITOP + AH * AD) + 9 * 64 : 0;
+        const size_t mtp_io_n = mtp_on() ? att_n + 2 * (T2 * D + 64) : 0;
+        const size_t head_n = l1 == NL ? (LMAX + 2) * (size_t)NV + LMAX * (size_t)(DR + D) + 3 * 64 : 0;
+        const size_t hg_n = T2 * std::max(DFF, FF);
+        gu = dv(std::max({ A2 * FF, gdp_n, att_n, mtp_io_n, head_n, hg_n }), "Expert up rows");
+        hh = gu;   // m5n_relu2 is element-wise in place
+        hg = gu;   // dense FFN / shared_moe / mtp_input: disjoint in time from moe(gu) and mixer(gu)
+        rn = gu;   // combine latent norm: disjoint from moe(gu)
+        auto alias = [&](float*& p, size_t& off, size_t n) {
+            off = (off + 63) & ~size_t(63);
+            p = gu ? gu + off : nullptr;
+            off += n;
+        };
+        if (ngdp()) {   // mixer-only buffers: disjoint in time from post-mixer shared_moe / moe (gu)
+            size_t off = 0;
+            alias(gq, off, T2 * GQ);
+            alias(gk, off, T2 * GKW);
+            alias(gv, off, T2 * GVW);
+            alias(ga, off, T2 * GH);
+            alias(gb, off, T2 * GH * GN);
+            alias(gz, off, T2 * GO);
+            alias(go, off, T2 * GO);
         }
+        size_t att_end = 0;
         if (natt() || mtp_on()) {
-            q = dv(T2 * AH * AD, "workspace: q");
-            kk = dv(T2 * AD, "workspace: k");
-            vv = dv(T2 * AD, "workspace: v");
-            xn = dv(T2 * D, "workspace: indexer input");
-            iq = dv(T2 * IH * ID, "workspace: indexer q");
-            iwt = dv(T2 * IH, "workspace: indexer weights");
-            ikb = dv(T2 * ID, "workspace: index keys");
+            size_t off = 0;
+            alias(q, off, T2 * AH * AD);
+            alias(kk, off, T2 * AD);
+            alias(vv, off, T2 * AD);
+            alias(xn, off, T2 * D);
+            alias(iq, off, T2 * IH * ID);
+            alias(iwt, off, T2 * IH);
+            alias(ikb, off, T2 * ID);
+            float* sf = nullptr;
+            alias(sf, off, T2 * ITOP);
+            sel = (int*)sf;
+            alias(o, off, T2 * AH * AD);
+            att_end = off;
             isc = dv((size_t)QC * CTX, "Indexer scores");
-            sel = (int*)dv(T2 * ITOP, "workspace: sel");
-            o = dv(T2 * AH * AD, "workspace: o");
             part = dv(M5N_PART, "Attention split sums");
         }
         lg = dv(T2 * NE, "workspace: lg");
-        xf = dv(T2 * D, "workspace: xf");
-        hg = dv(T2 * std::max(DFF, FF), "workspace: hg");
         ys = dv(T2 * D, "workspace: ys");
         zl = dv(T2 * DL, "workspace: latent");
         yg = dv(T2 * DL, "workspace: yg");
-        rn = dv(T2 * DL, "workspace: latent norm");
-        yl = dv(T2 * D, "workspace: latent up");
         if (l1 == NL) {
-            logits = dv((LMAX + 2) * (size_t)NV, "Logits");
-            Rg = dv(LMAX * (size_t)DR, "workspace: Rg");
-            xh = dv(LMAX * (size_t)D, "workspace: xh");
+            size_t hoff = 0;
+            alias(logits, hoff, (LMAX + 2) * (size_t)NV);
+            alias(Rg, hoff, LMAX * (size_t)DR);
+            alias(xh, hoff, LMAX * (size_t)D);
             chist = (uint32_t*)dv(LMAX * CAND_BINS, "Sampling candidates");
             csel = (uint32_t*)dv(LMAX * 3, "Sampling candidates");
             cval = dv(LMAX * CCAP, "Sampling candidates");
@@ -289,11 +323,16 @@ struct Model {
         const size_t AQN = (size_t)std::max({ AH * AD, GKW, DFF, TOPK * FF });   // the widest quantized input a token (its experts' hidden rows)
         act.q = (int8_t*)dv(T2 * AQN / 4, "workspace: act.q");
         act.s = dv(T2 * AQN / 32, "workspace: act.s");
-        act.m = dv(T2 * AQN / 16, "workspace: act.m");
-        const size_t A2 = a2();
+        bool need_min = false;
+        for (const auto& kv : tc.model.t) {
+            const int ca = cu_act(kv.second.type);
+            if (ca > 0 && (ca & 0xff)) {
+                need_min = true;
+                break;
+            }
+        }
+        act.m = need_min ? dv(T2 * AQN / 16, "workspace: act.m") : nullptr;
         wts = dv(A2, "workspace: wts");
-        gu = dv(A2 * FF, "Expert up rows");
-        hh = gu;   // m5n_relu2 is element-wise in place
         yd = dv(A2 * DL, "Expert output rows");
         ids = (int*)dv(A2, "workspace: ids");
         pos = (int*)dv(A2, "workspace: pos");
@@ -321,8 +360,9 @@ struct Model {
                 L[l].iw = dv((size_t)IH * D, "indexer head weights");
         if (mtp_on()) {
             mtp.b.iw = dv((size_t)IH * D, "MTP indexer head weights");
-            me = dv(T2 * D, "MTP workspace: me");
-            mx = dv(T2 * D, "MTP workspace: mx");
+            size_t moff = att_end;   // past hg (T2*2D) and att (q..o) inside gu
+            alias(me, moff, T2 * D);
+            alias(mx, moff, T2 * D);
             mh = dv(LMAX * (size_t)D, "MTP workspace: mh");
             mo = dv(LMAX * (size_t)D, "MTP workspace: mo");
             mrow = (int*)dv(T2, "MTP workspace: mrow");
@@ -348,7 +388,7 @@ struct Model {
     static size_t pinned_bytes(bool last) {
         const size_t T2 = TMAX + 2;
         const size_t head = last ? (LMAX + 2) * (size_t)NV + LMAX * (2 * CCAP + 1) + (g_mind.ready ? Mind::STEP * (size_t)DR : 0) +
-                                       T2 * (D + 1) + 2 * (size_t)LMAX * qfn::mtp_depth   // (the MTP pass's)
+                                       T2 * (D + 1) + 2 * (size_t)LMAX * qfn::mtp_depth + 2 * (size_t)LMAX * (TOPK + DL)   // (the MTP pass's)
                                  : 0;
         return (T2 * (DR + DL * 2 + 3 * TOPK * NL) + (size_t)NL * HOST_T * DL + head) * 4 + (last ? 2 + qfn::mtp_depth : 1) * sizeof(Meta) +
                2 * (SB * MAX_XBYTES + (size_t)NE * 4) + (4u << 20);
@@ -456,8 +496,34 @@ struct Model {
             lw.lup = w(b + "ffn_latent_up.weight");
             lw.sh_up = w(b + "ffn_up_shexp.weight");
             lw.sh_down = w(b + "ffn_down_shexp.weight");
-            mtp.up = w(b + "ffn_up_exps.weight");
-            mtp.down = w(b + "ffn_down_exps.weight");
+            if (tc.find(b + "ffn_up_exps.weight")) {
+                mtp.up = w(b + "ffn_up_exps.weight");
+                mtp.down = w(b + "ffn_down_exps.weight");
+                mtp.exp_cpu = false;
+            } else {
+                const Tensor& tu = m.get(b + "ffn_up_exps.weight");
+                const Tensor& td = m.get(b + "ffn_down_exps.weight");
+                mtp.exp_cpu = true;
+                mtp.exp_tg = tu.type;
+                mtp.exp_td = td.type;
+                mtp.exp_ldg = tu.nb1();
+                mtp.exp_ldd = td.nb1();
+                if (!share) {
+                    const double t0 = now_ns() / 1e9;
+                    mtp.up_dram.resize(tu.size);
+                    mtp.dn_dram.resize(td.size);
+                    if (!tu.read(0, tu.size, mtp.up_dram.data()) || !td.read(0, td.size, mtp.dn_dram.data())) {
+                        fprintf(stderr, "MTP: failed reading CPU expert weights\n");
+                        exit(1);
+                    }
+                    mtp.up_ptr = mtp.up_dram.data();
+                    mtp.dn_ptr = mtp.dn_dram.data();
+                    printf("MTP experts preloaded to DRAM: %.2f GiB in %.2f s\n", (tu.size + td.size) / (double)(1ull << 30), now_ns() / 1e9 - t0);
+                }
+                mtp_out_tmp.resize((size_t)LMAX * TOPK * DL);
+                const int at_e = cpug::act_type(mtp.exp_tg, DL);
+                mtp_axe.resize((size_t)LMAX * cpug::row_bytes(at_e, DL) + 64);
+            }
         }
 
         buffers(space_dv(vram));
@@ -494,7 +560,7 @@ struct Model {
             head_weights("mtp.blk.0.idx_w.weight", mtp.b.iw);
             vector<int> id(NE);
             for (int i = 0; i < NE; i++)
-                id[i] = i;
+                id[i] = mtp.exp_cpu ? -1 : i;
             CK(cudaMemcpy(dslot_all, id.data(), NE * 4, cudaMemcpyHostToDevice));
         }
         CK(cudaSetDevice(d0));
@@ -544,6 +610,12 @@ struct Model {
             hme = hp(T2 * D, "staging: MTP embeddings");
             hdids = (int*)hp((size_t)LMAX * depth, "staging: drafts");
             hdprob = hp((size_t)LMAX * depth, "staging: drafts");
+            if (mtp.exp_cpu) {
+                hmtp_ids = (int*)hp((size_t)LMAX * TOPK, "staging: MTP cpu ids");
+                hmtp_wts = hp((size_t)LMAX * TOPK, "staging: MTP cpu wts");
+                hmtp_zl = hp((size_t)LMAX * DL, "staging: MTP cpu zl");
+                hmtp_yr = hp((size_t)LMAX * DL, "staging: MTP cpu yr");
+            }
         }
     }
 
@@ -579,14 +651,46 @@ struct Model {
         stage = false;
         for (int l = l0; l < l1; l++)
             stage |= (int)xc->L[l].ex.size() < NE;
+        const bool fuse = staged(T);
         for (int l = l0; l < l1; l++) {
-            run(l * 8, T, st, [&](cudaStream_t q) { mixer(l, T, q); });
-            if (FFNS[l] == '.')
-                continue;
-            run(l * 8 + 1, T, st, [&](cudaStream_t q) { route(l, T, q, staged(T)); });
-            run(l * 8 + 3, T, st, [&](cudaStream_t q) { combine(l, T, q); });
-            if (!xc->L[l].ex.empty())
-                run(l * 8 + 2, T, st, [&](cudaStream_t q) { moe(l, T, q); });
+            if (is_moe(l)) {
+                if (fuse && l > l0 && is_moe(l - 1))
+                    run(l * 8 + 4, T, st, [&](cudaStream_t q) {
+                        combine(l - 1, T, q);
+                        route(l, T, q, true);
+                    });
+                else if (fuse && l > l0 && FFNS[l - 1] == '.')
+                    run(l * 8 + 5, T, st, [&](cudaStream_t q) {
+                        mixer(l - 1, T, q);
+                        route(l, T, q, true);
+                    });
+                else
+                    run(l * 8 + 1, T, st, [&](cudaStream_t q) { route(l, T, q, staged(T)); });
+                if (fuse) {
+                    run(l * 8 + 6, T, st, [&](cudaStream_t q) {
+                        mixer(l, T, q);
+                        shared_moe(l, T, q);
+                    });
+                } else {
+                    run(l * 8, T, st, [&](cudaStream_t q) { mixer(l, T, q); });
+                    run(l * 8 + 2, T, st, [&](cudaStream_t q) { shared_moe(l, T, q); });
+                }
+                if (!(fuse && l + 1 < l1 && is_moe(l + 1)))
+                    run(l * 8 + 3, T, st, [&](cudaStream_t q) { combine(l, T, q); });
+            } else if (FFNS[l] == '.') {
+                if (!(fuse && l + 1 < l1 && is_moe(l + 1)))
+                    run(l * 8, T, st, [&](cudaStream_t q) { mixer(l, T, q); });
+            } else if (fuse) {
+                run(l * 8 + 7, T, st, [&](cudaStream_t q) {
+                    mixer(l, T, q);
+                    route(l, T, q, false);
+                    combine(l, T, q);
+                });
+            } else {
+                run(l * 8, T, st, [&](cudaStream_t q) { mixer(l, T, q); });
+                run(l * 8 + 1, T, st, [&](cudaStream_t q) { route(l, T, q, staged(T)); });
+                run(l * 8 + 3, T, st, [&](cudaStream_t q) { combine(l, T, q); });
+            }
         }
 
         if (l1 == NL && T <= LMAX) {
@@ -595,10 +699,24 @@ struct Model {
         }
         if (has_mtp) {
             mtp_rows = T;
-            for (mtp_levels = depth; mtp_levels >= 1; mtp_levels = mtp_levels > 1 ? 1 : 0)   // with the chain, without
-                for (mtp_drafts = std::min({ T, n2, mtp_levels > 1 ? qfn::mtp_chain : LMAX }); mtp_drafts >= (mtp_levels > 1 ? 1 : 0);
-                     mtp_drafts--)
-                    run(mtp_key(), T, st, [&](cudaStream_t q) { mtp_layer(q); });
+            if (mtp.exp_cpu) {
+                for (mtp_drafts = std::min({ T, n2, depth > 1 ? qfn::mtp_chain : LMAX }); mtp_drafts >= 0; mtp_drafts--) {
+                    run(mtp_key_pre(0), T, st, [&](cudaStream_t q) { mtp_pre(0, q); });
+                    if (mtp_drafts > 0 && T == mtp_drafts) {
+                        for (int lv = 0; lv < depth; lv++) {
+                            if (lv > 0)
+                                run(mtp_key_pre(lv), mtp_drafts, st, [&](cudaStream_t q) { mtp_pre(lv, q); });
+                            run(mtp_key_mid(lv), mtp_drafts, st, [&](cudaStream_t q) { mtp_attn_sh(lv, q); });
+                            run(mtp_key_post(lv), mtp_drafts, st, [&](cudaStream_t q) { mtp_post(lv, q); });
+                        }
+                    }
+                }
+            } else {
+                for (mtp_levels = depth; mtp_levels >= 1; mtp_levels = mtp_levels > 1 ? 1 : 0)   // with the chain, without
+                    for (mtp_drafts = std::min({ T, n2, mtp_levels > 1 ? qfn::mtp_chain : LMAX }); mtp_drafts >= (mtp_levels > 1 ? 1 : 0);
+                         mtp_drafts--)
+                        run(mtp_key(), T, st, [&](cudaStream_t q) { mtp_layer(q); });
+            }
             mtp_rows = mtp_drafts = 0;
             mtp_levels = 1;
         }
@@ -628,58 +746,94 @@ struct Model {
     }
 
     static const float* fp(const Wt& t) { return (const float*)t.p; }
+    static bool is_q8_act(const Wt& t) { return cu_act(t.type) == (32 << 8); }
+    void gemm_preq(const Wt& wt, float* Y, int M) {
+        cu_gemm(wt.type, wt.p, wt.ld, act, Y, M, wt.N, wt.K, M <= 8 ? CU_GEMV : M <= 32 ? CU_MMA32 : CU_MMA);
+    }
 
-    // block l's mixer between its read and write; a MoE block's shortcut read of the same streams first
+    // block l's mixer between its read and write (a MoE block's shortcut read already ran in route() before mixer)
     void mixer(int l, int T, cudaStream_t st) {
         Layer& lw = L[l];
-        m5n_read(R, fp(lw.ar), fp(lw.attn_norm), eps, x, T, st);
-        if (is_moe(l))
-            m5n_read(R, fp(lw.sr), fp(lw.short_norm), eps, xs, T, st);
-        if (is_attn(l))
-            attention(l, T, st);
+        const Wt& w0 = is_attn(l) ? lw.q : lw.wq;
+        const bool preq = is_q8_act(w0);
+        if (preq)
+            m5n_read_q8(R, fp(lw.ar), fp(lw.attn_norm), eps, x, act.q, act.s, T, st);
         else
-            gdp(l, T, st);
+            m5n_read(R, fp(lw.ar), fp(lw.attn_norm), eps, x, T, st);
+        if (is_attn(l))
+            attention(l, T, st, preq);
+        else
+            gdp(l, T, st, preq);
         m5n_write(R, y, nullptr, fp(lw.aw), fp(lw.ak), T, st);
     }
 
-    void gdp(int l, int T, cudaStream_t st) {
+    void gdp(int l, int T, cudaStream_t st, bool preq = false) {
         Layer& lw = L[l];
         const int gi = gdp_before(l) - gdp_before(l0);   // this stage's GDP layer
         float* tail = ctail + (size_t)gi * 3 * GC;
         void* Sl = (uint8_t*)S + (size_t)gi * GS * sbytes();
-        gemm(lw.wq, x, gq, T, st);
-        gemm(lw.wk, x, gk, T, st, &lw.wq);
-        gemm(lw.wv, x, gv, T, st, &lw.wk);
-        gemm(lw.wg, x, gz, T, st, &lw.wv);
-        gemm(lw.wa, x, ga, T, st);
-        gemm(lw.wb, x, gb, T, st);
-        op_conv_silu(gq, tail, sC, fp(lw.cq), T, GQ, md, st);
-        op_conv_silu(gk, tail + 3 * GQ, sC, fp(lw.ck), T, GKW, md, st);
-        op_conv_silu(gv, tail + 3 * (GQ + GKW), sC, fp(lw.cv), T, GVW, md, st);
-        op_l2heads(gq, T, GQ, GH, GK, st);
-        op_l2heads(gk, T, GKW, GH * GN, GK, st);
+        if (preq && T <= 8 && lw.wq.type == lw.wk.type && lw.wq.type == lw.wv.type && lw.wq.type == lw.wg.type) {
+            cu_gemv_multi(lw.wq.type, { { lw.wq.p, lw.wk.p, lw.wv.p, lw.wg.p }, { gq, gk, gv, gz }, { lw.wq.N, lw.wk.N, lw.wv.N, lw.wg.N } },
+                          lw.wq.ld, act, T, lw.wq.K);
+        } else {
+            if (preq)
+                gemm_preq(lw.wq, gq, T);
+            else
+                gemm(lw.wq, x, gq, T, st);
+            gemm(lw.wk, x, gk, T, st, &lw.wq);
+            gemm(lw.wv, x, gv, T, st, &lw.wk);
+            gemm(lw.wg, x, gz, T, st, &lw.wv);
+        }
+        if (T <= 8 && lw.wa.type == fb::T_F32 && lw.wb.type == fb::T_F32) {
+            m5n_gemvf2(fp(lw.wa), lw.wa.N, ga, fp(lw.wb), lw.wb.N, gb, x, T, lw.wa.K, st);
+        } else {
+            gemm(lw.wa, x, ga, T, st);
+            gemm(lw.wb, x, gb, T, st);
+        }
+        m5n_gdp_prep(gq, gk, gv, tail, sC, fp(lw.cq), fp(lw.ck), fp(lw.cv), T, md, st);
         m5n_gdp(gq, gk, gv, ga, gb, fp(lw.alog), fp(lw.dtb), Sl, sfmt, sS, go, T, md, st);
-        m5n_gate_norm(go, gz, fp(lw.onorm), eps, go, T, st);
-        gemm(lw.wo, go, y, T, st);
+        if (is_q8_act(lw.wo)) {
+            m5n_gate_norm_q8(go, gz, fp(lw.onorm), eps, act.q, act.s, T, st);
+            gemm_preq(lw.wo, y, T);
+        } else {
+            m5n_gate_norm(go, gz, fp(lw.onorm), eps, go, T, st);
+            gemm(lw.wo, go, y, T, st);
+        }
         op_edit(y, D, lw.mix_edit, T, D, st);
     }
 
     void* pages(int l) const { return (uint8_t*)kvp + (size_t)(attn_before(l) - attn_before(l0)) * npage * M5N_PAGE * kv_bytes(kvt); }
 
-    void attention(int l, int T, cudaStream_t st) {
+    void attention(int l, int T, cudaStream_t st, bool preq = false) {
         Layer& lw = L[l];
         void* pg = pages(l);
-        gemm(lw.q, x, q, T, st);
-        gemm(lw.k, x, kk, T, st, &lw.q);
-        gemm(lw.v, x, vv, T, st, &lw.k);
-        gemm(lw.ik, x, ikb, T, st, &lw.v);
+        if (preq && T <= 8 && lw.q.type == lw.k.type && lw.q.type == lw.v.type && lw.q.type == lw.ik.type) {
+            cu_gemv_multi(lw.q.type, { { lw.q.p, lw.k.p, lw.v.p, lw.ik.p }, { q, kk, vv, ikb }, { lw.q.N, lw.k.N, lw.v.N, lw.ik.N } },
+                          lw.q.ld, act, T, lw.q.K);
+        } else {
+            if (preq)
+                gemm_preq(lw.q, q, T);
+            else
+                gemm(lw.q, x, q, T, st);
+            gemm(lw.k, x, kk, T, st, &lw.q);
+            gemm(lw.v, x, vv, T, st, &lw.k);
+            gemm(lw.ik, x, ikb, T, st, &lw.v);
+        }
         m5n_layernorm(ikb, fp(lw.ikn_w), fp(lw.ikn_b), ikb, T, ID, leps, st);
         m5n_kv_put(kk, vv, ikb, pg, kvt, T, md, st);
 
         // the indexer's picks of the queries past 2048 positions
-        m5n_layernorm(x, fp(lw.iqn_w), fp(lw.iqn_b), xn, T, D, leps, st);
-        gemm(lw.iq, xn, iq, T, st);
-        op_gemvf(lw.iw, 0, x, iwt, T, IH, D, st, 1024);
+        if (is_q8_act(lw.iq)) {
+            m5n_layernorm_q8(x, fp(lw.iqn_w), fp(lw.iqn_b), act.q, act.s, T, D, leps, st);
+            gemm_preq(lw.iq, iq, T);
+        } else {
+            m5n_layernorm(x, fp(lw.iqn_w), fp(lw.iqn_b), xn, T, D, leps, st);
+            gemm(lw.iq, xn, iq, T, st);
+        }
+        if (T <= 8)
+            m5n_gemvf2(lw.iw, IH, iwt, nullptr, 0, nullptr, x, T, D, st);
+        else
+            op_gemvf(lw.iw, 0, x, iwt, T, IH, D, st, 1024);
         for (int t0 = 0; t0 < T; t0 += QC) {
             const int nq = std::min(QC, T - t0);
             m5n_idx_score(iq, iwt, pg, kvt, isc, CTX, t0, nq, md, st);
@@ -691,33 +845,72 @@ struct Model {
         op_edit(y, D, lw.mix_edit, T, D, st);
     }
 
-    // block l's FFN up to the experts: its read, the routing and latent input (of the shortcut read), the shared expert (a
-    // dense block: its FFN); host: routing and latent rows into mapped staging for T <= HOST_T
+    // block l's shortcut routing & latent projection (runs BEFORE mixer() on MoE blocks so CPU experts & H2D overlap
+    // with mixer + shared expert + GPU experts), or a dense block's full FFN (after mixer)
     void route(int l, int T, cudaStream_t st, bool host = false) {
         Layer& lw = L[l];
         if (FFNS[l] == '.')
             return;
-        m5n_read(R, fp(lw.fr), fp(lw.ffn_norm), eps, xf, T, st);
         if (is_dense(l)) {
-            gemm(lw.up, xf, hg, T, st);
-            m5n_relu2(hg, hg, (size_t)T * DFF, clamp, st);
-            gemm(lw.down, hg, ys, T, st);
+            if (is_q8_act(lw.up)) {
+                m5n_read_q8(R, fp(lw.fr), fp(lw.ffn_norm), eps, nullptr, act.q, act.s, T, st);
+                gemm_preq(lw.up, hg, T);
+            } else {
+                m5n_read(R, fp(lw.fr), fp(lw.ffn_norm), eps, xf, T, st);
+                gemm(lw.up, xf, hg, T, st);
+            }
+            if (is_q8_act(lw.down)) {
+                m5n_relu2_q8(hg, act.q, act.s, (size_t)T * DFF, clamp, st);
+                gemm_preq(lw.down, ys, T);
+            } else {
+                m5n_relu2(hg, hg, (size_t)T * DFF, clamp, st);
+                gemm(lw.down, hg, ys, T, st);
+            }
             op_edit(ys, D, lw.ffn_edit, T, D, st);
             return;
         }
 
-        gemm(lw.router, xs, lg, T, st);
+        const bool preq = is_q8_act(lw.ldown);
+        if (preq)
+            m5n_read_q8(R, fp(lw.sr), fp(lw.short_norm), eps, xs, act.q, act.s, T, st);
+        else
+            m5n_read(R, fp(lw.sr), fp(lw.short_norm), eps, xs, T, st);
+        if (T <= 8 && lw.router.type == fb::T_F32)
+            m5n_gemvf2(fp(lw.router), lw.router.N, lg, nullptr, 0, nullptr, xs, T, lw.router.K, st);
+        else
+            gemm(lw.router, xs, lg, T, st);
         m5n_route(lg, fp(lw.bias), rscale, T, ids, wts, xc->L[l].dslot, ng, gslot, goff, rows, pos, nmiss, st);
-        gemm(lw.ldown, xs, zl, T, st, &lw.router);
+        if (preq)
+            gemm_preq(lw.ldown, zl, T);
+        else
+            gemm(lw.ldown, xs, zl, T, st, &lw.router);
         if (host) {
             const size_t o = l * a2();
             const int A = T * TOPK;
             op_copies({ { hids + o, hwts + o, hpos + o, hxf_at(l, T) }, { ids, wts, pos, zl }, { A, A, A, T * DL } }, st);
         }
-        gemm(lw.sh_up, xf, hg, T, st);
-        m5n_relu2(hg, hg, (size_t)T * FF, clamp, st);
-        gemm(lw.sh_down, hg, ys, T, st);
+    }
+
+    // post-mixer GPU FFN work for a MoE block: shared expert + resident GPU experts (overlapped with CPU experts)
+    void shared_moe(int l, int T, cudaStream_t st) {
+        Layer& lw = L[l];
+        if (is_q8_act(lw.sh_up)) {
+            m5n_read_q8(R, fp(lw.fr), fp(lw.ffn_norm), eps, nullptr, act.q, act.s, T, st);
+            gemm_preq(lw.sh_up, hg, T);
+        } else {
+            m5n_read(R, fp(lw.fr), fp(lw.ffn_norm), eps, xf, T, st);
+            gemm(lw.sh_up, xf, hg, T, st);
+        }
+        if (is_q8_act(lw.sh_down)) {
+            m5n_relu2_q8(hg, act.q, act.s, (size_t)T * FF, clamp, st);
+            gemm_preq(lw.sh_down, ys, T);
+        } else {
+            m5n_relu2(hg, hg, (size_t)T * FF, clamp, st);
+            gemm(lw.sh_down, hg, ys, T, st);
+        }
         op_edit(ys, D, lw.ffn_edit, T, D, st);
+        if (!xc->L[l].ex.empty())
+            moe(l, T, st);
     }
 
     // the resident experts of block l, in the latent: up (no gate), relu2, down
@@ -733,8 +926,12 @@ struct Model {
         } else {
             cu_gemv_grouped(xl.tg, xl.slab, xl.ldg, xl.bytes, ng, gslot, goff, rows, gmax, act, gu, FF, DL);
         }
-        m5n_relu2(gu, hh, (size_t)A * FF, clamp, st);
-        cu_quant(xl.td, hh, A, FF, act, mma ? CU_GROUPED : CU_AUTO);
+        if (cu_act(xl.td) == (32 << 8) && !(mma && cu_fp4(xl.td, FF))) {
+            m5n_relu2_moe_q8(gu, act.q, act.s, ng, goff, A, FF, clamp, st);
+        } else {
+            m5n_relu2(gu, hh, (size_t)A * FF, clamp, st);
+            cu_quant(xl.td, hh, A, FF, act, mma ? CU_GROUPED : CU_AUTO);
+        }
         if (mma && cu_fp4(xl.td, FF) != cu_fp4(xl.tg, DL))
             cu_mma_tiles(xl.td, FF, ng, goff, gmax, tiles);
         if (mma)
@@ -759,8 +956,12 @@ struct Model {
         } else {
             cu_gemv_grouped(xl.tg, slab, xl.ldg, xl.bytes, ng, gslot, goff, rows, gmax, act, gu, FF, DL);
         }
-        m5n_relu2(gu, gu, (size_t)A_b * FF, clamp, st);
-        cu_quant(xl.td, gu, A_b, FF, act, mma ? CU_GROUPED : CU_AUTO);
+        if (cu_act(xl.td) == (32 << 8) && !(mma && cu_fp4(xl.td, FF))) {
+            m5n_relu2_moe_q8(gu, act.q, act.s, ng, goff, A_b, FF, clamp, st);
+        } else {
+            m5n_relu2(gu, gu, (size_t)A_b * FF, clamp, st);
+            cu_quant(xl.td, gu, A_b, FF, act, mma ? CU_GROUPED : CU_AUTO);
+        }
         if (mma && cu_fp4(xl.td, FF) != cu_fp4(xl.tg, DL))
             cu_mma_tiles(xl.td, FF, ng, goff, gmax, tiles);
         if (mma)
@@ -777,8 +978,13 @@ struct Model {
         if (is_dense(l)) {
             m5n_write(R, ys, nullptr, fp(lw.fw), fp(lw.fk), T, st);
         } else if (is_moe(l)) {
-            m5n_latent_norm((!xc->L[l].ex.empty() || streamed) ? yg : nullptr, hyr, nmiss, fp(lw.lnorm), eps, rn, T, st);
-            gemm(lw.lup, rn, yl, T, st);
+            if (is_q8_act(lw.lup)) {
+                m5n_latent_norm_q8((!xc->L[l].ex.empty() || streamed) ? yg : nullptr, hyr, nmiss, fp(lw.lnorm), eps, act.q, act.s, T, st);
+                gemm_preq(lw.lup, yl, T);
+            } else {
+                m5n_latent_norm((!xc->L[l].ex.empty() || streamed) ? yg : nullptr, hyr, nmiss, fp(lw.lnorm), eps, rn, T, st);
+                gemm(lw.lup, rn, yl, T, st);
+            }
             op_edit(yl, D, lw.ffn_edit, T, D, st);
             m5n_write(R, yl, ys, fp(lw.fw), fp(lw.fk), T, st);
         }
@@ -797,9 +1003,14 @@ struct Model {
     }
 
     void head(int nlog, cudaStream_t st) {
-        op_gather_rows(R, DR, nlog, Rg, md, st);
-        m5n_read(Rg, fp(out_read), fp(out_norm), eps, xh, nlog, st);
-        gemm(out, xh, logits, nlog, st);
+        if (is_q8_act(out)) {
+            m5n_read_rows_q8(R, md->lrow, fp(out_read), fp(out_norm), eps, nullptr, act.q, act.s, nlog, st);
+            gemm_preq(out, logits, nlog);
+        } else {
+            op_gather_rows(R, DR, nlog, Rg, md, st);
+            m5n_read(Rg, fp(out_read), fp(out_norm), eps, xh, nlog, st);
+            gemm(out, xh, logits, nlog, st);
+        }
     }
 
     void head_cand(int nlog, cudaStream_t st) {
@@ -836,11 +1047,28 @@ struct Model {
         op_rms(h, D, hg + D, 2 * D, fp(mtp.hnorm), 1, T, D, eps, st);
         gemm(mtp.eh, hg, xo, T, st);
         op_rms(xo, D, x, D, fp(lw.attn_norm), 1, T, D, eps, st);
-        gemm(lw.k, x, kk, T, st);
-        gemm(lw.v, x, vv, T, st, &lw.k);
-        gemm(lw.ik, x, ikb, T, st, &lw.v);
+        if (T <= 8 && is_q8_act(lw.k) && lw.k.type == lw.v.type && lw.k.type == lw.ik.type) {
+            cu_quant(lw.k.type, x, T, lw.k.K, act);
+            cu_gemv_multi(lw.k.type, { { lw.k.p, lw.v.p, lw.ik.p, nullptr }, { kk, vv, ikb, nullptr }, { lw.k.N, lw.v.N, lw.ik.N, 0 } },
+                          lw.k.ld, act, T, lw.k.K);
+        } else {
+            gemm(lw.k, x, kk, T, st);
+            gemm(lw.v, x, vv, T, st, &lw.k);
+            gemm(lw.ik, x, ikb, T, st, &lw.v);
+        }
         m5n_layernorm(ikb, fp(lw.ikn_w), fp(lw.ikn_b), ikb, T, ID, leps, st);
         m5n_kv_put(kk, vv, ikb, Km, kvt, T, m, st);
+    }
+
+    static int mtp_vocab() {
+        static const int v = [] {
+            const char* s = getenv("FB_M5N_MTP_VOCAB");
+            int n = s ? atoi(s) : 131072;   // top 131K BPE prefix: 96.4% coverage, 0 extra VRAM, 2x faster MTP draft head (100% verified by full 262K head)
+            if (n <= 0 || n > NV)
+                n = NV;
+            return (n + 127) & ~127;
+        }();
+        return v;
     }
 
     // the block over nf rows of input xi at m's positions (their K and V in the cache): attention as attention()'s, the latent
@@ -851,9 +1079,17 @@ struct Model {
         const Layer& lw = mtp.b;
         op_rms(xi, D, x, D, fp(lw.attn_norm), 1, nf, D, eps, st);
         gemm(lw.q, x, q, nf, st);
-        m5n_layernorm(x, fp(lw.iqn_w), fp(lw.iqn_b), xn, nf, D, leps, st);
-        gemm(lw.iq, xn, iq, nf, st);
-        op_gemvf(lw.iw, 0, x, iwt, nf, IH, D, st, 1024);
+        if (is_q8_act(lw.iq)) {
+            m5n_layernorm_q8(x, fp(lw.iqn_w), fp(lw.iqn_b), act.q, act.s, nf, D, leps, st);
+            gemm_preq(lw.iq, iq, nf);
+        } else {
+            m5n_layernorm(x, fp(lw.iqn_w), fp(lw.iqn_b), xn, nf, D, leps, st);
+            gemm(lw.iq, xn, iq, nf, st);
+        }
+        if (nf <= 8)
+            m5n_gemvf2(lw.iw, IH, iwt, nullptr, 0, nullptr, x, nf, D, st);
+        else
+            op_gemvf(lw.iw, 0, x, iwt, nf, IH, D, st, 1024);
         for (int t0 = 0; t0 < nf; t0 += QC) {
             const int nq = std::min(QC, nf - t0);
             m5n_idx_score(iq, iwt, Km, kvt, isc, CTX, t0, nq, m, st);
@@ -862,30 +1098,170 @@ struct Model {
         m5n_attn(q, Km, sel, kvt, o, part, nf, m, st);
         gemm(lw.wo, o, y, nf, st);
         op_add(y, xi, (size_t)nf * D, st);   // the residual after the attention
-        op_rms(y, D, xf, D, fp(lw.ffn_norm), 1, nf, D, eps, st);
         op_rms(xi, D, xs, D, fp(lw.short_norm), 1, nf, D, eps, st);
 
-        gemm(lw.router, xs, lg, nf, st);
+        if (nf <= 8 && lw.router.type == fb::T_F32)
+            m5n_gemvf2(fp(lw.router), lw.router.N, lg, nullptr, 0, nullptr, xs, nf, lw.router.K, st);
+        else
+            gemm(lw.router, xs, lg, nf, st);
         m5n_route(lg, fp(lw.bias), rscale, nf, ids, wts, dslot_all, ng, gslot, goff, rows, pos, nmiss, st);
         gemm(lw.ldown, xs, zl, nf, st);
+        op_rms(y, D, xf, D, fp(lw.ffn_norm), 1, nf, D, eps, st);
+        gemm(lw.sh_up, xf, hg, nf, st);
+        if (is_q8_act(lw.sh_down)) {
+            m5n_relu2_q8(hg, act.q, act.s, (size_t)nf * FF, clamp, st);
+            gemm_preq(lw.sh_down, ys, nf);
+        } else {
+            m5n_relu2(hg, hg, (size_t)nf * FF, clamp, st);
+            gemm(lw.sh_down, hg, ys, nf, st);
+        }
         const int A = nf * TOPK, gmax = std::min(A, NE);
         const Wt &eu = mtp.up, &ed = mtp.down;
         cu_quant(eu.type, zl, nf, DL, act);
         cu_gemv_grouped(eu.type, eu.p, eu.ld, eu.ld * FF, ng, gslot, goff, rows, gmax, act, gu, FF, DL);
-        m5n_relu2(gu, hh, (size_t)A * FF, clamp, st);
-        cu_quant(ed.type, hh, A, FF, act);
+        if (cu_act(ed.type) == (32 << 8)) {
+            m5n_relu2_moe_q8(gu, act.q, act.s, ng, goff, A, FF, clamp, st);
+        } else {
+            m5n_relu2(gu, hh, (size_t)A * FF, clamp, st);
+            cu_quant(ed.type, hh, A, FF, act);
+        }
         cu_gemv_grouped(ed.type, ed.p, ed.ld, ed.ld * DL, ng, gslot, goff, nullptr, gmax, act, yd, DL, FF);
         m5n_moe_gather(yd, pos, wts, yg, nf, st);
-        m5n_latent_norm(yg, nullptr, nmiss, fp(lw.lnorm), eps, rn, nf, st);
-        gemm(lw.lup, rn, yl, nf, st);
-        gemm(lw.sh_up, xf, hg, nf, st);
-        m5n_relu2(hg, hg, (size_t)nf * FF, clamp, st);
-        gemm(lw.sh_down, hg, ys, nf, st);
+        if (is_q8_act(lw.lup)) {
+            m5n_latent_norm_q8(yg, nullptr, nmiss, fp(lw.lnorm), eps, act.q, act.s, nf, st);
+            gemm_preq(lw.lup, yl, nf);
+        } else {
+            m5n_latent_norm(yg, nullptr, nmiss, fp(lw.lnorm), eps, rn, nf, st);
+            gemm(lw.lup, rn, yl, nf, st);
+        }
         op_add(yl, ys, (size_t)nf * D, st);
         op_add(yl, y, (size_t)nf * D, st);
         op_rms(yl, D, mo, D, fp(mtp.norm), 1, nf, D, eps, st);
-        gemm(out, mo, logits, nf, st);
-        op_argmax_rows(logits, nf, NV, nullptr, did, st, prob, amx);
+        Wt out_m = out;
+        out_m.N = mtp_vocab();
+        gemm(out_m, mo, logits, nf, st);
+        op_argmax_rows(logits, nf, out_m.N, nullptr, did, st, prob, amx);
+    }
+
+    // ---- split MTP path when MTP's 512 experts live in DRAM (mtp.exp_cpu):
+    // mtp_pre runs input + shortcut router/ldown + host copies -> parallel (mtp_attn_sh on GPU, mtp_cpu_exps on CPU) -> mtp_post
+    void mtp_pre(int lv, cudaStream_t st) {
+        const Layer& lw = mtp.b;
+        const int nf = mtp_drafts;
+        if (lv == 0) {
+            const int T = mtp_rows;
+            m5n_read_rows(R, mrow, fp(out_read), fp(out_norm), eps, y, T, st);
+            mtp_input(me, y, mx, T, mm, st);
+            if (!nf)
+                return;
+            op_gather_rows(mx, D, nf, mh, mm, st);
+        } else {
+            m5n_embed_q8(embq, dids + (lv - 1) * LMAX, nf, me, st);
+            mtp_input(me, mo, mh, nf, mq + lv, st);
+        }
+        op_rms(mh, D, xs, D, fp(lw.short_norm), 1, nf, D, eps, st);
+        if (nf <= 8 && lw.router.type == fb::T_F32)
+            m5n_gemvf2(fp(lw.router), lw.router.N, lg, nullptr, 0, nullptr, xs, nf, lw.router.K, st);
+        else
+            gemm(lw.router, xs, lg, nf, st);
+        m5n_route(lg, fp(lw.bias), rscale, nf, ids, wts, dslot_all, ng, gslot, goff, rows, pos, nmiss, st);
+        gemm(lw.ldown, xs, zl, nf, st);
+        const int A = nf * TOPK;
+        op_copies({ { hmtp_ids, hmtp_wts, hmtp_zl, nullptr }, { ids, wts, zl, nullptr }, { A, A, nf * DL, 0 } }, st);
+    }
+
+    void mtp_attn_sh(int lv, cudaStream_t st) {
+        const Layer& lw = mtp.b;
+        const int nf = mtp_drafts;
+        const Meta* m = mq + lv;
+        op_rms(mh, D, x, D, fp(lw.attn_norm), 1, nf, D, eps, st);
+        gemm(lw.q, x, q, nf, st);
+        if (is_q8_act(lw.iq)) {
+            m5n_layernorm_q8(x, fp(lw.iqn_w), fp(lw.iqn_b), act.q, act.s, nf, D, leps, st);
+            gemm_preq(lw.iq, iq, nf);
+        } else {
+            m5n_layernorm(x, fp(lw.iqn_w), fp(lw.iqn_b), xn, nf, D, leps, st);
+            gemm(lw.iq, xn, iq, nf, st);
+        }
+        if (nf <= 8)
+            m5n_gemvf2(lw.iw, IH, iwt, nullptr, 0, nullptr, x, nf, D, st);
+        else
+            op_gemvf(lw.iw, 0, x, iwt, nf, IH, D, st, 1024);
+        for (int t0 = 0; t0 < nf; t0 += QC) {
+            const int nq = std::min(QC, nf - t0);
+            m5n_idx_score(iq, iwt, Km, kvt, isc, CTX, t0, nq, m, st);
+            m5n_idx_top(isc, CTX, sel, t0, nq, m, st);
+        }
+        m5n_attn(q, Km, sel, kvt, o, part, nf, m, st);
+        gemm(lw.wo, o, y, nf, st);
+        op_add(y, mh, (size_t)nf * D, st);
+        op_rms(y, D, xf, D, fp(lw.ffn_norm), 1, nf, D, eps, st);
+        gemm(lw.sh_up, xf, hg, nf, st);
+        if (is_q8_act(lw.sh_down)) {
+            m5n_relu2_q8(hg, act.q, act.s, (size_t)nf * FF, clamp, st);
+            gemm_preq(lw.sh_down, ys, nf);
+        } else {
+            m5n_relu2(hg, hg, (size_t)nf * FF, clamp, st);
+            gemm(lw.sh_down, hg, ys, nf, st);
+        }
+    }
+
+    void mtp_post(int lv, cudaStream_t st) {
+        const Layer& lw = mtp.b;
+        const int nf = mtp_drafts;
+        int* did = dids + lv * LMAX;
+        float* prob = lv == 0 ? nullptr : dprob + lv * LMAX;
+        if (is_q8_act(lw.lup)) {
+            m5n_latent_norm_q8(nullptr, hmtp_yr, nmiss, fp(lw.lnorm), eps, act.q, act.s, nf, st);
+            gemm_preq(lw.lup, yl, nf);
+        } else {
+            m5n_latent_norm(nullptr, hmtp_yr, nmiss, fp(lw.lnorm), eps, rn, nf, st);
+            gemm(lw.lup, rn, yl, nf, st);
+        }
+        op_add(yl, ys, (size_t)nf * D, st);
+        op_add(yl, y, (size_t)nf * D, st);
+        op_rms(yl, D, mo, D, fp(mtp.norm), 1, nf, D, eps, st);
+        Wt out_m = out;
+        out_m.N = mtp_vocab();
+        gemm(out_m, mo, logits, nf, st);
+        op_argmax_rows(logits, nf, out_m.N, nullptr, did, st, prob, amx);
+    }
+
+    void mtp_cpu_prep(int nf) {
+        const int at_e = cpug::act_type(mtp.exp_tg, DL);
+        const size_t lde = cpug::row_bytes(at_e, DL);
+        uint8_t* aq = (uint8_t*)(((uintptr_t)mtp_axe.data() + 63) & ~uintptr_t(63));
+        for (int r = 0; r < nf; r++)
+            qfn::quant_act(at_e, hmtp_zl + (size_t)r * DL, aq + (size_t)r * lde, DL);
+    }
+
+    void mtp_cpu_item(int item) {
+        const int r = item / TOPK, e = hmtp_ids[item];
+        const int at_e = cpug::act_type(mtp.exp_tg, DL), at_h = cpug::act_type(mtp.exp_td, FF);
+        const size_t lde = cpug::row_bytes(at_e, DL), ldh = cpug::row_bytes(at_h, FF);
+        const uint8_t* aq = (const uint8_t*)(((uintptr_t)mtp_axe.data() + 63) & ~uintptr_t(63)) + (size_t)r * lde;
+        const uint8_t* wu = mtp.up_ptr + (size_t)e * FF * mtp.exp_ldg;
+        const uint8_t* wd = mtp.dn_ptr + (size_t)e * DL * mtp.exp_ldd;
+        thread_local vector<float> up(FF), h(FF);
+        thread_local vector<uint8_t> ah(ldh + 64);
+        uint8_t* ahp = (uint8_t*)(((uintptr_t)ah.data() + 63) & ~uintptr_t(63));
+        cpug::run(mtp.exp_tg, wu, mtp.exp_ldg, aq, lde, 1, DL, up.data(), FF);
+        g_glue.relu2_tanh(up.data(), h.data(), FF, clamp);
+        qfn::quant_act(at_h, h.data(), ahp, FF);
+        cpug::run(mtp.exp_td, wd, mtp.exp_ldd, ahp, ldh, 1, FF, mtp_out_tmp.data() + (size_t)item * DL, DL);
+    }
+
+    void mtp_cpu_sum(int nf) {
+        for (int r = 0; r < nf; r++) {
+            float* dst = hmtp_yr + (size_t)r * DL;
+            memset(dst, 0, DL * 4);
+            for (int k = 0; k < TOPK; k++) {
+                const float wt = hmtp_wts[r * TOPK + k];
+                const float* src = mtp_out_tmp.data() + (size_t)(r * TOPK + k) * DL;
+                for (int d = 0; d < DL; d++)
+                    dst[d] += wt * src[d];
+            }
+        }
     }
 
     // the MTP pass's rows (a CPU job after sampling): every row of the step whose next token is known now (a rejected
@@ -1648,37 +2024,94 @@ struct Pipe {
                 }
             }
 
-            Job* mix = gpu(*m, K_QSA, l, [m, l, T](cudaStream_t q) { m->run(l * 8, T, q, [=](cudaStream_t sq) { m->mixer(l, T, sq); }); });
-            enter(m, mix);
-            edge(prev, mix);
-            chained(mix, l);
-            prev = mix;
-            if (FFNS[l] == '.')
-                continue;
-
-            Job* rt = gpu(*m, K_ROUTE, l, [m, l, T](cudaStream_t q) {
-                m->run(l * 8 + 1, T, q, [=](cudaStream_t sq) { m->route(l, T, sq, m->staged(T)); });
-            });
-            edge(mix, rt);
-
-            Job* cpu_sum = nullptr;
-            Job* gx = nullptr;
-            shared_ptr<Model::Moe> stream_mo;
-            shared_ptr<vector<int>> slist;
             static const bool stream_on = [] {
                 const char* v = getenv("FB_M5N_STREAM");
                 return !v || atoi(v) != 0;
             }();
             const bool use_stream = is_moe(l) && stream_on && s->prefill >= 64 && T >= 64 && m->xslab[0] &&
                                     (int)m->xc->L[l].ex.size() < NE;
+            const bool host = is_moe(l) && !use_stream && m->staged(T);
+            if (is_dense(l) && m->staged(T)) {
+                Job* dn = gpu(*m, K_QSA, l, [m, l, T](cudaStream_t q) {
+                    m->run(l * 8 + 7, T, q, [=](cudaStream_t sq) {
+                        m->mixer(l, T, sq);
+                        m->route(l, T, sq, false);
+                        m->combine(l, T, sq);
+                    });
+                });
+                enter(m, dn);
+                edge(prev, dn);
+                chained(dn, l);
+                prev = dn;
+                continue;
+            }
+
+            Job* mix = nullptr;
+            if (!is_moe(l)) {
+                mix = gpu(*m, K_QSA, l, [m, l, T](cudaStream_t q) { m->run(l * 8, T, q, [=](cudaStream_t sq) { m->mixer(l, T, sq); }); });
+                enter(m, mix);
+                edge(prev, mix);
+                chained(mix, l);
+                prev = mix;
+                if (FFNS[l] == '.')
+                    continue;
+            }
+
+            Job* rt = nullptr;
+            if (host && l > m->l0 && is_moe(l - 1) && prev) {
+                // fuse combine(l-1) + route(l) into one CUDA graph (eliminates host round-trip before CPU wakeup)
+                prev->gpu = [m, l, T](Job&, void* st) {
+                    m->run(l * 8 + 4, T, (cudaStream_t)st, [=](cudaStream_t sq) {
+                        m->combine(l - 1, T, sq);
+                        m->route(l, T, sq, true);
+                    });
+                };
+                rt = prev;
+            } else if (host && l > m->l0 && FFNS[l - 1] == '.' && prev) {
+                // fuse mixer(l-1) + route(l) into one CUDA graph
+                prev->gpu = [m, l, T](Job&, void* st) {
+                    m->run(l * 8 + 5, T, (cudaStream_t)st, [=](cudaStream_t sq) {
+                        m->mixer(l - 1, T, sq);
+                        m->route(l, T, sq, true);
+                    });
+                };
+                rt = prev;
+            } else {
+                rt = gpu(*m, K_ROUTE, l, [m, l, T](cudaStream_t q) {
+                    m->run(l * 8 + 1, T, q, [=](cudaStream_t sq) { m->route(l, T, sq, m->staged(T)); });
+                });
+                if (is_moe(l)) {
+                    // shortcut-first: route() reads pre-mixer R so CPU experts & H2D run in parallel with mixer + shared_moe
+                    enter(m, rt);
+                    edge(prev, rt);
+                } else {
+                    edge(mix, rt);
+                }
+            }
+
+            Job* cpu_sum = nullptr;
+            Job* gx = nullptr;
+            shared_ptr<Model::Moe> stream_mo;
+            shared_ptr<vector<int>> slist;
             Job* cb = gpu(*m, K_COMBINE, l, [m, l, T](cudaStream_t q) { m->run(l * 8 + 3, T, q, [=](cudaStream_t sq) { m->combine(l, T, sq); }); });
             if (is_moe(l)) {
-                const bool host = !use_stream && m->staged(T);
                 if (!host && last_routing && last_routing->lane == rt->lane)
                     edge(last_routing, rt);
-                if (!m->xc->L[l].ex.empty()) {
-                    gx = gpu(*m, K_EXPERTS, l, [m, l, T](cudaStream_t q) { m->run(l * 8 + 2, T, q, [=](cudaStream_t sq) { m->moe(l, T, sq); }); });
+                if (host) {
+                    gx = gpu(*m, K_EXPERTS, l, [m, l, T](cudaStream_t q) {
+                        m->run(l * 8 + 6, T, q, [=](cudaStream_t sq) {
+                            m->mixer(l, T, sq);
+                            m->shared_moe(l, T, sq);
+                        });
+                    });
                     edge(rt, gx);
+                    chained(gx, l);
+                } else {
+                    mix = gpu(*m, K_QSA, l, [m, l, T](cudaStream_t q) { m->run(l * 8, T, q, [=](cudaStream_t sq) { m->mixer(l, T, sq); }); });
+                    edge(rt, mix);
+                    chained(mix, l);
+                    gx = gpu(*m, K_EXPERTS, l, [m, l, T](cudaStream_t q) { m->run(l * 8 + 2, T, q, [=](cudaStream_t sq) { m->shared_moe(l, T, sq); }); });
+                    edge(mix, gx);
                 }
                 if ((int)m->xc->L[l].ex.size() == NE) {
                     m->xc->n_hit += T * TOPK;
@@ -1886,40 +2319,39 @@ struct Pipe {
 
         if (nlog) {
             Job* hd = gpu(*h, K_HEAD, -1, [h, nlog, cand](cudaStream_t q) {
-                if (cand)
+                if (cand) {
                     h->run(NL * 8 + 6, nlog, q, [=](cudaStream_t sq) { h->head_cand(nlog, sq); });
-                else
+                    const size_t n = (size_t)nlog * Model::CCAP * 4;
+                    CK(cudaMemcpyAsync(h->hccnt, h->ccnt, (size_t)nlog * 4, cudaMemcpyDeviceToHost, q));
+                    CK(cudaMemcpyAsync(h->hcval, h->cval, n, cudaMemcpyDeviceToHost, q));
+                    CK(cudaMemcpyAsync(h->hcidx, h->cidx, n, cudaMemcpyDeviceToHost, q));
+                } else {
                     h->run(NL * 8, nlog, q, [=](cudaStream_t sq) { h->head(nlog, sq); });
+                }
             });
             edge(prev, hd);
-            Job* logits_d2h;
             if (cand) {
-                logits_d2h = add_job(s, h->g, K_COPY, -1, 2);
-                logits_d2h->what = C_LOGITS;
-                logits_d2h->aux = (uint32_t)(nlog * (2 * Model::CCAP + 1) * 4);
-                logits_d2h->gpu = [h, nlog](Job&, void* q) {
-                    const size_t n = (size_t)nlog * Model::CCAP * 4;
-                    CK(cudaMemcpyAsync(h->hccnt, h->ccnt, (size_t)nlog * 4, cudaMemcpyDeviceToHost, (cudaStream_t)q));
-                    CK(cudaMemcpyAsync(h->hcval, h->cval, n, cudaMemcpyDeviceToHost, (cudaStream_t)q));
-                    CK(cudaMemcpyAsync(h->hcidx, h->cidx, n, cudaMemcpyDeviceToHost, (cudaStream_t)q));
-                };
+                if (!nsample)
+                    return no_mtp();
+                prev = hd;
             } else {
-                logits_d2h = copy(*h, C_LOGITS, -1, 2, h->hlogits, h->logits, (size_t)nlog * NV * 4);
+                Job* logits_d2h = copy(*h, C_LOGITS, -1, 2, h->hlogits, h->logits, (size_t)nlog * NV * 4);
+                edge(hd, logits_d2h);
+                if (!nsample)
+                    return no_mtp();
+                prev = logits_d2h;
             }
-            edge(hd, logits_d2h);
-            if (!nsample)
-                return no_mtp();
-
-            prev = logits_d2h;
         }
 
         auto idx = make_shared<vector<int>>();
         for (int i = 0; i < (int)sg.size(); i++)
             if (sg[i].sample)
                 idx->push_back(i);
+        const bool run_mtp = h->has_mtp && mtp;
+        const bool fuse_mtp_in = run_mtp && nsample == 1;
         Job* smp = add_job(s, stages[0]->cpu, K_HEAD, -1);
         smp->items = nsample;
-        smp->cpu = [h, segs, idx, cand](Job&, int i) {
+        smp->cpu = [h, segs, idx, cand, fuse_mtp_in](Job&, int i) {
             Seg& g = (*segs)[(*idx)[i]];
             thread_local vector<float> row(NV);
             auto at = [&](int k) { return (const float*)h->hlogits + (size_t)(g.lrow0 + k) * NV; };
@@ -1941,51 +2373,108 @@ struct Pipe {
             } else {
                 g.out = draw(g.nlog - 1);
             }
+            if (fuse_mtp_in)
+                h->mtp_meta(*segs);
         };
 
         edge(prev, smp);
         if (gate)
             edge(gate, smp);
-        if (!h->has_mtp || !mtp)
+        if (!run_mtp)
             return no_mtp();
 
         // the MTP pass (Model::mtp_meta's rows), then the drafts to their segments: the chain's while the draft head is sure
         // enough of each
-        Job* mtp_in = add_job(s, h->xc->io, K_MTP, -1);
-        mtp_in->cpu = [h, segs](Job&, int) { h->mtp_meta(*segs); };
-        edge(smp, mtp_in);
-        Job* mtp_up = add_job(s, h->g, K_COPY, -1, 1);
-        mtp_up->what = C_MTP;
-        mtp_up->gpu = [h](Job&, void* q) {
-            const auto st = (cudaStream_t)q;
-            CK(cudaMemcpyAsync(h->mm, h->hmm, meta_bytes(*h->hmm), cudaMemcpyHostToDevice, st));
-            CK(cudaMemcpyAsync(h->mrow, h->hmrow, (size_t)h->mtp_rows * 4, cudaMemcpyHostToDevice, st));
-            CK(cudaMemcpyAsync(h->me, h->hme, (size_t)h->mtp_rows * D * 4, cudaMemcpyHostToDevice, st));
-            for (int lv = 0; lv < h->mtp_levels && h->mtp_drafts; lv++)
-                CK(cudaMemcpyAsync(h->mq + lv, h->hmq + lv, meta_bytes(h->hmq[lv]), cudaMemcpyHostToDevice, st));
-        };
+        Job* mtp_ready = smp;
+        if (!fuse_mtp_in) {
+            Job* mtp_in = add_job(s, stages[0]->cpu, K_MTP, -1);
+            mtp_in->cpu = [h, segs](Job&, int) { h->mtp_meta(*segs); };
+            edge(smp, mtp_in);
+            mtp_ready = mtp_in;
+        }
+        Job* mtp_done = nullptr;
+        if (h->mtp.exp_cpu) {
+            Job* prev_m = mtp_ready;
+            for (int lv = 0; lv < h->depth; lv++) {
+                Job* pre_m = gpu(*h, K_MTP, -1, [h, lv](cudaStream_t q) {
+                    if (!h->mtp_rows || (lv > 0 && (!h->mtp_drafts || lv >= h->mtp_levels)))
+                        return;
+                    if (lv == 0) {
+                        CK(cudaMemcpyAsync(h->mm, h->hmm, meta_bytes(*h->hmm), cudaMemcpyHostToDevice, q));
+                        CK(cudaMemcpyAsync(h->mrow, h->hmrow, (size_t)h->mtp_rows * 4, cudaMemcpyHostToDevice, q));
+                        CK(cudaMemcpyAsync(h->me, h->hme, (size_t)h->mtp_rows * D * 4, cudaMemcpyHostToDevice, q));
+                        for (int k = 0; k < h->mtp_levels && h->mtp_drafts; k++)
+                            CK(cudaMemcpyAsync(h->mq + k, h->hmq + k, meta_bytes(h->hmq[k]), cudaMemcpyHostToDevice, q));
+                        h->run(h->mtp_key_pre(0), h->mtp_rows, q, [h](cudaStream_t st) { h->mtp_pre(0, st); });
+                    } else {
+                        h->run(h->mtp_key_pre(lv), h->mtp_drafts, q, [h, lv](cudaStream_t st) { h->mtp_pre(lv, st); });
+                    }
+                });
+                edge(prev_m, pre_m);
 
-        mtp_up->aux = (uint32_t)(meta_bytes(M) + (size_t)T * (D + 1) * 4);
-        edge(mtp_in, mtp_up);
-        Job* mtp_run = gpu(*h, K_MTP, -1, [h](cudaStream_t q) {
-            if (h->mtp_rows)
+                Job* mid_m = gpu(*h, K_MTP, -1, [h, lv](cudaStream_t q) {
+                    if (!h->mtp_rows || !h->mtp_drafts || lv >= h->mtp_levels)
+                        return;
+                    h->run(h->mtp_key_mid(lv), h->mtp_drafts, q, [h, lv](cudaStream_t st) { h->mtp_attn_sh(lv, st); });
+                });
+                edge(pre_m, mid_m);
+
+                Job* cpu_m = add_job(s, stages[0]->cpu, K_MTP, -1);
+                cpu_m->prep = [h, lv](Job& j) {
+                    if (!h->mtp_rows || !h->mtp_drafts || lv >= h->mtp_levels) {
+                        j.items = 0;
+                        return;
+                    }
+                    h->mtp_cpu_prep(h->mtp_drafts);
+                    j.items = h->mtp_drafts * TOPK;
+                };
+                cpu_m->cpu = [h](Job&, int i) { h->mtp_cpu_item(i); };
+                edge(pre_m, cpu_m);
+
+                Job* sum_m = add_job(s, stages[0]->cpu, K_MTP, -1);
+                sum_m->prep = [h, lv](Job& j) { j.items = (!h->mtp_rows || !h->mtp_drafts || lv >= h->mtp_levels) ? 0 : 1; };
+                sum_m->cpu = [h](Job&, int) { h->mtp_cpu_sum(h->mtp_drafts); };
+                edge(cpu_m, sum_m);
+
+                Job* post_m = gpu(*h, K_MTP, -1, [h, lv](cudaStream_t q) {
+                    if (!h->mtp_rows || !h->mtp_drafts || lv >= h->mtp_levels)
+                        return;
+                    h->run(h->mtp_key_post(lv), h->mtp_drafts, q, [h, lv](cudaStream_t st) { h->mtp_post(lv, st); });
+                    if (lv == h->mtp_levels - 1) {
+                        const size_t n = (size_t)LMAX * (h->mtp_levels - 1) + h->mtp_drafts;
+                        CK(cudaMemcpyAsync(h->hdids, h->dids, n * 4, cudaMemcpyDeviceToHost, q));
+                        if (h->mtp_levels > 1)
+                            CK(cudaMemcpyAsync(h->hdprob, h->dprob, n * 4, cudaMemcpyDeviceToHost, q));
+                    }
+                });
+                edge(mid_m, post_m);
+                edge(sum_m, post_m);
+                prev_m = post_m;
+            }
+            mtp_done = prev_m;
+            chained(mtp_done, NL);
+        } else {
+            Job* mtp_run = gpu(*h, K_MTP, -1, [h](cudaStream_t q) {
+                if (!h->mtp_rows)
+                    return;
+                CK(cudaMemcpyAsync(h->mm, h->hmm, meta_bytes(*h->hmm), cudaMemcpyHostToDevice, q));
+                CK(cudaMemcpyAsync(h->mrow, h->hmrow, (size_t)h->mtp_rows * 4, cudaMemcpyHostToDevice, q));
+                CK(cudaMemcpyAsync(h->me, h->hme, (size_t)h->mtp_rows * D * 4, cudaMemcpyHostToDevice, q));
+                for (int lv = 0; lv < h->mtp_levels && h->mtp_drafts; lv++)
+                    CK(cudaMemcpyAsync(h->mq + lv, h->hmq + lv, meta_bytes(h->hmq[lv]), cudaMemcpyHostToDevice, q));
                 h->run(h->mtp_key(), h->mtp_rows, q, [h](cudaStream_t st) { h->mtp_layer(st); });
-        });
+                if (h->mtp_drafts) {
+                    const size_t n = (size_t)LMAX * (h->mtp_levels - 1) + h->mtp_drafts;
+                    CK(cudaMemcpyAsync(h->hdids, h->dids, n * 4, cudaMemcpyDeviceToHost, q));
+                    if (h->mtp_levels > 1)
+                        CK(cudaMemcpyAsync(h->hdprob, h->dprob, n * 4, cudaMemcpyDeviceToHost, q));
+                }
+            });
 
-        edge(mtp_up, mtp_run);
-        chained(mtp_run, NL);
-        Job* drafts = add_job(s, h->g, K_COPY, -1, 2);
-        drafts->what = C_DRAFTS;
-        drafts->gpu = [h](Job&, void* q) {
-            if (!h->mtp_drafts)
-                return;
-            const size_t n = (size_t)LMAX * (h->mtp_levels - 1) + h->mtp_drafts;   // every level's
-            CK(cudaMemcpyAsync(h->hdids, h->dids, n * 4, cudaMemcpyDeviceToHost, (cudaStream_t)q));
-            if (h->mtp_levels > 1)
-                CK(cudaMemcpyAsync(h->hdprob, h->dprob, n * 4, cudaMemcpyDeviceToHost, (cudaStream_t)q));
-        };
-
-        edge(mtp_run, drafts);
+            edge(mtp_ready, mtp_run);
+            chained(mtp_run, NL);
+            mtp_done = mtp_run;
+        }
         Job* to_segs = add_job(s, stages[0]->cpu, K_MTP, -1);
         to_segs->cpu = [h, segs](Job&, int) {
             for (Seg& g : *segs) {
@@ -1998,7 +2487,7 @@ struct Pipe {
             }
         };
 
-        edge(drafts, to_segs);
+        edge(mtp_done, to_segs);
         return s;
     }
 };
