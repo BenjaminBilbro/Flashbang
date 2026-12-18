@@ -179,6 +179,258 @@ struct Model {
     uint8_t* scratch_ptr = nullptr;   // pure per-step GPU scratch [R, md) reusable when no wave step is in flight
     size_t scratch_len = 0;
 
+    // ---- Zero-extra-VRAM super-batch prefill (T_S up to 8192 in SUP_TILE=512 tiles, 3-deep 10-expert H2D ring, reusing scratch_ptr)
+    static constexpr int SUP_TILE = 512;
+    static constexpr int SUP_STREAM_ROWS = 8192;
+    static constexpr int SUP_SB = 10;
+    static constexpr int SUP_RING = 3;
+    static constexpr int QC_SUP = 16;
+    bool super_active = false;
+    bool act_need_min = false;
+    int super_host_cap = 0;
+    int *hids_sup = nullptr, *hpos_sup = nullptr;
+    float *hwts_sup = nullptr, *hxf_sup = nullptr, *hyr_sup = nullptr;
+    uint8_t* hmeta_sup = nullptr;
+    size_t hmeta_sup_bytes = 0;
+    static constexpr int SUP_MAX_BATCHES = 64;
+    int* hxmap_sup[SUP_RING] = {};
+    int* hxmap_sup_all = nullptr;   // [SUP_MAX_BATCHES * NE] pre-filled in count->cpu when zc==true (zero io-thread round-trips!)
+    uint8_t* hxslab_sup[SUP_RING] = {};
+    struct SuperBufs {
+        float *R_s = nullptr, *zl_s = nullptr, *yg_s = nullptr, *wts_s = nullptr;
+        int *ids_s = nullptr, *pos_s_all = nullptr;
+        uint8_t* xslab_r[SUP_RING] = {};
+        int* xmap_r[SUP_RING] = {};
+        uint8_t* md_sup = nullptr;
+        size_t md_stride = 0;
+        CuAct act_zl{};
+        // saved normal pointers to restore on exit_super()
+        float *R, *x, *y, *xs, *xf, *yl, *gu, *hh, *hg, *rn, *gq, *gk, *gv, *ga, *gb, *gz, *go;
+        float *q, *kk, *vv, *xn, *iq, *iwt, *ikb, *o, *isc, *part, *lg, *ys, *zl, *yg, *wts, *yd;
+        float *logits, *Rg, *xh, *cval, *me, *mx;
+        int *sel, *ids, *pos, *rows, *ng, *tiles, *gslot, *goff, *nmiss, *pos_s, *nmiss_s, *cidx, *ccnt;
+        uint32_t* csel;
+        uint8_t* xslab[2];
+        int* xmap[2];
+        Meta* md;
+        CuAct act;
+        float *hxf, *hyr, *hwts;
+        int *hids, *hpos;
+    } sup{};
+
+    static size_t al256(size_t n) { return (n + 255) & ~size_t(255); }
+    size_t super_meta_stride() const { return al256(offsetof(Meta, page) + (size_t)std::max(npage, 1) * 4); }
+
+    size_t super_need(int T_S) const {
+        const size_t T = (size_t)T_S, TT = SUP_TILE, SR = SUP_STREAM_ROWS;
+        const size_t NT = (T + TT - 1) / TT;
+        size_t need = 0;
+        need += al256(T * DR * 4);                      // R_s
+        need += al256(T * DL * 4) * 2;                  // zl_s, yg_s
+        need += al256(T * TOPK * 4) * 5;                // ids_s, wts_s, pos_s_all, pos_s, rows
+        need += al256(T * DL) + al256(T * (DL / 32) * 4) + (act_need_min ? al256(T * (DL / 16) * 4) : 0);   // act_zl
+        need += al256(SUP_SB * xstride) * SUP_RING;     // xslab_r[0..SUP_RING-1]
+        need += al256(NE * 4) * (SUP_RING + 3) + al256((2 + NE + SR / 8 + 16) * 4);
+        need += al256(NT * super_meta_stride());        // md_sup[0..NT-1] (eliminates per-tile H2D Meta copies!)
+        need += al256((size_t)QC_SUP * CTX * 4) + al256(M5N_PART * 4);   // isc (QC_SUP=16 -> 32 MiB), part
+        need += al256(TT * D * 4) * 3 + al256(TT * NE * 4);              // x, y, ys, lg
+        const size_t gdp_f = TT * (GQ + GKW + GVW + GH + GH * GN + GO + GO) + 7 * 64;
+        const size_t att_f = TT * (AH * AD + AD + AD + D + IH * ID + IH + ID + ITOP + AH * AD) + 9 * 64;
+        const size_t mtp_f = att_f + 2 * (TT * D + 64);
+        const size_t head_f = (size_t)3 * NV + DR + D + 3 * 64;
+        const size_t gu_f = std::max({ SR * FF, gdp_f, mtp_f, head_f, TT * std::max(DFF, FF) });
+        need += al256(gu_f * 4);                        // gu
+        need += al256(SR * DL * 4);                     // yd
+        need += al256(SR * FF) + al256(SR * (FF / 32) * 4) + (act_need_min ? al256(SR * (FF / 16) * 4) : 0);   // act
+        need += al256(CCAP * 4) * 2 + 4096;             // csel, cval, cidx, ccnt
+        return need;
+    }
+
+    int super_max_tokens() const {
+        if (l0 > 0 || l1 < NL || !scratch_ptr || !xslab[0] || !xstride)
+            return 0;
+        static const int env_cap = [] {
+            const char* s = getenv("FB_M5N_SUPER");
+            return s ? atoi(s) : 8192;
+        }();
+        if (env_cap <= TMAX)
+            return 0;
+        for (int cand : { 10240, 8192, 6144, 4096 })
+            if (cand <= env_cap && super_need(cand) <= scratch_len)
+                return cand;
+        return 0;
+    }
+
+    void ensure_super_host(int T_S, bool need_slab = false) {
+        if (!hxmap_sup[0]) {
+            for (int r = 0; r < SUP_RING; r++)
+                CK(cudaHostAlloc((void**)&hxmap_sup[r], NE * 4, cudaHostAllocPortable));
+            CK(cudaHostAlloc((void**)&hxmap_sup_all, (size_t)SUP_MAX_BATCHES * NE * 4, cudaHostAllocPortable));
+        }
+        if (need_slab && !hxslab_sup[0]) {
+            for (int r = 0; r < SUP_RING; r++)
+                CK(cudaHostAlloc((void**)&hxslab_sup[r], SUP_SB * xstride, cudaHostAllocPortable));
+        }
+        if (super_host_cap >= T_S)
+            return;
+        auto free_h = [](void*& p) {
+            if (p) {
+                cudaFreeHost(p);
+                p = nullptr;
+            }
+        };
+        free_h((void*&)hids_sup);
+        free_h((void*&)hpos_sup);
+        free_h((void*&)hwts_sup);
+        free_h((void*&)hxf_sup);
+        free_h((void*&)hyr_sup);
+        const int cap = std::max(T_S, super_max_tokens());
+        auto alloc_h = [](void** p, size_t n) { CK(cudaHostAlloc(p, n, cudaHostAllocPortable | cudaHostAllocMapped)); };
+        alloc_h((void**)&hids_sup, (size_t)cap * TOPK * 4);
+        alloc_h((void**)&hpos_sup, (size_t)cap * TOPK * 4);
+        alloc_h((void**)&hwts_sup, (size_t)cap * TOPK * 4);
+        alloc_h((void**)&hxf_sup, (size_t)cap * DL * 4);
+        alloc_h((void**)&hyr_sup, (size_t)cap * DL * 4);
+        const size_t mbytes = ((size_t)cap + SUP_TILE - 1) / SUP_TILE * super_meta_stride();
+        if (mbytes > hmeta_sup_bytes) {
+            free_h((void*&)hmeta_sup);
+            CK(cudaHostAlloc((void**)&hmeta_sup, mbytes, cudaHostAllocPortable));
+            hmeta_sup_bytes = mbytes;
+        }
+        super_host_cap = cap;
+    }
+
+    void enter_super(int T_S) {
+        ensure_super_host(T_S);
+        // Save normal pointers
+        sup.R = R; sup.x = x; sup.y = y; sup.xs = xs; sup.xf = xf; sup.yl = yl;
+        sup.gu = gu; sup.hh = hh; sup.hg = hg; sup.rn = rn;
+        sup.gq = gq; sup.gk = gk; sup.gv = gv; sup.ga = ga; sup.gb = gb; sup.gz = gz; sup.go = go;
+        sup.q = q; sup.kk = kk; sup.vv = vv; sup.xn = xn; sup.iq = iq; sup.iwt = iwt; sup.ikb = ikb; sup.o = o; sup.sel = sel;
+        sup.isc = isc; sup.part = part; sup.lg = lg; sup.ys = ys; sup.zl = zl; sup.yg = yg; sup.wts = wts; sup.yd = yd;
+        sup.logits = logits; sup.Rg = Rg; sup.xh = xh; sup.cval = cval; sup.me = me; sup.mx = mx;
+        sup.ids = ids; sup.pos = pos; sup.rows = rows; sup.ng = ng; sup.tiles = tiles; sup.gslot = gslot; sup.goff = goff;
+        sup.nmiss = nmiss; sup.pos_s = pos_s; sup.nmiss_s = nmiss_s; sup.cidx = cidx; sup.ccnt = ccnt; sup.csel = csel;
+        sup.xslab[0] = xslab[0]; sup.xslab[1] = xslab[1]; sup.xmap[0] = xmap[0]; sup.xmap[1] = xmap[1];
+        sup.md = md;
+        sup.act = act;
+        sup.hxf = hxf; sup.hyr = hyr; sup.hwts = hwts; sup.hids = hids; sup.hpos = hpos;
+
+        uint8_t* ptr = scratch_ptr;
+        auto take = [&](size_t bytes) -> uint8_t* {
+            uint8_t* r = ptr;
+            ptr += al256(bytes);
+            return r;
+        };
+        const size_t T = (size_t)T_S, TT = SUP_TILE, SR = SUP_STREAM_ROWS;
+        sup.R_s = (float*)take(T * DR * 4);
+        sup.zl_s = (float*)take(T * DL * 4);
+        sup.yg_s = (float*)take(T * DL * 4);
+        sup.ids_s = (int*)take(T * TOPK * 4);
+        sup.wts_s = (float*)take(T * TOPK * 4);
+        sup.pos_s_all = (int*)take(T * TOPK * 4);
+        pos_s = (int*)take(T * TOPK * 4);
+        rows = (int*)take(T * TOPK * 4);
+        sup.act_zl.q = (int8_t*)take(T * DL);
+        sup.act_zl.s = (float*)take(T * (DL / 32) * 4);
+        sup.act_zl.m = act_need_min ? (float*)take(T * (DL / 16) * 4) : nullptr;
+        for (int r = 0; r < SUP_RING; r++)
+            sup.xslab_r[r] = take(SUP_SB * xstride);
+        for (int r = 0; r < SUP_RING; r++)
+            sup.xmap_r[r] = (int*)take(NE * 4);
+        xslab[0] = sup.xslab_r[0]; xslab[1] = sup.xslab_r[1];
+        xmap[0] = sup.xmap_r[0]; xmap[1] = sup.xmap_r[1];
+        gslot = (int*)take(NE * 4);
+        goff = (int*)take((NE + 1) * 4);
+        tiles = (int*)take((2 + NE + SR / 8 + 16) * 4);
+        ng = (int*)take(256);
+        nmiss = ng + 16;
+        nmiss_s = ng + 32;
+        sup.md_stride = super_meta_stride();
+        const size_t NT = (T + TT - 1) / TT;
+        sup.md_sup = take(NT * sup.md_stride);
+        isc = (float*)take((size_t)QC_SUP * CTX * 4);
+        part = (float*)take(M5N_PART * 4);
+        x = (float*)take(TT * D * 4);
+        y = (float*)take(TT * D * 4);
+        ys = (float*)take(TT * D * 4);
+        xs = xf = yl = x;
+        lg = (float*)take(TT * NE * 4);
+        const size_t gdp_f = TT * (GQ + GKW + GVW + GH + GH * GN + GO + GO) + 7 * 64;
+        const size_t att_f = TT * (AH * AD + AD + AD + D + IH * ID + IH + ID + ITOP + AH * AD) + 9 * 64;
+        const size_t mtp_f = att_f + 2 * (TT * D + 64);
+        const size_t head_f = (size_t)3 * NV + DR + D + 3 * 64;
+        const size_t gu_f = std::max({ SR * FF, gdp_f, mtp_f, head_f, TT * std::max(DFF, FF) });
+        gu = (float*)take(gu_f * 4);
+        hh = hg = rn = gu;
+        auto alias = [&](float*& p, size_t& off, size_t n) {
+            off = (off + 63) & ~size_t(63);
+            p = gu + off;
+            off += n;
+        };
+        {
+            size_t off = 0;
+            alias(gq, off, TT * GQ); alias(gk, off, TT * GKW); alias(gv, off, TT * GVW);
+            alias(ga, off, TT * GH); alias(gb, off, TT * GH * GN); alias(gz, off, TT * GO); alias(go, off, TT * GO);
+        }
+        {
+            size_t off = 0;
+            alias(q, off, TT * AH * AD); alias(kk, off, TT * AD); alias(vv, off, TT * AD); alias(xn, off, TT * D);
+            alias(iq, off, TT * IH * ID); alias(iwt, off, TT * IH); alias(ikb, off, TT * ID);
+            float* sf = nullptr; alias(sf, off, TT * ITOP); sel = (int*)sf;
+            alias(o, off, TT * AH * AD);
+            alias(me, off, TT * D);
+            alias(mx, off, TT * D);
+        }
+        {
+            size_t hoff = 0;
+            alias(logits, hoff, (size_t)3 * NV);
+            alias(Rg, hoff, DR);
+            alias(xh, hoff, D);
+        }
+        yd = (float*)take(SR * DL * 4);
+        act.q = (int8_t*)take(SR * FF);
+        act.s = (float*)take(SR * (FF / 32) * 4);
+        act.m = act_need_min ? (float*)take(SR * (FF / 16) * 4) : nullptr;
+        csel = (uint32_t*)take(256);
+        ccnt = (int*)take(256);
+        cval = (float*)take(CCAP * 4);
+        cidx = (int*)take(CCAP * 4);
+
+        R = sup.R_s; zl = sup.zl_s; yg = sup.yg_s; ids = sup.ids_s; wts = sup.wts_s; pos = sup.pos_s_all;
+        hxf = hxf_sup; hyr = hyr_sup; hwts = hwts_sup; hids = hids_sup; hpos = hpos_sup;
+        super_active = true;
+    }
+
+    void bind_super_tile(int t0, int ti = -1) {
+        R = sup.R_s + (size_t)t0 * DR;
+        zl = sup.zl_s + (size_t)t0 * DL;
+        yg = sup.yg_s + (size_t)t0 * DL;
+        ids = sup.ids_s + (size_t)t0 * TOPK;
+        wts = sup.wts_s + (size_t)t0 * TOPK;
+        pos = sup.pos_s_all + (size_t)t0 * TOPK;
+        if (ti >= 0)
+            md = (Meta*)(sup.md_sup + (size_t)ti * sup.md_stride);
+    }
+
+    void exit_super() {
+        if (!super_active)
+            return;
+        R = sup.R; x = sup.x; y = sup.y; xs = sup.xs; xf = sup.xf; yl = sup.yl;
+        gu = sup.gu; hh = sup.hh; hg = sup.hg; rn = sup.rn;
+        gq = sup.gq; gk = sup.gk; gv = sup.gv; ga = sup.ga; gb = sup.gb; gz = sup.gz; go = sup.go;
+        q = sup.q; kk = sup.kk; vv = sup.vv; xn = sup.xn; iq = sup.iq; iwt = sup.iwt; ikb = sup.ikb; o = sup.o; sel = sup.sel;
+        isc = sup.isc; part = sup.part; lg = sup.lg; ys = sup.ys; zl = sup.zl; yg = sup.yg; wts = sup.wts; yd = sup.yd;
+        logits = sup.logits; Rg = sup.Rg; xh = sup.xh; cval = sup.cval; me = sup.me; mx = sup.mx;
+        ids = sup.ids; pos = sup.pos; rows = sup.rows; ng = sup.ng; tiles = sup.tiles; gslot = sup.gslot; goff = sup.goff;
+        nmiss = sup.nmiss; pos_s = sup.pos_s; nmiss_s = sup.nmiss_s; cidx = sup.cidx; ccnt = sup.ccnt; csel = sup.csel;
+        xslab[0] = sup.xslab[0]; xslab[1] = sup.xslab[1]; xmap[0] = sup.xmap[0]; xmap[1] = sup.xmap[1];
+        md = sup.md;
+        act = sup.act;
+        hxf = sup.hxf; hyr = sup.hyr; hwts = sup.hwts; hids = sup.hids; hpos = sup.hpos;
+        super_active = false;
+    }
+
     static constexpr int ER = 16;                      // embedding rows per work item
     static constexpr int MMA_T = 64;                   // tokens a step from which the experts run on the tensor cores
     static size_t a2() { return (size_t)(TMAX + 2) * TOPK; }   // routing entries per layer
@@ -325,6 +577,7 @@ struct Model {
                 break;
             }
         }
+        act_need_min = need_min;
         act.m = need_min ? dv(T2 * AQN / 16, "workspace: act.m") : nullptr;
         wts = dv(A2, "workspace: wts");
         yd = dv(A2 * DL, "Expert output rows");
@@ -760,7 +1013,7 @@ struct Model {
     }
 
     // block l's mixer between its read and write (a MoE block's shortcut read already ran in route() before mixer)
-    void mixer(int l, int T, cudaStream_t st) {
+    void mixer(int l, int T, cudaStream_t st, int maxp = -1) {
         Layer& lw = L[l];
         const Wt& w0 = is_attn(l) ? lw.q : lw.wq;
         const bool preq = is_q8_act(w0);
@@ -769,7 +1022,7 @@ struct Model {
         else
             m5n_read(R, fp(lw.ar), fp(lw.attn_norm), eps, x, T, st);
         if (is_attn(l))
-            attention(l, T, st, preq);
+            attention(l, T, st, preq, maxp);
         else
             gdp(l, T, st, preq);
         m5n_write(R, y, nullptr, fp(lw.aw), fp(lw.ak), T, st);
@@ -798,8 +1051,9 @@ struct Model {
             gemm(lw.wa, x, ga, T, st);
             gemm(lw.wb, x, gb, T, st);
         }
-        m5n_gdp_prep(gq, gk, gv, tail, sC, fp(lw.cq), fp(lw.ck), fp(lw.cv), T, md, st);
-        m5n_gdp(gq, gk, gv, ga, gb, fp(lw.alog), fp(lw.dtb), Sl, sfmt, sS, go, T, md, st);
+        const bool fast_gdp = T >= 64 && T > graph_max && hm->nseg == 1 && hm->ckpt[0] < 0;
+        m5n_gdp_prep(gq, gk, gv, tail, sC, fp(lw.cq), fp(lw.ck), fp(lw.cv), T, md, st, fast_gdp ? y : nullptr);
+        m5n_gdp(gq, gk, gv, ga, gb, fp(lw.alog), fp(lw.dtb), Sl, sfmt, sS, go, T, md, st, fast_gdp ? yd : nullptr);
         if (is_q8_act(lw.wo)) {
             m5n_gate_norm_q8(go, gz, fp(lw.onorm), eps, act.q, act.s, T, st);
             gemm_preq(lw.wo, y, T);
@@ -812,7 +1066,7 @@ struct Model {
 
     void* pages(int l) const { return (uint8_t*)kvp + (size_t)(attn_before(l) - attn_before(l0)) * npage * M5N_PAGE * kv_bytes(kvt); }
 
-    void attention(int l, int T, cudaStream_t st, bool preq = false) {
+    void attention(int l, int T, cudaStream_t st, bool preq = false, int maxp = -1) {
         Layer& lw = L[l];
         void* pg = pages(l);
         if (preq && T <= 8 && lw.q.type == lw.k.type && lw.q.type == lw.v.type && lw.q.type == lw.ik.type) {
@@ -830,22 +1084,27 @@ struct Model {
         m5n_layernorm(ikb, fp(lw.ikn_w), fp(lw.ikn_b), ikb, T, ID, leps, st);
         m5n_kv_put(kk, vv, ikb, pg, kvt, T, md, st);
 
-        // the indexer's picks of the queries past 2048 positions
-        if (is_q8_act(lw.iq)) {
-            m5n_layernorm_q8(x, fp(lw.iqn_w), fp(lw.iqn_b), act.q, act.s, T, D, leps, st);
-            gemm_preq(lw.iq, iq, T);
-        } else {
-            m5n_layernorm(x, fp(lw.iqn_w), fp(lw.iqn_b), xn, T, D, leps, st);
-            gemm(lw.iq, xn, iq, T, st);
-        }
-        if (T <= 8)
-            m5n_gemvf2(lw.iw, IH, iwt, nullptr, 0, nullptr, x, T, D, st);
-        else
-            op_gemvf(lw.iw, 0, x, iwt, T, IH, D, st, 1024);
-        for (int t0 = 0; t0 < T; t0 += QC) {
-            const int nq = std::min(QC, T - t0);
-            m5n_idx_score(iq, iwt, pg, kvt, isc, CTX, t0, nq, md, st);
-            m5n_idx_top(isc, CTX, sel, t0, nq, md, st);
+        // the indexer's picks of the queries past 2048 positions (skipped completely when max_pos < ITOP; tight cap on prefill)
+        const int mp = maxp >= 0 ? maxp : ((T > graph_max && hm->nseg == 1) ? hm->pos[T - 1] : CTX - 1);
+        if (mp >= ITOP) {
+            if (is_q8_act(lw.iq)) {
+                m5n_layernorm_q8(x, fp(lw.iqn_w), fp(lw.iqn_b), act.q, act.s, T, D, leps, st);
+                gemm_preq(lw.iq, iq, T);
+            } else {
+                m5n_layernorm(x, fp(lw.iqn_w), fp(lw.iqn_b), xn, T, D, leps, st);
+                gemm(lw.iq, xn, iq, T, st);
+            }
+            if (T <= 8)
+                m5n_gemvf2(lw.iw, IH, iwt, nullptr, 0, nullptr, x, T, D, st);
+            else
+                op_gemvf(lw.iw, 0, x, iwt, T, IH, D, st, 1024);
+            const int qc = super_active ? QC_SUP : QC;
+            const int icap = std::min(CTX, (mp + 1 + 31) & ~31);
+            for (int t0 = 0; t0 < T; t0 += qc) {
+                const int nq = std::min(qc, T - t0);
+                m5n_idx_score(iq, iwt, pg, kvt, isc, icap, t0, nq, md, st);
+                m5n_idx_top(isc, icap, sel, t0, nq, md, st);
+            }
         }
 
         m5n_attn(q, pg, sel, kvt, o, part, T, md, st);
@@ -977,6 +1236,91 @@ struct Model {
         else
             cu_gemv_grouped(xl.td, wd, xl.ldd, xl.bytes, ng, gslot, goff, nullptr, gmax, act, yd, DL, FF);
         m5n_moe_gather(yd, pos_s, wts, yg, T, st, accum);
+    }
+
+    // Super-batch helpers: shared expert writes (R*retain + write*ys) in place; resident moe runs separately before H2D;
+    // combine adds (write*yl) in place.
+    void shared_only_super(int l, int tk, cudaStream_t st) {
+        Layer& lw = L[l];
+        if (is_q8_act(lw.sh_up)) {
+            m5n_read_q8(R, fp(lw.fr), fp(lw.ffn_norm), eps, nullptr, act.q, act.s, tk, st);
+            gemm_preq(lw.sh_up, hg, tk);
+        } else {
+            m5n_read(R, fp(lw.fr), fp(lw.ffn_norm), eps, xf, tk, st);
+            gemm(lw.sh_up, xf, hg, tk, st);
+        }
+        if (is_q8_act(lw.sh_down)) {
+            m5n_relu2_q8(hg, act.q, act.s, (size_t)tk * FF, clamp, st);
+            gemm_preq(lw.sh_down, ys, tk);
+        } else {
+            m5n_relu2(hg, hg, (size_t)tk * FF, clamp, st);
+            gemm(lw.sh_down, hg, ys, tk, st);
+        }
+        op_edit(ys, D, lw.ffn_edit, tk, D, st);
+        m5n_write(R, ys, nullptr, fp(lw.fw), fp(lw.fk), tk, st);
+    }
+
+    void res_moe_super(int l, int tk, cudaStream_t st) {
+        if (!xc->L[l].ex.empty()) {
+            int* saved_pos = pos;
+            pos = pos_s;   // keep sup.pos_s_all untouched while to_cpu copies it to host!
+            m5n_moe_plan(ids, xc->L[l].dslot, tk, ng, gslot, goff, rows, pos_s, nmiss, st);
+            moe(l, tk, st);
+            pos = saved_pos;
+        }
+    }
+
+    // Full-T_S resident MoE for resident slots [slot_lo, slot_hi) (reads each resident expert ONCE instead of 16x!)
+    void res_moe_super_range(int l, int T_S, int slot_lo, int slot_hi, int A_b, bool accum, cudaStream_t st) {
+        const XCache::Layer& xl = xc->L[l];
+        const int gmax = std::min(slot_hi - slot_lo, NE);
+        const uint8_t* wd = xl.slab + FF * xl.ldg;
+        m5n_moe_plan_range(sup.ids_s, xl.dslot, T_S, slot_lo, slot_hi, ng, gslot, goff, rows, pos_s, nmiss_s, st);
+        cu_mma_tiles(xl.tg, DL, ng, goff, gmax, tiles);
+        cu_mma_grouped(xl.tg, xl.slab, xl.ldg, xl.bytes, tiles, gslot, goff, rows, gmax, A_b, sup.act_zl, gu, FF, DL);
+        if (cu_act(xl.td) == (32 << 8) && !cu_fp4(xl.td, FF)) {
+            m5n_relu2_moe_q8(gu, act.q, act.s, ng, goff, A_b, FF, clamp, st);
+        } else {
+            m5n_relu2(gu, gu, (size_t)A_b * FF, clamp, st);
+            cu_quant(xl.td, gu, A_b, FF, act, CU_GROUPED);
+        }
+        if (cu_fp4(xl.td, FF) != cu_fp4(xl.tg, DL))
+            cu_mma_tiles(xl.td, FF, ng, goff, gmax, tiles);
+        cu_mma_grouped(xl.td, wd, xl.ldd, xl.bytes, tiles, gslot, goff, nullptr, gmax, A_b, act, yd, DL, FF);
+        m5n_moe_gather(yd, pos_s, sup.wts_s, sup.yg_s, T_S, st, accum);
+    }
+
+    void moe_stream_super(int l, int T_S, int buf, int cnt, int A_b, bool accum, cudaStream_t st) {
+        const XCache::Layer& xl = xc->L[l];
+        const int gmax = std::min(cnt, NE);
+        const uint8_t* slab = sup.xslab_r[buf];
+        const uint8_t* wd = slab + FF * xl.ldg;
+        m5n_moe_plan(sup.ids_s, sup.xmap_r[buf], T_S, ng, gslot, goff, rows, pos_s, nmiss_s, st);
+        cu_mma_tiles(xl.tg, DL, ng, goff, gmax, tiles);
+        cu_mma_grouped(xl.tg, slab, xl.ldg, xl.bytes, tiles, gslot, goff, rows, gmax, A_b, sup.act_zl, gu, FF, DL);
+        if (cu_act(xl.td) == (32 << 8) && !cu_fp4(xl.td, FF)) {
+            m5n_relu2_moe_q8(gu, act.q, act.s, ng, goff, A_b, FF, clamp, st);
+        } else {
+            m5n_relu2(gu, gu, (size_t)A_b * FF, clamp, st);
+            cu_quant(xl.td, gu, A_b, FF, act, CU_GROUPED);
+        }
+        if (cu_fp4(xl.td, FF) != cu_fp4(xl.tg, DL))
+            cu_mma_tiles(xl.td, FF, ng, goff, gmax, tiles);
+        cu_mma_grouped(xl.td, wd, xl.ldd, xl.bytes, tiles, gslot, goff, nullptr, gmax, A_b, act, yd, DL, FF);
+        m5n_moe_gather(yd, pos_s, sup.wts_s, sup.yg_s, T_S, st, accum);
+    }
+
+    void combine_super(int l, int tk, int t0, cudaStream_t st, bool has_yg) {
+        Layer& lw = L[l];
+        if (is_q8_act(lw.lup)) {
+            m5n_latent_norm_q8(has_yg ? yg : nullptr, hyr + (size_t)t0 * DL, nmiss, fp(lw.lnorm), eps, act.q, act.s, tk, st);
+            gemm_preq(lw.lup, yl, tk);
+        } else {
+            m5n_latent_norm(has_yg ? yg : nullptr, hyr + (size_t)t0 * DL, nmiss, fp(lw.lnorm), eps, rn, tk, st);
+            gemm(lw.lup, rn, yl, tk, st);
+        }
+        op_edit(yl, D, lw.ffn_edit, tk, D, st);
+        m5n_write(R, yl, nullptr, fp(lw.fw), nullptr, tk, st);
     }
 
     // the FFN's write: a dense block's output, or the MoE's (the routed latent, resident and CPU, normed and projected up,
@@ -1492,9 +1836,10 @@ struct Model {
     // block l's routing of T tokens (from the GPU): the misses' rows by expert; when slist != null, split heavy misses
     // to GPU streaming (slist, with row counts in srows) and light misses to CPU so both finish together
     void routing(Moe& mo, int l, int T, int workers, bool tail, vector<int>* slist = nullptr, vector<int>* srows = nullptr) {
-        const int* rid = hids + l * a2();
-        const int* rpos = hpos + l * a2();
-        const float* rwts = hwts + l * a2();
+        const size_t roff = super_active ? 0 : l * a2();
+        const int* rid = hids + roff;
+        const int* rpos = hpos + roff;
+        const float* rwts = hwts + roff;
         mo.rows.resize(NE);
         int hit = 0;
         for (int i = 0; i < T * TOPK; i++) {
@@ -1523,9 +1868,9 @@ struct Model {
                 const char* v = getenv("FB_M5N_STREAM_CPU");
                 return v ? atoi(v) : 100;
             }();
-            const double pcie_ms_per_exp = (double)xc->L[l].bytes / (24.0e6);   // ~0.133 ms/expert at 24 GB/s
-            const double cpu_ms_per_row = 0.036 * (12.0 / std::max(workers, 1));
-            const double cpu_base_per_exp = 0.045 * (12.0 / std::max(workers, 1));
+            const double pcie_ms_per_exp = (double)xc->L[l].bytes / (23.0e6);   // ~0.146 ms/expert at ~23 GB/s real PCIe Gen4
+            const double cpu_ms_per_row = (T >= 4096 ? 0.019 : 0.025) * (12.0 / std::max(workers, 1));
+            const double cpu_base_per_exp = (T >= 4096 ? 0.022 : 0.032) * (12.0 / std::max(workers, 1));
             double cpu_est = 0;
             size_t split = 0;
             if (cpu_share > 0) {
@@ -1852,7 +2197,633 @@ struct Pipe {
     }
 
     // One step of this wave, as glm::Pipe::plan's; with mtp the MTP pass after sampling, as qfn::Pipe::plan's
+    Step* plan_super(shared_ptr<vector<Seg>> segs, uint32_t id, bool mtp, shared_ptr<Chain> after, shared_ptr<Chain> sig) {
+        heap::Scope scope(heap::Scheduler);
+        auto* s = new Step;
+        s->id = id;
+        s->wave = wave;
+        s->t0 = now_ns();
+
+        Seg& g = (*segs)[0];
+        Model* m = stages[0];
+        const int T = (int)g.tok.size();
+        const int p0 = (int)(g.sq->toks.size() + g.sq->ahead.size());
+        g.p0 = p0;
+        for (int k = 0; k < 3; k++) {
+            const int p = p0 - 1 - k, nt = (int)g.sq->toks.size();
+            g.prev[k] = p < 0 ? -1 : p < nt ? g.sq->toks[p] : g.sq->ahead[p - nt];
+        }
+        g.lrow0 = 0;
+        const int nsample = g.sample ? 1 : 0;
+        const int nlog = g.nlog;
+        const bool fresh = g.fresh;
+        s->tokens = T;
+        s->prefill = T;
+        s->result = nsample;
+
+        auto tok = make_shared<vector<int>>(g.tok.begin(), g.tok.end());
+        auto img = make_shared<vector<const float*>>();
+        img->reserve(T);
+        for (int k = 0; k < T; k++)
+            img->push_back(g.sq->erow(p0 + k));
+
+        // Build per-tile Meta structs (each tile <= SUP_TILE = 1024 tokens)
+        const int NT = (T + Model::SUP_TILE - 1) / Model::SUP_TILE;
+        auto tmetas = make_shared<vector<Meta>>(NT);
+        for (int ti = 0; ti < NT; ti++) {
+            const int t0 = ti * Model::SUP_TILE, tk = std::min(Model::SUP_TILE, T - t0);
+            Meta& M = (*tmetas)[ti];
+            meta_init(M);
+            M.T = tk;
+            M.nseg = 1;
+            M.nlog = (ti == NT - 1 && nlog > 0) ? 1 : 0;
+            M.n2 = m->n2;
+            M.nc = m->nc();
+            M.nb = m->nbuf;
+            M.s0[0] = 0;
+            M.sn[0] = tk;
+            M.sslot[0] = g.sq->slot;
+            M.sbuf[0] = g.sq->sbuf;
+            M.ckpt[0] = -1;
+            M.poff[0] = 0;
+            std::copy(g.sq->pages.begin(), g.sq->pages.end(), M.page);
+            M.npages = (int)g.sq->pages.size();
+            for (int k = 0; k < tk; k++) {
+                M.pos[k] = M.rp[k][0] = M.rp[k][1] = M.rp[k][2] = p0 + t0 + k;
+                M.slot[k] = g.sq->slot;
+                M.tseg[k] = 0;
+            }
+            if (M.nlog)
+                M.lrow[0] = tk - 1;
+        }
+        // Keep m->hm pointing to tile 0's flags (nseg=1, ckpt[0]=-1) so fast_gdp triggers cleanly
+        memcpy(m->hm, &(*tmetas)[0], meta_bytes((*tmetas)[0]));
+
+        Job* gate = nullptr;
+        auto chained = [&](Job* j, int i) {
+            if (after)
+                after->after(i, j);
+            if (sig) {
+                Job* t = add_job(s, m->cpu, K_ROUTE, i < NL ? i : -1);
+                t->prep = [sig, i](Job& t) {
+                    t.items = 0;
+                    sig->signal(i);
+                };
+                edge(j, t);
+            }
+        };
+        if (after) {
+            gate = add_job(s, m->cpu, K_ROUTE, -1);
+            gate->prep = [](Job& j) { j.items = 0; };
+            after->after(NL + 1, gate);
+        }
+        if (sig)
+            sig->signal(NL + 2);
+
+        auto gpu = [&](Kind k, int l, function<void(cudaStream_t)> fn) {
+            Job* j = add_job(s, m->g, k, l, 0);
+            j->gpu = [fn](Job&, void* st) { fn((cudaStream_t)st); };
+            return j;
+        };
+
+        // Enter super-batch mode (re-slices existing scratch_ptr, 0 extra VRAM), upload ALL NT tile Metas ONCE via pinned memory
+        // (eliminates all per-tile pageable cudaMemcpyAsync stalls on gpu0.compute!), and reset fresh sequence state.
+        Job* prev = gpu(K_LOAD, -1, [m, T, NT, tmetas, fresh, slot = g.sq->slot](cudaStream_t q) {
+            m->enter_super(T);
+            for (int ti = 0; ti < NT; ti++)
+                memcpy(m->hmeta_sup + (size_t)ti * m->sup.md_stride, &(*tmetas)[ti], meta_bytes((*tmetas)[ti]));
+            CK(cudaMemcpyAsync(m->sup.md_sup, m->hmeta_sup, (size_t)NT * m->sup.md_stride, cudaMemcpyHostToDevice, q));
+            if (fresh)
+                m->reset(slot, q);
+        });
+
+        // Embed in tiles of SUP_TILE using existing hR (0 extra pinned RAM), H2D straight into R_s + t0*DR
+        for (int ti = 0; ti < NT; ti++) {
+            const int t0 = ti * Model::SUP_TILE, tk = std::min(Model::SUP_TILE, T - t0);
+            const int nr = (tk + Model::ER - 1) / Model::ER;
+            Job* emb = add_job(s, m->xc->io, K_EMBED, -1);
+            emb->items = nr;
+            emb->cpu = [m, tok, img, t0, tk](Job&, int i) {
+                const int a = i * Model::ER, b = std::min(tk, (i + 1) * Model::ER);
+                m->embed(tok->data() + t0, img->data() + t0, a, b);
+            };
+            edge(prev, emb);
+            Job* up = add_job(s, m->g, K_COPY, -1, 1);
+            up->what = C_EMBED;
+            up->aux = (uint32_t)((size_t)tk * DR * 4);
+            up->gpu = [m, t0, tk](Job&, void* st) {
+                CK(cudaMemcpyAsync(m->sup.R_s + (size_t)t0 * DR, m->hR, (size_t)tk * DR * 4, cudaMemcpyHostToDevice, (cudaStream_t)st));
+            };
+            edge(emb, up);
+            prev = up;
+        }
+
+        const bool zc_on = [] {
+            const char* v = getenv("FB_M5N_ZEROCOPY");
+            return !v || atoi(v) != 0;
+        }();
+        int nw = 0;
+        for (CpuLane* c : m->xc->lane)
+            nw += c->workers;
+
+        for (int l = 0; l < NL; l++) {
+            if (!is_moe(l)) {
+                Job* j = gpu(K_QSA, l, [m, l, T, NT, tmetas](cudaStream_t q) {
+                    for (int ti = 0; ti < NT; ti++) {
+                        const int t0 = ti * Model::SUP_TILE, tk = std::min(Model::SUP_TILE, T - t0);
+                        m->bind_super_tile(t0, ti);
+                        m->mixer(l, tk, q, (*tmetas)[ti].pos[tk - 1]);
+                        if (is_dense(l)) {
+                            m->route(l, tk, q, false);
+                            m->combine(l, tk, q);
+                        }
+                    }
+                });
+                edge(prev, j);
+                chained(j, l);
+                prev = j;
+                continue;
+            }
+
+            // MoE layer over all T tokens:
+            // 1. Route + latent down across all NT tiles
+            Job* rt = gpu(K_ROUTE, l, [m, l, T, NT](cudaStream_t q) {
+                for (int ti = 0; ti < NT; ti++) {
+                    const int t0 = ti * Model::SUP_TILE, tk = std::min(Model::SUP_TILE, T - t0);
+                    m->bind_super_tile(t0);
+                    m->route(l, tk, q, false);
+                }
+            });
+            edge(prev, rt);
+
+            // 2. Copy all T tokens' routing + latent zl_s to pinned host
+            Job* to_cpu = add_job(s, m->g, K_COPY, l, 2);
+            to_cpu->what = C_TO_CPU;
+            to_cpu->aux = (uint32_t)((size_t)T * (3 * TOPK * 4 + DL * 4));
+            to_cpu->gpu = [m, T](Job&, void* st) {
+                auto q = (cudaStream_t)st;
+                const size_t A = (size_t)T * TOPK;
+                CK(cudaMemcpyAsync(m->hids_sup, m->sup.ids_s, A * 4, cudaMemcpyDeviceToHost, q));
+                CK(cudaMemcpyAsync(m->hwts_sup, m->sup.wts_s, A * 4, cudaMemcpyDeviceToHost, q));
+                CK(cudaMemcpyAsync(m->hpos_sup, m->sup.pos_s_all, A * 4, cudaMemcpyDeviceToHost, q));
+                CK(cudaMemcpyAsync(m->hxf_sup, m->sup.zl_s, (size_t)T * DL * 4, cudaMemcpyDeviceToHost, q));
+            };
+            edge(rt, to_cpu);
+
+            auto mo = make_shared<Model::Moe>();
+            auto slist = make_shared<vector<int>>();
+            auto srows = make_shared<vector<int>>();
+            auto had_yg = make_shared<bool>(false);
+            Job* cb = gpu(K_COMBINE, l, [m, mo, had_yg, l, T, NT](cudaStream_t q) {
+                CK(cudaMemsetAsync(m->nmiss, mo->used.empty() ? 0 : 1, sizeof(int), q));
+                const bool yg_ok = *had_yg;
+                for (int ti = 0; ti < NT; ti++) {
+                    const int t0 = ti * Model::SUP_TILE, tk = std::min(Model::SUP_TILE, T - t0);
+                    m->bind_super_tile(t0);
+                    m->combine_super(l, tk, t0, q, yg_ok);
+                }
+            });
+            chained(cb, l);
+
+            if ((int)m->xc->L[l].ex.size() == NE) {
+                m->xc->n_hit += T * TOPK;
+                m->xc->n_all += T * TOPK;
+                *had_yg = true;
+                Job* all_res = gpu(K_EXPERTS, l, [m, l, T, NT, tmetas](cudaStream_t q) {
+                    cu_quant(m->xc->L[l].tg, m->sup.zl_s, T, DL, m->sup.act_zl, CU_GROUPED);
+                    for (int ti = 0; ti < NT; ti++) {
+                        const int t0 = ti * Model::SUP_TILE, tk = std::min(Model::SUP_TILE, T - t0);
+                        m->bind_super_tile(t0, ti);
+                        m->res_moe_super(l, tk, q);
+                        m->mixer(l, tk, q, (*tmetas)[ti].pos[tk - 1]);
+                        m->shared_only_super(l, tk, q);
+                    }
+                });
+                edge(rt, all_res);
+                edge(all_res, cb);
+            } else {
+                // 3. While to_cpu + count run (~2.5 ms), quantize zl_s ONCE into act_zl and run first PRE_TILES of mixer+shared!
+                const int PRE_TILES = std::min(2, NT);
+                Job* prep_gpu = gpu(K_QSA, l, [m, l, T, PRE_TILES, tmetas](cudaStream_t q) {
+                    cu_quant(m->xc->L[l].tg, m->sup.zl_s, T, DL, m->sup.act_zl, CU_GROUPED);
+                    for (int ti = 0; ti < PRE_TILES; ti++) {
+                        const int t0 = ti * Model::SUP_TILE, tk = std::min(Model::SUP_TILE, T - t0);
+                        m->bind_super_tile(t0, ti);
+                        m->mixer(l, tk, q, (*tmetas)[ti].pos[tk - 1]);
+                        m->shared_only_super(l, tk, q);
+                    }
+                });
+                edge(rt, prep_gpu);
+
+                Job* count = add_job(s, m->cpu, K_ROUTE, l);
+                edge(to_cpu, count);
+                edge(count, cb);
+
+                Job* after_prep = add_job(s, m->cpu, K_ROUTE, l);
+                after_prep->items = 0;
+                edge(prep_gpu, after_prep);
+                edge(count, after_prep);
+
+                Job* cpu_sum = cpu_experts(s, m, mo, l, T, count, [] {});
+                edge(cpu_sum, cb);
+
+                count->cpu = [s, m, mo, slist, srows, had_yg, l, T, NT, PRE_TILES, tmetas, nw, after_prep, cb, count, zc_on](Job&, int) {
+                    m->routing(*mo, l, T, nw, false, slist.get(), srows.get());
+                    const int n = (int)slist->size();
+                    const size_t before = s->jobs.size();
+
+                    // Pack full-T_S resident expert batches (reads each resident expert ONCE instead of NT=16x!)
+                    struct RBatch { int lo, hi, ab; };
+                    vector<RBatch> rbatches;
+                    const int nres = (int)m->xc->L[l].ex.size();
+                    if (nres > 0) {
+                        vector<int> rcnt(nres, 0);
+                        const int* rid = m->hids_sup;
+                        const auto& slot_map = m->xc->L[l].slot;
+                        for (int i = 0; i < T * TOPK; i++) {
+                            const int sl = slot_map[rid[i]];
+                            if (sl >= 0)
+                                rcnt[sl]++;
+                        }
+                        for (int sl = 0; sl < nres;) {
+                            while (sl < nres && rcnt[sl] == 0)
+                                sl++;
+                            if (sl >= nres)
+                                break;
+                            int lo = sl, hi = sl, ab = 0;
+                            while (hi < nres && (ab == 0 || ab + rcnt[hi] <= Model::SUP_STREAM_ROWS)) {
+                                ab += rcnt[hi];
+                                hi++;
+                            }
+                            if (ab > 0)
+                                rbatches.push_back({ lo, hi, ab });
+                            sl = hi;
+                        }
+                    }
+
+                    auto make_mix_tile = [&](int ti) {
+                        const int t0 = ti * Model::SUP_TILE, tk = std::min(Model::SUP_TILE, T - t0);
+                        Job* mt = add_job(s, m->g, K_QSA, l, 0);
+                        mt->gpu = [m, l, t0, tk, ti, tmetas](Job&, void* st) {
+                            auto q = (cudaStream_t)st;
+                            m->bind_super_tile(t0, ti);
+                            m->mixer(l, tk, q, (*tmetas)[ti].pos[tk - 1]);
+                            m->shared_only_super(l, tk, q);
+                        };
+                        return mt;
+                    };
+
+                    bool yg_inited = false;
+                    auto make_res_batch = [&](const RBatch& rb) {
+                        const bool accum = yg_inited;
+                        yg_inited = true;
+                        Job* rj = add_job(s, m->g, K_EXPERTS, l, 0);
+                        rj->gpu = [m, l, T, lo = rb.lo, hi = rb.hi, ab = rb.ab, accum](Job&, void* st) {
+                            m->res_moe_super_range(l, T, lo, hi, ab, accum, (cudaStream_t)st);
+                        };
+                        return rj;
+                    };
+
+                    if (!n) {
+                        Job* pg = after_prep;
+                        for (const RBatch& rb : rbatches) {
+                            Job* rj = make_res_batch(rb);
+                            edge(pg, rj);
+                            pg = rj;
+                        }
+                        for (int ti = PRE_TILES; ti < NT; ti++) {
+                            Job* mt = make_mix_tile(ti);
+                            edge(pg, mt);
+                            pg = mt;
+                        }
+                        *had_yg = yg_inited;
+                        edge(pg, cb);
+                        s->left += (int)(s->jobs.size() - before);
+                        return;
+                    }
+
+                    // Pre-pack streaming batches of <= SUP_SB (16) experts with <= SUP_STREAM_ROWS active rows
+                    struct Batch { int i0, cnt, ab; };
+                    vector<Batch> batches;
+                    for (int i0 = 0; i0 < n;) {
+                        int cnt = 0, ab = 0;
+                        while (i0 + cnt < n && cnt < Model::SUP_SB) {
+                            const int nr = (*srows)[i0 + cnt];
+                            if (cnt > 0 && ab + nr > Model::SUP_STREAM_ROWS)
+                                break;
+                            ab += nr;
+                            cnt++;
+                        }
+                        batches.push_back({ i0, cnt, ab });
+                        i0 += cnt;
+                    }
+
+                    const int nb = (int)batches.size();
+                    const int nr = (int)rbatches.size();
+                    const size_t xb = m->xc->L[l].bytes, pay = m->xc->L[l].payload();
+                    const bool zc = zc_on && m->xc->full && m->xc->host_pinned[l];
+                    const bool zc_direct = zc && nb <= Model::SUP_MAX_BATCHES;
+                    if (!zc)
+                        m->ensure_super_host(T, true);
+                    if (zc_direct) {
+                        for (int b = 0; b < nb; b++) {
+                            int* xm = m->hxmap_sup_all + (size_t)b * NE;
+                            std::fill(xm, xm + NE, -1);
+                            const int i0 = batches[b].i0, cnt = batches[b].cnt;
+                            for (int k = 0; k < cnt; k++)
+                                xm[(*slist)[i0 + k]] = k;
+                        }
+                    }
+                    vector<Job*> h2d_jobs(nb), comp_jobs(nb);
+                    Job* prev_gpu = after_prep;
+                    int next_rb = 0, next_tile = PRE_TILES;
+
+                    // Run 1 resident batch immediately while h2d_jobs[0] (~1.4 ms) is in flight!
+                    if (next_rb < nr) {
+                        Job* rj = make_res_batch(rbatches[next_rb++]);
+                        edge(prev_gpu, rj);
+                        prev_gpu = rj;
+                    }
+
+                    for (int b = 0; b < nb; b++) {
+                        const int i0 = batches[b].i0, cnt = batches[b].cnt, ab = batches[b].ab;
+                        const int buf = b % Model::SUP_RING;
+
+                        Job* stg = nullptr;
+                        if (!zc_direct) {
+                            stg = add_job(s, m->xc->io, K_LOAD, l);
+                            stg->items = zc ? 0 : cnt;
+                            stg->prep = [m, slist, i0, cnt, buf](Job&) {
+                                std::fill(m->hxmap_sup[buf], m->hxmap_sup[buf] + NE, -1);
+                                for (int k = 0; k < cnt; k++)
+                                    m->hxmap_sup[buf][(*slist)[i0 + k]] = k;
+                            };
+                            if (!zc)
+                                stg->cpu = [m, slist, l, i0, buf, xb, pay](Job&, int k) {
+                                    const int e = (*slist)[i0 + k];
+                                    uint8_t* dst = m->hxslab_sup[buf] + (size_t)k * xb;
+                                    if (m->xc->full)
+                                        memcpy(dst, m->xc->preloaded(l, e), pay);
+                                    else {
+                                        auto bl = m->xc->bundle(l, e, true, true);
+                                        memcpy(dst, bl->data(), pay);
+                                    }
+                                };
+                        }
+
+                        Job* up = add_job(s, m->g, K_COPY, l, 1);
+                        up->what = C_XIN;
+                        up->aux = (uint32_t)((size_t)cnt * (zc ? pay : xb) + NE * 4);
+                        const int* xmap_src = zc_direct ? (m->hxmap_sup_all + (size_t)b * NE) : m->hxmap_sup[buf];
+                        up->gpu = [m, slist, l, i0, buf, cnt, xb, pay, zc, xmap_src](Job&, void* st) {
+                            auto q = (cudaStream_t)st;
+                            if (zc) {
+                                for (int k = 0; k < cnt; k++)
+                                    CK(cudaMemcpyAsync(m->sup.xslab_r[buf] + (size_t)k * xb, m->xc->preloaded(l, (*slist)[i0 + k]), pay,
+                                                       cudaMemcpyHostToDevice, q));
+                            } else {
+                                CK(cudaMemcpyAsync(m->sup.xslab_r[buf], m->hxslab_sup[buf], (size_t)cnt * xb, cudaMemcpyHostToDevice, q));
+                            }
+                            CK(cudaMemcpyAsync(m->sup.xmap_r[buf], xmap_src, NE * 4, cudaMemcpyHostToDevice, q));
+                        };
+
+                        Job* cmp = add_job(s, m->g, K_EXPERTS, l, 0);
+                        const bool accum = yg_inited;
+                        yg_inited = true;
+                        cmp->gpu = [m, l, T, buf, cnt, ab, accum](Job&, void* st) {
+                            m->moe_stream_super(l, T, buf, cnt, ab, accum, (cudaStream_t)st);
+                        };
+
+                        if (stg) {
+                            if (b < Model::SUP_RING)
+                                edge(count, stg);
+                            else
+                                edge(h2d_jobs[b - Model::SUP_RING], stg);
+                            edge(stg, up);
+                        } else {
+                            if (b == 0)
+                                edge(count, up);
+                        }
+                        if (b >= 1)
+                            edge(h2d_jobs[b - 1], up);
+                        if (b >= Model::SUP_RING)
+                            edge(comp_jobs[b - Model::SUP_RING], up);
+                        edge(up, cmp);
+                        edge(prev_gpu, cmp);
+                        prev_gpu = cmp;
+
+                        // Interleave remaining resident batches + mixer/shared tiles into GPU compute gaps while H2D runs non-stop!
+                        while (next_rb < nr && (b + 1) * (nr - 1) >= (next_rb) * nb) {
+                            Job* rj = make_res_batch(rbatches[next_rb++]);
+                            edge(prev_gpu, rj);
+                            prev_gpu = rj;
+                        }
+                        const int rem_tiles = NT - PRE_TILES;
+                        while (next_tile < NT && (b + 1) * rem_tiles >= (next_tile - PRE_TILES + 1) * nb) {
+                            Job* mt = make_mix_tile(next_tile++);
+                            edge(prev_gpu, mt);
+                            prev_gpu = mt;
+                        }
+
+                        h2d_jobs[b] = up;
+                        comp_jobs[b] = cmp;
+                    }
+                    while (next_rb < nr) {
+                        Job* rj = make_res_batch(rbatches[next_rb++]);
+                        edge(prev_gpu, rj);
+                        prev_gpu = rj;
+                    }
+                    while (next_tile < NT) {
+                        Job* mt = make_mix_tile(next_tile++);
+                        edge(prev_gpu, mt);
+                        prev_gpu = mt;
+                    }
+                    *had_yg = yg_inited;
+                    edge(prev_gpu, cb);
+                    s->left += (int)(s->jobs.size() - before);
+                };
+                edge(prep_gpu, cb);
+            }
+            prev = cb;
+        }
+
+        // Head + sampling (only if nlog > 0, i.e., final prompt chunk)
+        const bool cand = qfn::sample_cands && nsample > 0 && g.sq->plain(Model::CAND_K);
+        if (nlog) {
+            Job* hd = gpu(K_HEAD, -1, [m, T, cand, NT](cudaStream_t q) {
+                const int t0 = (NT - 1) * Model::SUP_TILE;
+                m->bind_super_tile(t0, NT - 1);
+                if (cand) {
+                    m->head_cand(1, q);
+                    CK(cudaMemcpyAsync(m->hccnt, m->ccnt, 4, cudaMemcpyDeviceToHost, q));
+                    CK(cudaMemcpyAsync(m->hcval, m->cval, (size_t)Model::CCAP * 4, cudaMemcpyDeviceToHost, q));
+                    CK(cudaMemcpyAsync(m->hcidx, m->cidx, (size_t)Model::CCAP * 4, cudaMemcpyDeviceToHost, q));
+                } else {
+                    m->head(1, q);
+                    CK(cudaMemcpyAsync(m->hlogits, m->logits, (size_t)NV * 4, cudaMemcpyDeviceToHost, q));
+                }
+            });
+            edge(prev, hd);
+            prev = hd;
+        }
+
+        if (nsample) {
+            Job* smp = add_job(s, m->cpu, K_HEAD, -1);
+            smp->cpu = [m, segs, cand](Job&, int) {
+                Seg& gs = (*segs)[0];
+                thread_local vector<float> row(NV);
+                if (cand)
+                    gs.out = m->sample_cand(0, gs.sq->smp, gs.sq->rng);
+                else {
+                    const float* lo = gs.sq->adjust(m->hlogits, row, gs.tok, (int)gs.tok.size(), 0, gs.out);
+                    gs.out = Model::sample(lo, gs.sq->smp, gs.sq->rng);
+                }
+            };
+            edge(prev, smp);
+            if (gate)
+                edge(gate, smp);
+            prev = smp;
+        } else if (gate) {
+            edge(gate, prev);
+        }
+
+        // Tiled MTP KV cache fill (and 1 draft token if nsample)
+        const bool run_mtp = m->has_mtp && mtp;
+        if (run_mtp) {
+            const Tensor& te = m->tc.model.get("token_embd.weight");
+            for (int ti = 0; ti < NT; ti++) {
+                const int t0 = ti * Model::SUP_TILE, tk = std::min(Model::SUP_TILE, T - t0);
+                const bool last_t = (ti == NT - 1);
+                Job* prep = add_job(s, m->cpu, K_MTP, -1);
+                prep->cpu = [m, segs, &te, t0, tk, T, p0, last_t](Job&, int) {
+                    Seg& gs = (*segs)[0];
+                    Meta& Mm = *m->hmm;
+                    meta_init(Mm);
+                    Mm.n2 = m->n2; Mm.nc = m->nc(); Mm.nb = m->nbuf;
+                    Mm.s0[0] = 0; Mm.sslot[0] = gs.sq->slot; Mm.poff[0] = 0;
+                    std::copy(gs.sq->pages.begin(), gs.sq->pages.end(), Mm.page);
+                    Mm.npages = (int)gs.sq->pages.size();
+                    int n = 0;
+                    for (int k = 0; k < tk; k++) {
+                        const int idx = t0 + k;
+                        const int next = idx + 1 < T ? gs.tok[idx + 1] : gs.sample ? gs.out : gs.follow;
+                        if (next >= 0) {
+                            m->hmrow[n] = k;
+                            Mm.pos[n] = p0 + idx;
+                            Mm.slot[n] = gs.sq->slot;
+                            Mm.tseg[n] = 0;
+                            deq(te.type, te.row(next), D, m->hme + (size_t)n * D);
+                            n++;
+                        }
+                    }
+                    Mm.sn[0] = Mm.T = n;
+                    Mm.nseg = 1;
+                    Mm.nlog = (last_t && gs.sample && n > 0) ? 1 : 0;
+                    if (Mm.nlog) {
+                        Mm.lrow[0] = n - 1;
+                        Meta& C = m->hmq[0];
+                        meta_init(C);
+                        C.T = C.nlog = C.nseg = 1;
+                        C.pos[0] = Mm.pos[n - 1];
+                        C.slot[0] = C.sslot[0] = gs.sq->slot;
+                        C.tseg[0] = C.s0[0] = C.lrow[0] = 0;
+                        C.sn[0] = 1;
+                        C.poff[0] = 0;
+                        std::copy(gs.sq->pages.begin(), gs.sq->pages.end(), C.page);
+                        C.npages = (int)gs.sq->pages.size();
+                        gs.mfull = 0;
+                        gs.mchain = 0;
+                    }
+                    m->mtp_rows = n;
+                    m->mtp_drafts = Mm.nlog;
+                    m->mtp_levels = 1;
+                };
+                edge(prev, prep);
+
+                if (!last_t || !nsample || !m->mtp.exp_cpu) {
+                    Job* run = gpu(K_MTP, -1, [m, t0, last_t](cudaStream_t q) {
+                        if (!m->mtp_rows)
+                            return;
+                        m->bind_super_tile(t0);
+                        CK(cudaMemcpyAsync(m->mm, m->hmm, meta_bytes(*m->hmm), cudaMemcpyHostToDevice, q));
+                        CK(cudaMemcpyAsync(m->mrow, m->hmrow, (size_t)m->mtp_rows * 4, cudaMemcpyHostToDevice, q));
+                        CK(cudaMemcpyAsync(m->me, m->hme, (size_t)m->mtp_rows * D * 4, cudaMemcpyHostToDevice, q));
+                        if (m->mtp_drafts)
+                            CK(cudaMemcpyAsync(m->mq, m->hmq, meta_bytes(m->hmq[0]), cudaMemcpyHostToDevice, q));
+                        m->mtp_layer(q);
+                        if (last_t && m->mtp_drafts)
+                            CK(cudaMemcpyAsync(m->hdids, m->dids, 4, cudaMemcpyDeviceToHost, q));
+                    });
+                    edge(prep, run);
+                    prev = run;
+                } else {
+                    Job* pre_m = gpu(K_MTP, -1, [m, t0](cudaStream_t q) {
+                        if (!m->mtp_rows)
+                            return;
+                        m->bind_super_tile(t0);
+                        CK(cudaMemcpyAsync(m->mm, m->hmm, meta_bytes(*m->hmm), cudaMemcpyHostToDevice, q));
+                        CK(cudaMemcpyAsync(m->mrow, m->hmrow, (size_t)m->mtp_rows * 4, cudaMemcpyHostToDevice, q));
+                        CK(cudaMemcpyAsync(m->me, m->hme, (size_t)m->mtp_rows * D * 4, cudaMemcpyHostToDevice, q));
+                        if (m->mtp_drafts)
+                            CK(cudaMemcpyAsync(m->mq, m->hmq, meta_bytes(m->hmq[0]), cudaMemcpyHostToDevice, q));
+                        m->mtp_pre(0, q);
+                    });
+                    edge(prep, pre_m);
+                    Job* mid_m = gpu(K_MTP, -1, [m](cudaStream_t q) {
+                        if (m->mtp_rows && m->mtp_drafts)
+                            m->mtp_attn_sh(0, q);
+                    });
+                    edge(pre_m, mid_m);
+                    Job* cpu_m = add_job(s, m->cpu, K_MTP, -1);
+                    cpu_m->prep = [m](Job& j) {
+                        if (!m->mtp_rows || !m->mtp_drafts) { j.items = 0; return; }
+                        m->mtp_cpu_prep(1);
+                        j.items = TOPK;
+                    };
+                    cpu_m->cpu = [m](Job&, int i) { m->mtp_cpu_item(i); };
+                    edge(pre_m, cpu_m);
+                    Job* sum_m = add_job(s, m->cpu, K_MTP, -1);
+                    sum_m->prep = [m](Job& j) { j.items = (m->mtp_rows && m->mtp_drafts) ? 1 : 0; };
+                    sum_m->cpu = [m](Job&, int) { m->mtp_cpu_sum(1); };
+                    edge(cpu_m, sum_m);
+                    Job* post_m = gpu(K_MTP, -1, [m](cudaStream_t q) {
+                        if (!m->mtp_rows || !m->mtp_drafts)
+                            return;
+                        m->mtp_post(0, q);
+                        CK(cudaMemcpyAsync(m->hdids, m->dids, 4, cudaMemcpyDeviceToHost, q));
+                    });
+                    edge(mid_m, post_m);
+                    edge(sum_m, post_m);
+                    prev = post_m;
+                }
+            }
+            if (nsample) {
+                Job* to_segs = add_job(s, m->cpu, K_MTP, -1);
+                to_segs->cpu = [m, segs](Job&, int) {
+                    Seg& gs = (*segs)[0];
+                    if (gs.mfull >= 0) {
+                        gs.mdraft = m->hdids[0];
+                        gs.mmore.clear();
+                    }
+                };
+                edge(prev, to_segs);
+                prev = to_segs;
+            }
+            chained(prev, NL);
+        } else if (sig) {
+            sig->signal(NL);
+        }
+
+        // Restore normal wave pointers before this Step completes!
+        Job* done = add_job(s, m->cpu, K_PLAN, -1);
+        done->cpu = [m](Job&, int) { m->exit_super(); };
+        edge(prev, done);
+        return s;
+    }
+
     Step* plan(shared_ptr<vector<Seg>> segs, uint32_t id, bool mtp = true, shared_ptr<Chain> after = {}, shared_ptr<Chain> sig = {}) {
+        if (stages.size() == 1 && segs->size() == 1 && (int)(*segs)[0].tok.size() > TMAX)
+            return plan_super(std::move(segs), id, mtp, std::move(after), std::move(sig));
         heap::Scope scope(heap::Scheduler);
         auto* s = new Step;
         s->id = id;

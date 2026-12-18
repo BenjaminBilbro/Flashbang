@@ -3209,7 +3209,14 @@ int main(int argc, char** argv) {
             }
         }
 
-        const int cap = T ? std::min(TMAX, T + prefill_budget) : TMAX;
+        int cap = T ? std::min(TMAX, T + prefill_budget) : TMAX;
+        if constexpr (A::m5n) {
+            if (!T && !dense && ndev == 1 && !pipes.empty()) {
+                const int sc = pipes[w].stages[0]->super_max_tokens();
+                if (sc > cap)
+                    cap = sc;
+            }
+        }
         for (qfn::Seq* q : act) {
             if (q->wave != w || q->fly || q->kv || q->vis_wait() || q->pending.empty() || T >= cap || nl >= LMAX ||
                 (int)segs->size() >= LMAX)
@@ -3218,7 +3225,10 @@ int main(int argc, char** argv) {
             if (room <= 0)
                 continue;
 
-            int n = std::min({ (int)q->pending.size(), cap - T, room });
+            const int eff_cap = T == 0 ? cap : TMAX;
+            if (T >= eff_cap)
+                break;
+            int n = std::min({ (int)q->pending.size(), eff_cap - T, room });
             for (int k : q->keep)   // a chunk ends at a cache point
                 if (k > (int)q->toks.size()) {
                     n = std::min(n, k - (int)q->toks.size());
@@ -3229,6 +3239,8 @@ int main(int argc, char** argv) {
             add(q, std::move(tk), q->pending.empty() ? 1 : 0, true);
             if (!q->pending.empty())
                 segs->back().follow = q->pending.front();
+            if (n > TMAX)
+                break;   // super-batch prefill runs as a single segment
         }
 
         return segs;
@@ -4504,10 +4516,11 @@ int main(int argc, char** argv) {
         const bool vis_want = vis_stream && (!vqueue.empty() || !vsteps.empty());
 
         // expert promotions alongside the steps: a plan when the last one is done and every step in flight began after it
+        // Skip starting background promotions while any long prefill is active/pending so they don't steal PCIe bandwidth.
         if (!dense && !xc.upload && cfg.b("promote") && !pstep && !reconf_pending && !edits_pending) {
-            bool clear = true;
+            bool clear = !std::any_of(act.begin(), act.end(), [](auto& q) { return q->pending.size() >= 256; });
             for (auto& f : fl)
-                clear &= !f.s || f.s->id > promo_fence;
+                clear &= !f.s || (f.s->id > promo_fence && f.s->prefill < 256);
             if (clear && (pstep = xc.plan_promote(&io, gpu, next_id)))
                 next_id++, submit(pstep);
         }

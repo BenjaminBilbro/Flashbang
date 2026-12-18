@@ -22,9 +22,9 @@ void m5n_write(float* R, const float* y, const float* y2, const float* wl, const
 // buffer * sstride; a token with a checkpoint (ckpt_ahead) stores the state after its third step
 // fused conv4 + silu (q, k, v) and per-head L2 norm (q, k) for GDP layers, updating conv tails and checkpoints in one pass
 void m5n_gdp_prep(float* q, float* k, float* v, float* tail, size_t tstride, const float* wq, const float* wk, const float* wv, int T,
-                  const Meta* m, cudaStream_t st);
+                  const Meta* m, cudaStream_t st, float* scratch = nullptr);
 void m5n_gdp(const float* q, const float* k, const float* v, const float* a, const float* b, const float* A_log, const float* dtb,
-             void* S, int sfmt, size_t sstride, float* y, int T, const Meta* m, cudaStream_t st);
+             void* S, int sfmt, size_t sstride, float* y, int T, const Meta* m, cudaStream_t st, float* scratch = nullptr);
 // y = RMSNorm_64(o silu(z)) w: the output gate, then RMS over each head's 64, times w [1536]; rows of 1536 (y may be o)
 void m5n_gate_norm(const float* o, const float* z, const float* w, float eps, float* y, int T, cudaStream_t st);
 // fused gate_norm + Q8_0 activation quantization straight to (aq, as)
@@ -59,6 +59,8 @@ void m5n_layernorm_q8(const float* x, const float* w, const float* b, int8_t* aq
 void m5n_route(const float* lg, const float* b, float scale, int T, int* ids, float* wts, const int* slot, int* ng, int* gslot, int* off,
                int* rows, int* pos, int* nmiss, cudaStream_t st);
 void m5n_moe_plan(const int* ids, const int* slot, int T, int* ng, int* gslot, int* off, int* rows, int* pos, int* nmiss, cudaStream_t st);
+void m5n_moe_plan_range(const int* ids, const int* slot, int T, int slot_lo, int slot_hi, int* ng, int* gslot, int* off, int* rows, int* pos,
+                        int* nmiss, cudaStream_t st);
 // h = max(0, c tanh(x / c))^2, n values (h may be x)
 void m5n_relu2(const float* x, float* h, size_t n, float c, cudaStream_t st);
 // fused relu2 + Q8_0 activation quantization straight to (aq, as); moe variant skips rows past goff[*ng]

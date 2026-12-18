@@ -702,6 +702,10 @@ struct GpuLane : Lane {
         j->t_start = now_ns();   // its submission; finish infers the start
         j->gpu(*j, st);
         CK(cudaEventRecord((cudaEvent_t)j->ev[1], st));
+#ifdef _WIN32
+        if (k == 1 || (k == 0 && j->kind == K_EXPERTS && prompt(j)))
+            cudaStreamQuery(st);   // flush WDDM queue so cross-stream cudaStreamWaitEvent wakes without batching stalls
+#endif
         fl[k].push_back(j);
         launched(j);
     }
